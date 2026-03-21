@@ -226,9 +226,18 @@ func serializeKVPairWithType(w io.Writer, kt uint8, keydata []byte,
 
 // serializeUnknownKey preserves the canonical CompactSize type and key data.
 func serializeUnknownKey(keyType int, keyData []byte) []byte {
-	var key bytes.Buffer
-	_ = wire.WriteVarInt(&key, 0, uint64(keyType))
-	return append(key.Bytes(), keyData...)
+	key := keyTypeBytes(uint64(keyType))
+	return append(key, keyData...)
+}
+
+// keyTypeBytes returns the canonical CompactSize encoding of a PSBT key type.
+// Key types are CompactSize integers, so values >= 0xfd occupy multiple
+// bytes and must not be truncated to a single byte.
+func keyTypeBytes(keyType uint64) []byte {
+	var buf bytes.Buffer
+	// Writing to a bytes.Buffer cannot fail.
+	_ = wire.WriteVarInt(&buf, 0, keyType)
+	return buf.Bytes()
 }
 
 // getKey retrieves a single key - both the key type and the keydata (if
