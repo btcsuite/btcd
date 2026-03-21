@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"github.com/btcsuite/btcd/address/v2"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -1269,6 +1273,39 @@ func TestV2GetTxFee(t *testing.T) {
 	require.Equal(t, int64(10000), int64(fee))
 }
 
+func TestV2HelpersRejectUnknownVersion(t *testing.T) {
+	p, err := NewV2(2, ptrUint32(0), ptrUint8(3))
+	require.NoError(t, err)
+
+	txid := testTxid(0x01)
+	require.NoError(t, p.AddInputV2(PInput{
+		PreviousTxid: (*wire.NewOutPoint(txid, 0)).Hash[:],
+		OutputIndex:  (*wire.NewOutPoint(txid, 0)).Index,
+		Sequence:     wire.MaxTxInSequenceNum,
+	}))
+	p.Inputs[0].WitnessUtxo = wire.NewTxOut(100000, []byte{0x51})
+	require.NoError(t, p.AddOutputV2(POutput{
+		Amount: 90000,
+		Script: []byte{0x51},
+	}))
+
+	for _, version := range []uint32{1, 3} {
+		p.Version = version
+
+		_, err := SumUtxoInputValues(p)
+		require.ErrorIs(t, err, ErrInvalidPsbtFormat)
+
+		fee, err := p.GetTxFee()
+		require.Zero(t, fee)
+		require.ErrorIs(t, err, ErrInvalidPsbtFormat)
+
+		_, err = p.outIndex(0)
+		require.ErrorIs(t, err, ErrInvalidPsbtFormat)
+
+		require.ErrorIs(t, p.SanityCheck(), ErrInvalidPsbtFormat)
+	}
+}
+
 // ==========================================================================
 // 9. CopyInputFields / Finalization Preservation Tests
 // ==========================================================================
@@ -1416,6 +1453,239 @@ func TestV2OutputCountMismatchFails(t *testing.T) {
 
 	_, err = NewFromRawBytes(&buf, false)
 	require.Error(t, err)
+}
+
+// ==========================================================================
+// 12b. Constructor add-path validation per BIP-370
+// ==========================================================================
+
+// TestV2AddInputV2RejectsBadFields covers BIP-370's required-txid rule
+// plus the locktime value ranges the parser enforces on the way in.
+func TestV2AddInputV2RejectsBadFields(t *testing.T) {
+	zeroTxid := make([]byte, 32)
+	shortTxid := make([]byte, 16)
+
+	tests := []struct {
+		name  string
+		input PInput
+	}{
+		{
+			name: "nil previous txid",
+			input: PInput{
+				OutputIndex: 0,
+				Sequence:    0xffffffff,
+			},
+		},
+		{
+			name: "short previous txid",
+			input: PInput{
+				PreviousTxid: shortTxid,
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+			},
+		},
+		{
+			name: "all-zero previous txid",
+			input: PInput{
+				PreviousTxid: zeroTxid,
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+			},
+		},
+		{
+			name: "time locktime below threshold",
+			input: PInput{
+				PreviousTxid: testTxid(0x01)[:],
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+				TimeLocktime: 100,
+			},
+		},
+		{
+			name: "height locktime at threshold",
+			input: PInput{
+				PreviousTxid:   testTxid(0x01)[:],
+				OutputIndex:    0,
+				Sequence:       0xffffffff,
+				HeightLocktime: 500000000,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewV2(2, ptrUint32(0), ptrUint8(3))
+			require.NoError(t, err)
+
+			err = p.AddInputV2(tc.input)
+			require.Error(t, err)
+
+			// A rejected add must leave the packet untouched.
+			require.Empty(t, p.Inputs)
+			require.Equal(t, uint32(0), p.InputCount)
+		})
+	}
+}
+
+// TestV2AddInputV2LocktimeRules covers BIP-370's locktime rules: incompatible
+// timelock rejected regardless of sigs; locktime change rejected only
+// when existing inputs carry signatures.
+func TestV2AddInputV2LocktimeRules(t *testing.T) {
+	// makeTimePkt returns a packet with one TIME-locked input, optionally
+	// carrying a partial signature. PSBT_GLOBAL_TX_MODIFIABLE is omitted so
+	// the signature fallback is exercised.
+	makeTimePkt := func(withSig bool) *Packet {
+		p, err := NewV2(2, ptrUint32(0), nil)
+		require.NoError(t, err)
+
+		in := PInput{
+			PreviousTxid: testTxid(0x01)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+			TimeLocktime: 1600000000,
+		}
+		if withSig {
+			// SIGHASH_ALL|SIGHASH_ANYONECANPAY commits to the locktime but
+			// not to the input set, so same-locktime adds remain allowed.
+			in.PartialSigs = []*PartialSig{
+				{PubKey: []byte{0x02}, Signature: []byte{0x81}},
+			}
+		}
+		require.NoError(t, p.AddInputV2(in))
+		return p
+	}
+
+	t.Run("incompatible timelock rejected, no sigs", func(t *testing.T) {
+		p := makeTimePkt(false)
+		err := p.AddInputV2(PInput{
+			PreviousTxid:   testTxid(0x02)[:],
+			OutputIndex:    0,
+			Sequence:       0xffffffff,
+			HeightLocktime: 300000,
+		})
+		require.ErrorIs(t, err, ErrLockTimeConflict)
+		require.Len(t, p.Inputs, 1)
+	})
+
+	t.Run("incompatible timelock rejected, with sigs", func(t *testing.T) {
+		p := makeTimePkt(true)
+		err := p.AddInputV2(PInput{
+			PreviousTxid:   testTxid(0x02)[:],
+			OutputIndex:    0,
+			Sequence:       0xffffffff,
+			HeightLocktime: 300000,
+		})
+		require.ErrorIs(t, err, ErrLockTimeConflict)
+		require.Len(t, p.Inputs, 1)
+	})
+
+	t.Run("locktime change rejected when sigs exist", func(t *testing.T) {
+		p := makeTimePkt(true)
+		// Second TIME input with a higher locktime would raise the
+		// determined locktime — forbidden while sigs exist.
+		err := p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x02)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+			TimeLocktime: 1700000000,
+		})
+		require.ErrorIs(t, err, ErrLockTimeImmutable)
+		require.Len(t, p.Inputs, 1)
+	})
+
+	t.Run("locktime change allowed without sigs", func(t *testing.T) {
+		p := makeTimePkt(false)
+		err := p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x02)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+			TimeLocktime: 1700000000,
+		})
+		require.NoError(t, err)
+		require.Len(t, p.Inputs, 2)
+
+		// Round-trip guarantee: an accepted add must serialize
+		// and reparse cleanly.
+		var buf bytes.Buffer
+		require.NoError(t, p.Serialize(&buf))
+		_, err = NewFromRawBytes(bytes.NewReader(buf.Bytes()), false)
+		require.NoError(t, err)
+	})
+
+	t.Run("non-locktime add allowed with sigs", func(t *testing.T) {
+		p := makeTimePkt(true)
+		err := p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x02)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		})
+		require.NoError(t, err)
+		require.Len(t, p.Inputs, 2)
+	})
+
+	t.Run("non-locktime add rejected with non-ANYONECANPAY sig", func(t *testing.T) {
+		p := makeTimePkt(true)
+		// Force a signature that commits to the whole input set.
+		p.Inputs[0].PartialSigs[0].Signature = []byte{0x01}
+		err := p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x02)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		})
+		require.ErrorIs(t, err, ErrInputsNotModifiable)
+		require.Len(t, p.Inputs, 1)
+	})
+}
+
+// TestV2AddOutputV2RejectsNilScript covers BIP-370's required-script rule.
+func TestV2AddOutputV2RejectsNilScript(t *testing.T) {
+	p, err := NewV2(2, ptrUint32(0), ptrUint8(3))
+	require.NoError(t, err)
+
+	err = p.AddOutputV2(POutput{Amount: 1000, Script: nil})
+	require.Error(t, err)
+	require.Empty(t, p.Outputs)
+	require.Equal(t, uint32(0), p.OutputCount)
+}
+
+// TestV2NilTxModifiableAllowsAdd covers BIP-370's rule that
+// PSBT_GLOBAL_TX_MODIFIABLE may be omitted when the Creator is also
+// the Constructor: with the field absent, AddInputV2 and AddOutputV2
+// must treat the packet as modifiable and succeed. Adds are still
+// rejected when the field is present with the relevant bit clear.
+func TestV2NilTxModifiableAllowsAdd(t *testing.T) {
+	p, err := NewV2(2, nil, nil)
+	require.NoError(t, err)
+	require.Nil(t, p.TxModifiable)
+
+	// Both adds must succeed with the field absent.
+	require.NoError(t, p.AddInputV2(PInput{
+		PreviousTxid: testTxid(0x01)[:],
+		OutputIndex:  0,
+		Sequence:     0xffffffff,
+	}))
+	require.NoError(t, p.AddOutputV2(POutput{
+		Amount: 1000, Script: []byte{0x51},
+	}))
+
+	require.Equal(t, uint32(1), p.InputCount)
+	require.Equal(t, uint32(1), p.OutputCount)
+
+	// Sanity: with the field present and the bit clear, adds are
+	// still rejected (the nil case is the exception, not the rule).
+	p2, err := NewV2(2, nil, ptrUint8(0))
+	require.NoError(t, err)
+	require.Error(t, p2.AddInputV2(PInput{
+		PreviousTxid: testTxid(0x01)[:],
+		OutputIndex:  0,
+		Sequence:     0xffffffff,
+	}), "bit-clear input must still be rejected")
+
+	p3, err := NewV2(2, nil, ptrUint8(0))
+	require.NoError(t, err)
+	require.Error(t, p3.AddOutputV2(POutput{
+		Amount: 1000, Script: []byte{0x51},
+	}), "bit-clear output must still be rejected")
 }
 
 // ==========================================================================
@@ -1932,6 +2202,342 @@ func TestConstructorAddOutputV2RespectsTxModifiable(t *testing.T) {
 	)
 }
 
+// TestConstructorAddOutputV2RejectsCommittedOutputs verifies that AddOutputV2
+// refuses to add outputs once an existing signature commits to the output set,
+// even when PSBT_GLOBAL_TX_MODIFIABLE was omitted. Only SIGHASH_NONE leaves
+// outputs modifiable.
+func TestConstructorAddOutputV2RejectsCommittedOutputs(t *testing.T) {
+	makePkt := func(sig []byte) *Packet {
+		t.Helper()
+
+		// nil TxModifiable is treated as modifiable per BIP-370.
+		p, err := NewV2(2, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x01)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		}))
+		if sig != nil {
+			p.Inputs[0].PartialSigs = []*PartialSig{
+				{PubKey: []byte{0x02}, Signature: sig},
+			}
+		}
+		return p
+	}
+
+	output := POutput{Amount: 1000, Script: []byte{0x51}}
+
+	tests := []struct {
+		name    string
+		sig     []byte
+		wantErr bool
+	}{
+		{"all commits outputs", []byte{0x01}, true},
+		{"single commits outputs", []byte{0x03}, true},
+		{"all+anyonecanpay commits outputs", []byte{0x81}, true},
+		{"none leaves outputs open", []byte{0x02}, false},
+		{"none+anyonecanpay leaves outputs open", []byte{0x82}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := makePkt(tc.sig)
+			err := p.AddOutputV2(output)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrOutputsNotModifiable)
+				require.Len(t, p.Outputs, 0)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, p.Outputs, 1)
+		})
+	}
+}
+
+// TestConstructorAddInputV2RejectsFinalizedInput verifies that the
+// Constructor refuses to add inputs while an existing input is finalized.
+// Finalize moves the signatures into FinalScriptSig/FinalScriptWitness,
+// where the sighash flags can no longer be read, so the input must be
+// treated as signed even when PSBT_GLOBAL_TX_MODIFIABLE is absent.
+func TestConstructorAddInputV2RejectsFinalizedInput(t *testing.T) {
+	makePkt := func() *Packet {
+		t.Helper()
+
+		// nil TxModifiable is treated as modifiable per BIP-370.
+		p, err := NewV2(2, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x01)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		}))
+
+		// The signature now lives only in the final fields.
+		p.Inputs[0].FinalScriptSig = []byte{0x00, 0x14}
+		p.Inputs[0].FinalScriptWitness = []byte{0x01, 0x00}
+
+		return p
+	}
+
+	t.Run("add input", func(t *testing.T) {
+		p := makePkt()
+		err := p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x02)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		})
+		require.ErrorIs(t, err, ErrInputsNotModifiable)
+		require.Len(t, p.Inputs, 1)
+	})
+
+	t.Run("change locktime", func(t *testing.T) {
+		p := makePkt()
+		err := p.AddInputV2(PInput{
+			PreviousTxid:   testTxid(0x02)[:],
+			OutputIndex:    0,
+			Sequence:       0xffffffff,
+			HeightLocktime: 700000,
+		})
+		require.ErrorIs(t, err, ErrLockTimeImmutable)
+		require.Len(t, p.Inputs, 1)
+	})
+}
+
+// TestConstructorAddOutputV2RejectsFinalizedInput verifies that the
+// Constructor refuses to add outputs while an existing input is finalized,
+// since a finalized signature may commit to the output set.
+func TestConstructorAddOutputV2RejectsFinalizedInput(t *testing.T) {
+	// nil TxModifiable is treated as modifiable per BIP-370.
+	p, err := NewV2(2, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, p.AddInputV2(PInput{
+		PreviousTxid: testTxid(0x01)[:],
+		OutputIndex:  0,
+		Sequence:     0xffffffff,
+	}))
+	p.Inputs[0].FinalScriptSig = []byte{0x00, 0x14}
+	p.Inputs[0].FinalScriptWitness = []byte{0x01, 0x00}
+
+	err = p.AddOutputV2(POutput{Amount: 1000, Script: []byte{0x51}})
+	require.ErrorIs(t, err, ErrOutputsNotModifiable)
+	require.Len(t, p.Outputs, 0)
+}
+
+// TestConstructorTxModifiableControlsFinalizedInput verifies that a present
+// PSBT_GLOBAL_TX_MODIFIABLE field is authoritative for additions even when an
+// existing input is finalized. Per BIP-370, the Signer updates the field from
+// the signatures' sighash types, so the Constructor trusts the field rather
+// than guessing from FinalScriptSig/FinalScriptWitness.
+func TestConstructorTxModifiableControlsFinalizedInput(t *testing.T) {
+	tests := []struct {
+		name          string
+		flags         uint8
+		wantAddInput  bool
+		wantAddOutput bool
+	}{
+		{"neither modifiable", 0x00, false, false},
+		{"inputs modifiable", 0x01, true, false},
+		{"outputs modifiable", 0x02, false, true},
+		{"both modifiable", 0x03, true, true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewV2(2, nil, ptrUint8(0x03))
+			require.NoError(t, err)
+			require.NoError(t, p.AddInputV2(PInput{
+				PreviousTxid: testTxid(0x01)[:],
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+			}))
+
+			// Move the signature into the final fields.
+			p.Inputs[0].FinalScriptSig = []byte{0x00, 0x14}
+			p.Inputs[0].FinalScriptWitness = []byte{0x01, 0x00}
+			p.TxModifiable = ptrUint8(tc.flags)
+
+			err = p.AddOutputV2(POutput{
+				Amount: 1000,
+				Script: []byte{0x51},
+			})
+			if tc.wantAddOutput {
+				require.NoError(t, err)
+				require.Len(t, p.Outputs, 1)
+				require.Equal(t, uint32(1), p.OutputCount)
+			} else {
+				require.ErrorIs(t, err, ErrOutputsNotModifiable)
+				require.Len(t, p.Outputs, 0)
+				require.Equal(t, uint32(0), p.OutputCount)
+			}
+
+			err = p.AddInputV2(PInput{
+				PreviousTxid: testTxid(0x02)[:],
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+			})
+			if tc.wantAddInput {
+				require.NoError(t, err)
+				require.Len(t, p.Inputs, 2)
+				require.Equal(t, uint32(2), p.InputCount)
+			} else {
+				require.ErrorIs(t, err, ErrInputsNotModifiable)
+				require.Len(t, p.Inputs, 1)
+				require.Equal(t, uint32(1), p.InputCount)
+			}
+		})
+	}
+
+	t.Run("locktime still immutable", func(t *testing.T) {
+		p, err := NewV2(2, nil, ptrUint8(0x03))
+		require.NoError(t, err)
+		require.NoError(t, p.AddInputV2(PInput{
+			PreviousTxid: testTxid(0x01)[:],
+			OutputIndex:  0,
+			Sequence:     0xffffffff,
+		}))
+		p.Inputs[0].FinalScriptSig = []byte{0x00, 0x14}
+		p.Inputs[0].FinalScriptWitness = []byte{0x01, 0x00}
+
+		err = p.AddInputV2(PInput{
+			PreviousTxid:   testTxid(0x02)[:],
+			OutputIndex:    0,
+			Sequence:       0xffffffff,
+			HeightLocktime: 700000,
+		})
+		require.ErrorIs(t, err, ErrLockTimeImmutable)
+		require.Len(t, p.Inputs, 1)
+	})
+}
+
+// TestConstructorTxModifiableIgnoresPartialSigSighash verifies that when
+// PSBT_GLOBAL_TX_MODIFIABLE is present, readable partial signatures do not
+// override its flags. The Signer is responsible for updating the field after
+// signing so it accurately reflects the PSBT state.
+func TestConstructorTxModifiableIgnoresPartialSigSighash(t *testing.T) {
+	p, err := NewV2(2, nil, ptrUint8(0x03))
+	require.NoError(t, err)
+	require.NoError(t, p.AddInputV2(PInput{
+		PreviousTxid: testTxid(0x01)[:],
+		OutputIndex:  0,
+		Sequence:     0xffffffff,
+	}))
+
+	// SIGHASH_ALL commits to both the input and output sets, but the
+	// present PSBT_GLOBAL_TX_MODIFIABLE field says both are modifiable.
+	p.Inputs[0].PartialSigs = []*PartialSig{{
+		PubKey:    []byte{0x02},
+		Signature: []byte{0x01},
+	}}
+
+	require.NoError(t, p.AddOutputV2(POutput{
+		Amount: 1000,
+		Script: []byte{0x51},
+	}))
+	require.Len(t, p.Outputs, 1)
+
+	require.NoError(t, p.AddInputV2(PInput{
+		PreviousTxid: testTxid(0x02)[:],
+		OutputIndex:  0,
+		Sequence:     0xffffffff,
+	}))
+	require.Len(t, p.Inputs, 2)
+}
+
+// TestV2SignerMaterializesTxModifiable covers the signer side of the
+// PSBT_GLOBAL_TX_MODIFIABLE contract (BIP-370). When the field was omitted, a
+// signature recorded through the Updater must materialize it and clear the
+// modifiable bits according to the signature's sighash type. The resulting
+// field must then be honored by the Constructor (AddInputV2 / AddOutputV2).
+func TestV2SignerMaterializesTxModifiable(t *testing.T) {
+	// Arbitrary message hash; the signature is only parsed, not verified.
+	hash := bytes.Repeat([]byte{0x42}, 32)
+
+	tests := []struct {
+		name         string
+		sighash      txscript.SigHashType
+		wantFlags    uint8
+		wantAddInput bool
+		wantAddOut   bool
+	}{
+		// No ANYONECANPAY → inputs committed (Bit 0 cleared).
+		// Base type != NONE → outputs committed (Bit 1 cleared).
+		// Base type == SINGLE → PSBT_GLOBAL_TX_MODIFIABLE Bit 2 set.
+		{"ALL", txscript.SigHashAll, 0x00, false, false},
+		{"ALL|ACP", txscript.SigHashAll | txscript.SigHashAnyOneCanPay,
+			0x01, true, false},
+		{"NONE", txscript.SigHashNone, 0x02, false, true},
+		{"NONE|ACP", txscript.SigHashNone | txscript.SigHashAnyOneCanPay,
+			0x03, true, true},
+		{"SINGLE", txscript.SigHashSingle, 0x04, false, false},
+		{"SINGLE|ACP", txscript.SigHashSingle | txscript.SigHashAnyOneCanPay,
+			0x05, true, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			priv, err := btcec.NewPrivateKey()
+			require.NoError(t, err)
+			pubKey := priv.PubKey().SerializeCompressed()
+
+			// P2WKH script matching the signing key: OP_0 <HASH160(pub)>.
+			// The Updater checks this when recording the signature.
+			pkScript, err := txscript.NewScriptBuilder().
+				AddOp(txscript.OP_0).
+				AddData(address.Hash160(pubKey)).
+				Script()
+			require.NoError(t, err)
+
+			// PSBT_GLOBAL_TX_MODIFIABLE omitted (nil), as allowed when
+			// the Creator is also the Constructor.
+			p, err := NewV2(2, nil, nil)
+			require.NoError(t, err)
+			require.NoError(t, p.AddInputV2(PInput{
+				PreviousTxid: testTxid(0x01)[:],
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+				WitnessUtxo:  wire.NewTxOut(50000, pkScript),
+			}))
+			require.Nil(t, p.TxModifiable)
+
+			u, err := NewUpdater(p)
+			require.NoError(t, err)
+
+			// DER signature with the sighash byte appended, exactly as
+			// the Signer records it on the wire.
+			sig := append(
+				ecdsa.Sign(priv, hash).Serialize(),
+				byte(tc.sighash),
+			)
+			require.NoError(t, u.addPartialSignature(0, sig, pubKey))
+
+			// The field was absent and must now be materialized, with
+			// the bits reflecting the recorded sighash type.
+			require.NotNil(t, p.TxModifiable)
+			require.Equal(t, tc.wantFlags, *p.TxModifiable)
+
+			// The Constructor must honor the materialized field.
+			err = p.AddOutputV2(POutput{Amount: 1000, Script: []byte{0x51}})
+			if tc.wantAddOut {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrOutputsNotModifiable)
+			}
+
+			err = p.AddInputV2(PInput{
+				PreviousTxid: testTxid(0x02)[:],
+				OutputIndex:  0,
+				Sequence:     0xffffffff,
+			})
+			if tc.wantAddInput {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrInputsNotModifiable)
+			}
+		})
+	}
+}
+
 // ==========================================================================
 // 13. V0 Rejects V2-Only Fields Tests
 // ==========================================================================
@@ -1974,7 +2580,7 @@ func TestV0RejectsV2InputFields(t *testing.T) {
 }
 
 // ==========================================================================
-// 14. BIP 370 Test Vectors
+// 14. BIP-370 Test Vectors
 // ==========================================================================
 
 func TestBIP370InvalidVectors(t *testing.T) {
