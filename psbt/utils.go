@@ -223,6 +223,16 @@ func serializeKVPairWithType(w io.Writer, kt uint8, keydata []byte,
 	return serializeKVpair(w, serializedKey, value)
 }
 
+// keyTypeBytes returns the canonical CompactSize encoding of a PSBT key type.
+// Key types are CompactSize integers, so values >= 0xfd occupy multiple
+// bytes and must not be truncated to a single byte.
+func keyTypeBytes(keyType uint64) []byte {
+	var buf bytes.Buffer
+	// Writing to a bytes.Buffer cannot fail.
+	_ = wire.WriteVarInt(&buf, 0, keyType)
+	return buf.Bytes()
+}
+
 // getKey retrieves a single key - both the key type and the keydata (if
 // present) from the stream and returns the key type as an integer, or -1 if
 // the key was of zero length. This integer is used to indicate the presence
