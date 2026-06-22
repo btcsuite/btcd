@@ -9,6 +9,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/database"
+	"github.com/btcsuite/btcd/internal"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -58,7 +59,7 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 	var skipped, firstSkipped, partial int32
 	for height := firstHeight; height <= tip.height; height++ {
 		if interruptRequested(interrupt) {
-			return errInterruptRequested
+			return internal.ErrInterruptRequested
 		}
 
 		node := b.bestChain.NodeByHeight(height)

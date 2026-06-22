@@ -7,12 +7,12 @@ package blockchain
 import (
 	"bytes"
 	"container/list"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
+	"github.com/btcsuite/btcd/internal"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -24,10 +24,6 @@ const (
 	//   <blocklocation><blockheader>
 	blockHdrOffset = 12
 )
-
-// errInterruptRequested indicates that an operation was cancelled due
-// to a user-requested interrupt.
-var errInterruptRequested = errors.New("interrupt requested")
 
 // interruptRequested returns true when the provided channel has been closed.
 // This simplifies early shutdown slightly since the caller can just use an if
@@ -543,7 +539,7 @@ func upgradeUtxoSetToV2(db database.DB, interrupt <-chan struct{}) error {
 		}
 
 		if interruptRequested(interrupt) {
-			return errInterruptRequested
+			return internal.ErrInterruptRequested
 		}
 
 		if numUtxos == 0 {
