@@ -7,7 +7,6 @@ package blockchain
 import (
 	"bytes"
 	"container/list"
-	"errors"
 	"fmt"
 	"time"
 
@@ -27,7 +26,20 @@ const (
 
 // errInterruptRequested indicates that an operation was cancelled due
 // to a user-requested interrupt.
-var errInterruptRequested = errors.New("interrupt requested")
+var errInterruptRequested = errorInterruptRequested{}
+
+// errorInterruptRequested implements the Error and interruptRequestedErrorer
+// interface, so that we can match interrupt errors without adding adding new
+// symbols to the exported API's.
+type errorInterruptRequested struct{}
+
+func (e errorInterruptRequested) Error() string {
+	return "interrupt requested"
+}
+
+func (e errorInterruptRequested) ErrInterruptRequested() string {
+	return e.Error()
+}
 
 // interruptRequested returns true when the provided channel has been closed.
 // This simplifies early shutdown slightly since the caller can just use an if
