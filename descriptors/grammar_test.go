@@ -172,3 +172,13 @@ func stripChecksumOrFail(t *testing.T, d *Descriptor) string {
 
 	return body
 }
+
+// TestTrArgumentCount rejects a tr() with a third argument, which BIP386 does
+// not define.
+func TestTrArgumentCount(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewDescriptor("tr(" + secretFourXOnly + ",pk(" + genXOnly +
+		"),pk(" + secretTwoXOnly + "))")
+	require.Error(t, err)
+}
