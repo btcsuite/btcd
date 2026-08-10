@@ -13,6 +13,7 @@ import (
 
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 )
 
 const (
@@ -327,27 +328,12 @@ func Parse(miniscript string, ctx Context) (*AST, error) {
 // do should validate what they care about through IsSane, IsValidTopLevel or
 // the computed properties.
 //
-// The following transformations are applied to the AST in order:
-//  1. argCheck: Checks that the nodes have the correct number of arguments.
-//  2. expandWrappers: Unwraps the numbers before the colon, for example:
-//     dv:older(144) is d(v(older(144)))
-//  1. deSugar: Miniscript defines six instances of syntactic sugar. We replace
-//     these with fixed equations.
-//  1. typeCheck: Not all fragments compose with each other to produce a valid
-//     Bitcoin Script and valid witness. This function checks that and sets the
-//     types of the Miniscript fragments. Only if the top level basic type is of
-//     type B the miniscript is valid.
-//  1. canCollapseVerify: If the rightmost script byte of a node is OP_EQUAL,
-//     OP_CHECKSIG or OP_CHECKMULTISIG. We can convert it to the VERIFY version
-//     of the opcode, e.g. OP_EQUALVERIFY.
-//  2. malleabilityCheck: Checks each node if it is malleable (checking that the
-//     transaction hash can not be changes without altering the content).
-//  1. computeScriptLen: Simply computes the script length.
-//  2. computeOpCount: Counts the amount of opcodes the script contains.
-//  3. computeStackSize: Computes the maximum witness stack size needed to
-//     (dis)satisfy the script.
-//  1. computeTimelocks: Computes the time lock info used to detect time lock
-//     mixing.
+// Parsing first checks argument shapes and nesting depth, then expands wrapper
+// letters and syntactic sugar. Bottom-up passes check fragment composition and
+// malleability properties, determine VERIFY folding, and compute Script size,
+// opcode, witness-size, execution-stack and timelock bounds. These passes do
+// not require concrete key values or signing data; ApplyVars supplies values
+// when the expression is ready to be compiled or satisfied.
 func ParseInsane(miniscript string, ctx Context) (*AST, error) {
 	node, err := createAST(miniscript, ctx)
 	if err != nil {
@@ -2528,159 +2514,31 @@ func buildScript(node *AST, b *txscript.ScriptBuilder,
 	return nil
 }
 
-// scriptStr outputs a human-readable version of the script for debugging
-// purposes. collapseVerify applies only to this node's final opcode, exactly
-// as in buildScript; it is not propagated to every descendant of a v: wrapper.
-func scriptStr(node *AST, collapseVerify bool) string {
-	switch node.identifier {
-	case f_0, f_1:
-		return node.identifier
-
-	case f_pk_k:
-		return fmt.Sprintf("<%s>", node.args[0].identifier)
-
-	case f_pk_h:
-		return fmt.Sprintf("DUP HASH160 <HASH160(%s)> EQUALVERIFY",
-			node.args[0].identifier)
-
-	case f_older:
-		return fmt.Sprintf("<%s> CHECKSEQUENCEVERIFY",
-			node.args[0].identifier)
-
-	case f_after:
-		return fmt.Sprintf("<%s> CHECKLOCKTIMEVERIFY",
-			node.args[0].identifier)
-
-	case f_sha256, f_hash256, f_ripemd160, f_hash160:
-		opVerify := "EQUAL"
-		if node.props.canCollapseVerify && collapseVerify {
-			opVerify = "EQUALVERIFY"
-		}
-		return fmt.Sprintf("SIZE <32> EQUALVERIFY %s <%s> %s",
-			strings.ToUpper(node.identifier),
-			node.args[0].identifier, opVerify)
-
-	case f_andor:
-		return fmt.Sprintf("%s NOTIF %s ELSE %s ENDIF",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[2], false),
-			scriptStr(node.args[1], false))
-
-	case f_and_v:
-		return fmt.Sprintf("%s %s",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], collapseVerify))
-
-	case f_and_b:
-		return fmt.Sprintf("%s %s BOOLAND",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], false))
-
-	case f_or_b:
-		return fmt.Sprintf("%s %s BOOLOR",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], false))
-
-	case f_or_c:
-		return fmt.Sprintf("%s NOTIF %s ENDIF",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], false))
-
-	case f_or_d:
-		return fmt.Sprintf("%s IFDUP NOTIF %s ENDIF",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], false))
-
-	case f_or_i:
-		return fmt.Sprintf("IF %s ELSE %s ENDIF",
-			scriptStr(node.args[0], false),
-			scriptStr(node.args[1], false))
-
-	case f_thresh:
-		var s []string
-		for i, arg := range node.args[1:] {
-			s = append(s, scriptStr(arg, false))
-			if i > 0 {
-				s = append(s, "ADD")
-			}
-		}
-
-		opVerify := "EQUAL"
-		if node.props.canCollapseVerify && collapseVerify {
-			opVerify = "EQUALVERIFY"
-		}
-		s = append(s, node.args[0].identifier)
-		s = append(s, opVerify)
-		return strings.Join(s, " ")
-
-	case f_multi:
-		s := []string{node.args[0].identifier}
-		for _, arg := range node.args[1:] {
-			s = append(s, fmt.Sprintf("<%s>", arg.identifier))
-		}
-		opVerify := "CHECKMULTISIG"
-		if node.props.canCollapseVerify && collapseVerify {
-			opVerify = "CHECKMULTISIGVERIFY"
-		}
-		s = append(s, fmt.Sprint(len(node.args)-1))
-		s = append(s, opVerify)
-		return strings.Join(s, " ")
-
-	case f_multi_a:
-		var s []string
-		for i, arg := range node.args[1:] {
-			s = append(s, fmt.Sprintf("<%s>", arg.identifier))
-			if i == 0 {
-				s = append(s, "CHECKSIG")
-			} else {
-				s = append(s, "CHECKSIGADD")
-			}
-		}
-		opVerify := "NUMEQUAL"
-		if node.props.canCollapseVerify && collapseVerify {
-			opVerify = "NUMEQUALVERIFY"
-		}
-		s = append(s, node.args[0].identifier)
-		s = append(s, opVerify)
-		return strings.Join(s, " ")
-
-	case f_wrap_a:
-		return fmt.Sprintf("TOALTSTACK %s FROMALTSTACK",
-			scriptStr(node.args[0], false))
-
-	case f_wrap_s:
-		return fmt.Sprintf("SWAP %s",
-			scriptStr(node.args[0], collapseVerify))
-
-	case f_wrap_c:
-		opVerify := "CHECKSIG"
-		if node.props.canCollapseVerify && collapseVerify {
-			opVerify = "CHECKSIGVERIFY"
-		}
-		return fmt.Sprintf("%s %s",
-			scriptStr(node.args[0], false),
-			opVerify)
-
-	case f_wrap_d:
-		return fmt.Sprintf("DUP IF %s ENDIF",
-			scriptStr(node.args[0], false))
-
-	case f_wrap_v:
-		s := scriptStr(node.args[0], true)
-		if !node.args[0].props.canCollapseVerify {
-			s += " VERIFY"
-		}
-		return s
-
-	case f_wrap_j:
-		return fmt.Sprintf("SIZE 0NOTEQUAL IF %s ENDIF",
-			scriptStr(node.args[0], false))
-
-	case f_wrap_n:
-		return fmt.Sprintf("%s 0NOTEQUAL",
-			scriptStr(node.args[0], false))
-
-	default:
-		return "<unknown>"
+// Satisfy constructs a witness using the Miniscript satisfaction rules and
+// available signatures, preimages and timelock context. If no candidate is
+// available, it returns an error. Use Parse or IsSane first for the structural
+// non-malleability guarantees; ParseInsane deliberately does not enforce them.
+//
+// The satisfier has to provide a function for every kind of secret the
+// expression needs; a missing one is reported as an error naming it.
+//
+// The witness returned is a list of witness elements, each of which should be
+// pushed onto the witness stack as a data push.
+// It excludes the script and any Taproot control block. Element bytes may
+// share storage with ApplyVars or satisfier callback results. The callbacks
+// must provide correct signatures and preimages: Satisfy checks preimage
+// length but does not verify signatures or hash the supplied preimages.
+func (a *AST) Satisfy(satisfier *Satisfier) (wire.TxWitness, error) {
+	if err := satisfier.check(a); err != nil {
+		return nil, err
 	}
+
+	satisfactions, err := satisfy(a, satisfier)
+	if err != nil {
+		return nil, err
+	}
+	if !satisfactions.sat.available {
+		return nil, errors.New("no satisfaction could be found")
+	}
+	return satisfactions.sat.witness, nil
 }
