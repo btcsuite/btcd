@@ -1,10 +1,13 @@
 package miniscript
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -161,6 +164,171 @@ func TestStackSize(t *testing.T) {
 	require.Contains(t, saneErr.Error(), "witness stack elements")
 }
 
+// TestSatisfyMultiThresh exercises the (rewritten, non-naive) satisfaction
+// logic for multi and thresh fragments. For every possible subset of available
+// signers it builds a real P2WSH spend and checks that the transaction is valid
+// exactly when a valid satisfaction should exist.
+func TestSatisfyMultiThresh(t *testing.T) {
+	t.Parallel()
+
+	// Generate a set of distinct test keys, one per single-letter name.
+	names := []string{"A", "B", "C", "D", "E"}
+	privKeys := make(map[string]*btcec.PrivateKey)
+	pubKeys := make(map[string][]byte)
+	for _, name := range names {
+		priv, err := btcec.NewPrivateKey()
+		require.NoError(t, err)
+		privKeys[name] = priv
+		pubKeys[name] = priv.PubKey().SerializeCompressed()
+	}
+
+	lookupVar := func(identifier string) ([]byte, error) {
+		if pk, ok := pubKeys[identifier]; ok {
+			return pk, nil
+		}
+		return nil, fmt.Errorf("unknown identifier %s", identifier)
+	}
+
+	// signWith returns a sign function that can produce signatures only for
+	// the keys whose names are in the given set.
+	signWith := func(canSign map[string]bool) testSignFn {
+		return func(pk []byte, hash []byte) ([]byte, bool) {
+			for name, pub := range pubKeys {
+				if !bytes.Equal(pk, pub) || !canSign[name] {
+					continue
+				}
+				return ecdsa.Sign(
+					privKeys[name], hash,
+				).Serialize(), true
+			}
+			return nil, false
+		}
+	}
+
+	noPreimage := func(string, []byte) ([]byte, bool) { return nil, false }
+
+	testCases := []struct {
+		miniscript string
+
+		// sequence is the sequence of the spending input.
+		sequence uint32
+
+		// satisfiable returns whether a valid, non-malleable
+		// satisfaction should exist given the set of signers.
+		satisfiable func(signers map[string]bool) bool
+	}{{
+		// 2-of-3 multisig.
+		miniscript: "multi(2,A,B,C)",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C") >= 2
+		},
+	}, {
+		// 3-of-5 multisig: exercises dropping surplus signatures.
+		miniscript: "multi(3,A,B,C,D,E)",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C", "D", "E") >= 3
+		},
+	}, {
+		// 2-of-3 threshold of single-key checks.
+		miniscript: "thresh(2,pk(A),s:pk(B),s:pk(C))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C") >= 2
+		},
+	}, {
+		// 2-of-4 threshold: exercises picking the best 2 of 4.
+		miniscript: "thresh(2,pk(A),s:pk(B),s:pk(C),s:pk(D))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C", "D") >= 2
+		},
+	}, {
+		// Disjunction of two multisigs: the dissatisfaction of the
+		// first branch combined with the second is also a valid path.
+		miniscript: "or_d(multi(2,A,B,C),multi(2,D,E))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C") >= 2 ||
+				countSigners(s, "D", "E") >= 2
+		},
+	}, {
+		// 1-of-2 threshold of pkh sub expressions. This is a regression
+		// test for the pk_h satisfaction missing its withSig() marker:
+		// with the bug, having more signers available than needed made
+		// the threshold wrongly report itself unsatisfiable.
+		miniscript: "thresh(1,pkh(A),a:pkh(B))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B") >= 1
+		},
+	}, {
+		// 2-of-3 threshold of pkh sub expressions.
+		miniscript: "thresh(2,pkh(A),a:pkh(B),a:pkh(C))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C") >= 2
+		},
+	}, {
+		// pkh mixed with pk in a threshold.
+		miniscript: "thresh(2,pk(A),a:pkh(B),a:pk(C))",
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B", "C") >= 2
+		},
+	}, {
+		// The time lock is met and needs no signature, so it has to be
+		// one of the two picked even if both keys can sign: a third
+		// party could put it in otherwise.
+		miniscript: "thresh(2,pk(A),s:pk(B),sln:older(1))",
+		sequence:   1,
+		satisfiable: func(s map[string]bool) bool {
+			return countSigners(s, "A", "B") >= 1
+		},
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.miniscript, func(t *testing.T) {
+			t.Parallel()
+
+			// Sweep over every subset of the signer set.
+			for mask := range 1 << len(names) {
+				signers := make(map[string]bool)
+				for i, name := range names {
+					if mask&(1<<i) != 0 {
+						signers[name] = true
+					}
+				}
+
+				err := testRedeem(
+					t, tc.miniscript, lookupVar, tc.sequence,
+					signWith(signers), noPreimage,
+				)
+
+				want := tc.satisfiable(signers)
+				if want {
+					require.NoErrorf(
+						t, err,
+						"signers %v should satisfy %s",
+						signers, tc.miniscript,
+					)
+				} else {
+					require.Errorf(
+						t, err,
+						"signers %v should not "+
+							"satisfy %s",
+						signers, tc.miniscript,
+					)
+				}
+			}
+		})
+	}
+}
+
+// countSigners returns how many of the given key names are in the signer set.
+func countSigners(signers map[string]bool, names ...string) int {
+	count := 0
+	for _, name := range names {
+		if signers[name] {
+			count++
+		}
+	}
+	return count
+}
+
 // TestTapscriptSizeLimit checks that the Tapscript script size limit is one the
 // script builder can actually emit. The limit used to be the maximum block
 // weight (4 MB), while Script() builds with a builder that refuses to grow a
@@ -312,12 +480,9 @@ func TestPushScriptSize(t *testing.T) {
 // rust-miniscript enforces in its Segwitv0 context. It used to be checked for
 // Tapscript only.
 //
-// No sane expression can actually reach the limit under the script size limits
-// of either context: every witness element a sane satisfaction needs costs at
-// least a key push in the script (34 bytes), so 10,000 script bytes cap the
-// stack at roughly 300 elements. The rule is therefore checked directly on the
-// computed sizes, and it is worth having: it is the limit that binds if the
-// script size limit is ever raised to what Tapscript really allows.
+// The limit is reachable within the Tapscript script size limit: an
+// adv:older(1) costs nine script bytes but one witness element and one stack
+// element, so a thresh of 999 sub expressions peaks at exactly 1000 elements.
 func TestStackSizeLimit(t *testing.T) {
 	t.Parallel()
 
@@ -333,15 +498,29 @@ func TestStackSizeLimit(t *testing.T) {
 	atWitnessLimit, err := Parse(chain.String(), P2WSH)
 	require.NoError(t, err)
 	require.Equal(t, 99, atWitnessLimit.maxWitnessSize())
-	require.Less(
-		t,
-		atWitnessLimit.maxWitnessSize()+
-			atWitnessLimit.maxExecStackSize(),
-		maxStackSize,
+	require.Less(t, atWitnessLimit.maxExecStackSize(), maxStackSize)
+
+	// A thresh whose satisfaction peaks at exactly 1000 elements is
+	// accepted, which Core accepts as well. Its satisfaction has 999
+	// witness elements, and the peak is reached after the first of them
+	// is consumed. One more sub expression is over the limit.
+	threshAt := func(n int) string {
+		return fmt.Sprintf("thresh(%d,pk(key0)%s)", n, strings.Repeat(
+			",adv:older(1)", n-1,
+		))
+	}
+	atLimit, err := Parse(threshAt(999), P2TR)
+	require.NoError(t, err)
+	require.Equal(t, 999, atLimit.maxWitnessSize())
+	require.Equal(t, maxStackSize, atLimit.maxExecStackSize())
+
+	_, err = Parse(threshAt(1000), P2TR)
+	require.ErrorContains(
+		t, err, "the satisfaction requires a stack of 1001 elements",
 	)
 
-	// A satisfaction whose witness and execution stack together exceed the
-	// limit is rejected in both segwit contexts.
+	// A satisfaction whose stack exceeds the limit is rejected in both
+	// segwit contexts.
 	node, err := ParseInsane("pk(key0)", P2TR)
 	require.NoError(t, err)
 	require.NoError(t, node.validSatisfactions())
@@ -414,6 +593,110 @@ func TestValueArgumentWrappers(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// TestParseRefusals checks the parser's own refusals, which run before any
+// analysis. Without them an expression gets through that loses funds or isn't
+// the one written. multi(0,A,B) is spent with no signature and multi(3,A,B) is
+// never spent, and an expression missing its last parenthesis parses as its
+// last argument.
+func TestParseRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		expr   string
+		ctx    Context
+		errStr string
+	}{
+		{"multi(0,A,B)", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi_a(0,A,B)", P2TR, "k must 1 ≤ k ≤ n"},
+		{"thresh(0,pk(A),s:pk(B))", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi(3,A,B)", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi_a(3,A,B)", P2TR, "k must 1 ≤ k ≤ n"},
+		{"thresh(3,pk(A),s:pk(B))", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi(1,A,B)", P2TR, "multi is not allowed in the P2TR"},
+		{"older(0)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"after(0)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"older(2147483648)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"after(2147483648)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"or_i(pk(A),pk(B))", Legacy, "or_i (and the u: and l:"},
+		{"dv:older(1)", Legacy, "the d: wrapper is malleable"},
+		{"and_v(v:pk(A),1:pk(B))", P2WSH, "unknown wrapper: 1"},
+		{"and_v(v:pk(A),0:pk(B))", P2WSH, "unknown wrapper: 0"},
+		{"s:thresh(1,0)", P2WSH, "wrong properties"},
+		{"pk(A(B))", P2WSH, "must not contain subexpressions"},
+		{"pk((A)", P2WSH, "the sequence (( is invalid"},
+		{"and_v(v:pk(A),pk(B)", P2WSH, "unbalanced"},
+		{"pk(A))", P2WSH, "unbalanced"},
+	} {
+		t.Run(tc.expr, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := ParseInsane(tc.expr, tc.ctx)
+			require.ErrorContains(t, err, tc.errStr)
+		})
+	}
+}
+
+// TestApplyVarsKeyLength checks that a key of the other context's length is
+// refused. BIP342 treats a 33-byte key in a Tapscript leaf as an unknown public
+// key type, and OP_CHECKSIG then succeeds on any non-empty signature.
+func TestApplyVarsKeyLength(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		ctx    Context
+		keyLen int
+	}{
+		{P2TR, 33},
+		{P2WSH, 32},
+		{Legacy, 32},
+	} {
+		node, err := Parse("pk(A)", tc.ctx)
+		require.NoError(t, err)
+
+		err = node.ApplyVars(func(string) ([]byte, error) {
+			return bytes.Repeat([]byte{2}, tc.keyLen), nil
+		})
+		require.ErrorContainsf(
+			t, err, "expected to be of size", "%d bytes in %v",
+			tc.keyLen, tc.ctx,
+		)
+	}
+}
+
+// TestCloneIndependent checks that ApplyVars on a clone leaves the template and
+// the other clones alone, which is what lets one parsed expression serve every
+// derivation index.
+func TestCloneIndependent(t *testing.T) {
+	t.Parallel()
+
+	template, err := Parse("and_v(v:pk(A),or_d(pk(B),older(144)))", P2WSH)
+	require.NoError(t, err)
+
+	keysFrom := func(seed byte) func(string) ([]byte, error) {
+		return func(id string) ([]byte, error) {
+			_, pub := btcec.PrivKeyFromBytes([]byte{seed, id[0]})
+			return pub.SerializeCompressed(), nil
+		}
+	}
+
+	one, two := template.Clone(), template.Clone()
+	require.NoError(t, one.ApplyVars(keysFrom(1)))
+	before, err := one.Script()
+	require.NoError(t, err)
+
+	require.NoError(t, two.ApplyVars(keysFrom(2)))
+	after, err := one.Script()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	other, err := two.Script()
+	require.NoError(t, err)
+	require.NotEqual(t, before, other)
+
+	_, err = template.Script()
+	require.Error(t, err)
 }
 
 // TestDupIfUnit checks that the d: wrapper is unit in Tapscript but not in
