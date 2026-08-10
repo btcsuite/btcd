@@ -578,6 +578,9 @@ func parseNode(s string, pos scriptPos, keys *[]*descKey) (*node, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkRedeemScript(sub); err != nil {
+			return nil, err
+		}
 		return &node{kind: nodeSh, pos: pos, sub: sub}, nil
 
 	case nodeWsh:
@@ -598,6 +601,47 @@ func parseNode(s string, pos scriptPos, keys *[]*descKey) (*node, error) {
 		// current context.
 		return parseMs(s, pos, keys)
 	}
+}
+
+// checkRedeemScript returns an error if the given inner node cannot be used as
+// the redeem script of a P2SH output.
+//
+// The redeem script is pushed as a single data element in the spending
+// scriptSig, so it must not exceed the consensus limit on the size of a script
+// element (520 bytes): coins sent to a P2SH address whose redeem script is
+// larger are unspendable.
+//
+// The standardness limit on the scriptSig as a whole (1650 bytes) needs no check
+// of its own: the largest one a redeem script within the limit can need is the
+// 1612 bytes of a 15-of-15 multi().
+//
+// A miniscript inner is compiled in the Legacy context, which enforces both
+// limits itself, so only the nodes that build their script directly are checked
+// here.
+func checkRedeemScript(sub *node) error {
+	switch sub.kind {
+	case nodePk, nodePkh, nodeMulti, nodeSortedMulti:
+
+	default:
+		// A P2SH-wrapped segwit output commits to a fixed-size witness
+		// program, which is far below either limit, and a miniscript
+		// inner is compiled in the Legacy context, which enforces both
+		// limits itself.
+		return nil
+	}
+
+	scriptSize, _, _, err := satInfo(sub)
+	if err != nil {
+		return err
+	}
+
+	if scriptSize > maxRedeemScriptSize {
+		return fmt.Errorf("the redeem script of the sh() descriptor is "+
+			"%d bytes, which is larger than the maximum redeem "+
+			"script size of %d", scriptSize, maxRedeemScriptSize)
+	}
+
+	return nil
 }
 
 // parseTr parses the inner arguments of a tr() descriptor: an internal key and
@@ -764,6 +808,14 @@ func parseMulti(kind nodeKind, inner string, pos scriptPos,
 			maxMultisigKeys)
 	}
 
+	// A bare multisig is only standard with up to three keys (BIP383), so a
+	// larger one is not relayed. Inside an sh() the redeem script size
+	// limits the key count instead, and a wsh() takes the full 20.
+	if pos == posTop && len(n.keys) > maxBareMultisigKeys {
+		return nil, fmt.Errorf("a bare %s has %d keys, which is more "+
+			"than the %d keys a bare multisig may have to be "+
+			"standard", kind, len(n.keys), maxBareMultisigKeys)
+	}
 	if k < 1 || k > len(n.keys) {
 		return nil, fmt.Errorf("%s threshold %d out of range for %d "+
 			"keys", kind, k, len(n.keys))

@@ -37,11 +37,6 @@ const (
 	// of a script element applies to it. This mirrors the limit the
 	// miniscript Legacy context enforces for a miniscript redeem script.
 	maxRedeemScriptSize = 520
-
-	// maxScriptSigSize is the maximum size in bytes of a standard
-	// scriptSig, which holds both the redeem script and its satisfaction.
-	// This is a standardness rule.
-	maxScriptSigSize = 1650
 )
 
 var (
