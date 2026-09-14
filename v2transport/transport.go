@@ -60,6 +60,12 @@ const (
 	// plaintext and ciphertext when using chachapoly1305. The ciphertext
 	// is larger because of the authentication tag.
 	chachapoly1305Expansion = 16
+
+	// initialReceiveBufferSize is the maximum buffer allocated before any
+	// bytes have been received. Larger receives grow progressively as data
+	// arrives so a declared packet length cannot cause a body-sized
+	// allocation on its own.
+	initialReceiveBufferSize = 16 * 1024
 )
 
 var (
@@ -1011,8 +1017,8 @@ func (p *Peer) Send(data []byte) (int, error) {
 
 // Receive receives numBytes bytes from the underlying connection.
 func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
-	b := make([]byte, numBytes)
-	index := 0
+	initialSize := min(numBytes, initialReceiveBufferSize)
+	b := make([]byte, 0, initialSize)
 	total := 0
 
 	log.Tracef("Attempting to receive %d bytes", numBytes)
@@ -1032,10 +1038,28 @@ func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
 			return b, total, nil
 		}
 
+		// Grow only after the peer has filled the current buffer. This keeps
+		// allocated capacity proportional to bytes received rather than the
+		// length declared by the peer.
+		if len(b) == cap(b) {
+			newCapacity := cap(b) * 2
+			if newCapacity > numBytes || newCapacity < cap(b) {
+				newCapacity = numBytes
+			}
+
+			grown := make([]byte, len(b), newCapacity)
+			copy(grown, b)
+			b = grown
+		}
+
+		readStart := len(b)
+		b = b[:cap(b)]
+
 		log.Tracef("Calling Read (need %d bytes, have "+
 			"%d)", numBytes-total, total)
 
-		n, err := p.rw.Read(b[index:])
+		n, err := p.rw.Read(b[readStart:])
+		b = b[:readStart+n]
 		if err != nil {
 			log.Debugf("Receive failed after reading %d bytes "+
 				"(target %d): %v", total+n, numBytes, err)
@@ -1045,6 +1069,5 @@ func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
 		log.Tracef("Read returned %d bytes", n)
 
 		total += n
-		index += n
 	}
 }
