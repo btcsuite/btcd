@@ -64,6 +64,7 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrBadCoinbaseLockTime, "ErrBadCoinbaseLockTime"},
 		{ErrBadCoinbaseSequence, "ErrBadCoinbaseSequence"},
 		{ErrInvalidTxSize, "ErrInvalidTxSize"},
+		{ErrTooManyLegacySigOps, "ErrTooManyLegacySigOps"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 

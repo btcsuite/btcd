@@ -6,10 +6,16 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
 const (
+	// MaxTxLegacySigOps is the maximum number of legacy signature
+	// operations that can potentially be executed when validating the
+	// inputs of a single transaction (BIP54).
+	MaxTxLegacySigOps = 2500
+
 	// maxTimeWarpBIP54 is the maximum amount of time the timestamp of the
 	// first block of a difficulty adjustment period is allowed to be
 	// earlier than the timestamp of the last block of the previous period
@@ -193,6 +199,86 @@ func checkBIP54TxSize(tx *btcutil.Tx) error {
 			"bytes when serialized without witness data",
 			tx.Hash(), strippedSize)
 		return ruleError(ErrInvalidTxSize, str)
+	}
+
+	return nil
+}
+
+// CheckLegacySigOpsLimit enforces the limit BIP54 places on the number of
+// legacy signature operations that can potentially be executed when validating
+// the inputs of a transaction. Coinbase transactions are exempt from the limit.
+//
+// Unlike the limit on the signature operations of a whole block, which counts
+// the operations in the scripts a block contains, this limit counts the
+// operations in the scripts that are executed to validate a transaction. For
+// each input these are the signature script, the public key script of the
+// output it spends and, if that is a pay-to-script-hash output, the redeem
+// script. Signature operations in witness scripts and tapscripts are not
+// counted.
+//
+// All three kinds of scripts are counted in the same way that BIP16 introduced
+// for redeem scripts:
+//   - OP_CHECKSIG and OP_CHECKSIGVERIFY count as one signature operation.
+//   - OP_CHECKMULTISIG and OP_CHECKMULTISIGVERIFY count as 1 to 16 signature
+//     operations if they are immediately preceded by OP_1 to OP_16, and as 20
+//     signature operations otherwise.
+//
+// It makes no difference whether an operation is actually executed or not.
+//
+// The utxo view must contain an unspent entry for every output that is spent by
+// the transaction.
+//
+// NOTE: The caller is responsible for only calling this function if the
+// consensus cleanup soft-fork is active for the block the transaction is in.
+func CheckLegacySigOpsLimit(tx *btcutil.Tx, utxoView *UtxoViewpoint) error {
+	// Coinbase transactions don't spend any outputs and the size of their
+	// signature script is limited.
+	if IsCoinBase(tx) {
+		return nil
+	}
+
+	totalSigOps := 0
+	for txInIndex, txIn := range tx.MsgTx().TxIn {
+		// Ensure the referenced input transaction is available.
+		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
+		if utxo == nil || utxo.IsSpent() {
+			str := fmt.Sprintf("output %v referenced from "+
+				"transaction %s:%d either does not exist or "+
+				"has already been spent", txIn.PreviousOutPoint,
+				tx.Hash(), txInIndex)
+			return ruleError(ErrMissingTxOut, str)
+		}
+
+		// Count the signature operations in the signature script
+		// itself. GetPreciseSigOpCount returns the precise number of
+		// signature operations of the script that is passed as its
+		// second argument, as long as that isn't a pay-to-script-hash
+		// script. A script of that form doesn't contain any signature
+		// operations, for which the result of zero for an empty first
+		// argument is correct as well.
+		sigScript := txIn.SignatureScript
+		totalSigOps += txscript.GetPreciseSigOpCount(
+			nil, sigScript, true,
+		)
+
+		// Count the signature operations in the public key script of
+		// the spent output or, if that is a pay-to-script-hash script,
+		// in the redeem script that is provided by the signature
+		// script.
+		totalSigOps += txscript.GetPreciseSigOpCount(
+			sigScript, utxo.PkScript(), true,
+		)
+
+		// The limit is checked for every input, which avoids counting
+		// the operations of the remaining inputs unnecessarily and also
+		// makes an overflow of the accumulator impossible.
+		if totalSigOps > MaxTxLegacySigOps {
+			str := fmt.Sprintf("transaction %v contains too many "+
+				"legacy signature operations - got at least "+
+				"%d, max %d", tx.Hash(), totalSigOps,
+				MaxTxLegacySigOps)
+			return ruleError(ErrTooManyLegacySigOps, str)
+		}
 	}
 
 	return nil

@@ -1258,6 +1258,13 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		}
 	}
 
+	// Once the consensus cleanup soft-fork (BIP54) is active, the number of
+	// legacy signature operations of every transaction is limited.
+	enforceBIP54, err := b.isConsensusCleanupActive(node.parent)
+	if err != nil {
+		return err
+	}
+
 	// Perform several checks on the inputs for each transaction.  Also
 	// accumulate the total fees.  This could technically be combined with
 	// the loop above instead of running another loop over the transactions,
@@ -1271,6 +1278,15 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 			b.chainParams)
 		if err != nil {
 			return err
+		}
+
+		// This needs to be done after the inputs are known to exist
+		// and before they are marked as spent in the view below.
+		if enforceBIP54 {
+			err := CheckLegacySigOpsLimit(tx, view)
+			if err != nil {
+				return err
+			}
 		}
 
 		// Sum the total fees and ensure we don't overflow the
