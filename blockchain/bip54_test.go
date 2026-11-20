@@ -142,6 +142,105 @@ func TestBIP54TimeWarp(t *testing.T) {
 	}
 }
 
+// TestBIP54NegativeRetargetPeriod makes sure the timestamp of the last block of
+// a difficulty adjustment period is not allowed to be earlier than the
+// timestamp of the first block of the same period.
+//
+// NOTE: This test must not run in parallel, as the fake chain registers itself
+// as the block clock of the deployments of the global chain parameters.
+func TestBIP54NegativeRetargetPeriod(t *testing.T) {
+	const blocksPerRetarget = 2016
+
+	// We create a chain of blocks that are all spaced ten minutes apart
+	// and that ends with the second to last block of the third difficulty
+	// adjustment period. Because all timestamps are different, the test
+	// cases below would detect if the wrong block was used as the first
+	// block of a period.
+	params := chaincfg.RegressionNetParams
+	chain := newFakeChain(&params)
+	genesisTime := params.GenesisBlock.Header.Timestamp
+	tip := extendFakeChain(chain, regularTimestamps(
+		genesisTime, 3*blocksPerRetarget-2,
+	)...)
+	require.EqualValues(t, 3*blocksPerRetarget-2, tip.height)
+
+	// timeAt returns the timestamp of the block at the given height.
+	timeAt := func(height int32) time.Time {
+		return time.Unix(tip.Ancestor(height).timestamp, 0)
+	}
+
+	testCases := []struct {
+		name string
+
+		// prevHeight is the height of the block the header builds on.
+		prevHeight int32
+
+		timestamp time.Time
+		wantErr   ErrorCode
+	}{{
+		// The first block of the very first period is the genesis
+		// block.
+		name:       "last block of first period, same as genesis",
+		prevHeight: blocksPerRetarget - 2,
+		timestamp:  genesisTime,
+	}, {
+		name:       "last block of first period, before genesis",
+		prevHeight: blocksPerRetarget - 2,
+		timestamp:  genesisTime.Add(-time.Second),
+		wantErr:    ErrNegativeRetargetPeriod,
+	}, {
+		name:       "last block of second period, after first",
+		prevHeight: 2*blocksPerRetarget - 2,
+		timestamp:  timeAt(blocksPerRetarget).Add(time.Second),
+	}, {
+		name:       "last block of second period, same as first",
+		prevHeight: 2*blocksPerRetarget - 2,
+		timestamp:  timeAt(blocksPerRetarget),
+	}, {
+		// This timestamp is still later than the one of the last block
+		// of the previous period.
+		name:       "last block of second period, before first",
+		prevHeight: 2*blocksPerRetarget - 2,
+		timestamp:  timeAt(blocksPerRetarget).Add(-time.Second),
+		wantErr:    ErrNegativeRetargetPeriod,
+	}, {
+		name:       "last block of third period, same as first",
+		prevHeight: 3*blocksPerRetarget - 2,
+		timestamp:  timeAt(2 * blocksPerRetarget),
+	}, {
+		name:       "last block of third period, before first",
+		prevHeight: 3*blocksPerRetarget - 2,
+		timestamp:  timeAt(2 * blocksPerRetarget).Add(-time.Second),
+		wantErr:    ErrNegativeRetargetPeriod,
+	}, {
+		// Only the last block of a period is restricted, any other
+		// block may be earlier than the first block of its period (as
+		// long as it is later than the median time of the previous
+		// blocks, which isn't checked by the function under test).
+		name:       "second to last block of period, before first",
+		prevHeight: 2*blocksPerRetarget - 3,
+		timestamp:  timeAt(blocksPerRetarget).Add(-time.Hour),
+	}, {
+		name:       "second block of period, before first",
+		prevHeight: blocksPerRetarget,
+		timestamp:  timeAt(blocksPerRetarget).Add(-time.Hour),
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			header := &wire.BlockHeader{
+				Timestamp: tc.timestamp,
+			}
+
+			err := checkBIP54Timestamps(
+				header, tip.Ancestor(tc.prevHeight),
+				blocksPerRetarget,
+			)
+			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
 // TestBIP54HeaderContextDeployment makes sure the BIP54 block header rules are
 // only enforced if the consensus cleanup deployment is active and if the
 // timestamp checks aren't skipped altogether.

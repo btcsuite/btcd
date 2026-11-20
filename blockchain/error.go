@@ -229,6 +229,12 @@ const (
 	// been found to violate a consensus rule, as opposed to having an
 	// invalid ancestor.
 	ErrKnownInvalidBlock
+
+	// ErrNegativeRetargetPeriod indicates that the timestamp of the last
+	// block of a difficulty adjustment period is earlier than the
+	// timestamp of the first block of the same period, which is not
+	// allowed when BIP54 is active.
+	ErrNegativeRetargetPeriod
 )
 
 // Map of ErrorCode values back to their constant names for pretty printing.
@@ -278,6 +284,7 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrPrevBlockNotBest:          "ErrPrevBlockNotBest",
 	ErrTimewarpAttack:            "ErrTimewarpAttack",
 	ErrKnownInvalidBlock:         "ErrKnownInvalidBlock",
+	ErrNegativeRetargetPeriod:    "ErrNegativeRetargetPeriod",
 }
 
 // String returns the ErrorCode as a human-readable name.

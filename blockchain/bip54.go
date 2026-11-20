@@ -1,6 +1,7 @@
 package blockchain
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -90,8 +91,41 @@ func checkBIP54Timestamps(header *wire.BlockHeader, prevNode HeaderCtx,
 	// must not be more than two hours earlier than the timestamp of the
 	// previous block, which is the last block of the previous period. This
 	// fixes the timewarp attack.
-	return assertNoTimeWarp(
+	err := assertNoTimeWarp(
 		blockHeight, blocksPerRetarget, header.Timestamp,
 		time.Unix(prevNode.Timestamp(), 0), maxTimeWarpBIP54,
 	)
+	if err != nil {
+		return err
+	}
+
+	// The remaining check only applies to the last block of a difficulty
+	// adjustment period.
+	if blockHeight%blocksPerRetarget != blocksPerRetarget-1 {
+		return nil
+	}
+
+	// The timestamp of the last block of a difficulty adjustment period
+	// must not be earlier than the timestamp of the first block of the
+	// same period. In other words, the duration of a period, as it is used
+	// to calculate the next required difficulty, must not be negative. This
+	// fixes the Murch-Zawy attack.
+	//
+	// The previous node is the second to last block of the period, which
+	// means the first block of the period is blocksPerRetarget-2 blocks
+	// before it. For the very first period that is the genesis block.
+	firstNode := prevNode.RelativeAncestorCtx(blocksPerRetarget - 2)
+	if firstNode == nil {
+		return AssertError("unable to obtain first block of " +
+			"difficulty adjustment period")
+	}
+	if header.Timestamp.Unix() < firstNode.Timestamp() {
+		str := fmt.Sprintf("timestamp %v of the last block of the "+
+			"difficulty adjustment period is before the timestamp "+
+			"%v of the first block of the period", header.Timestamp,
+			time.Unix(firstNode.Timestamp(), 0))
+		return ruleError(ErrNegativeRetargetPeriod, str)
+	}
+
+	return nil
 }
