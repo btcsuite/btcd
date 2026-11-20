@@ -2142,6 +2142,8 @@ func chainErrToGBTErrString(err error) string {
 		return "bad-cb-sequence"
 	case blockchain.ErrInvalidTxSize:
 		return "bad-txns-size"
+	case blockchain.ErrTooManyLegacySigOps:
+		return "bad-txns-legacy-sigops"
 	}
 
 	return "rejected: " + err.Error()

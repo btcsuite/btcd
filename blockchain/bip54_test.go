@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/blockchain/internal/testhelper"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -705,6 +706,558 @@ func TestBIP54BlockContextTxSize(t *testing.T) {
 				block, chain.bestChain.Tip(), BFNone,
 			)
 			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// repeatOp returns a script that consists of the given number of repetitions
+// of the passed op codes.
+func repeatOp(count int, opCodes ...byte) []byte {
+	return bytes.Repeat(opCodes, count)
+}
+
+// pushScript returns a script that pushes the passed data.
+func pushScript(t *testing.T, data []byte) []byte {
+	t.Helper()
+
+	script, err := txscript.NewScriptBuilder(
+		txscript.WithScriptAllocSize(len(data) + 5),
+	).AddFullData(data).Script()
+	require.NoError(t, err)
+
+	return script
+}
+
+// p2shScript returns the pay-to-script-hash script for the passed redeem
+// script.
+func p2shScript(t *testing.T, redeemScript []byte) []byte {
+	t.Helper()
+
+	script, err := txscript.NewScriptBuilder().
+		AddOp(txscript.OP_HASH160).
+		AddData(address.Hash160(redeemScript)).
+		AddOp(txscript.OP_EQUAL).Script()
+	require.NoError(t, err)
+
+	return script
+}
+
+// p2wshScript returns the pay-to-witness-script-hash script for the passed
+// witness script.
+func p2wshScript(t *testing.T, witnessScript []byte) []byte {
+	t.Helper()
+
+	scriptHash := chainhash.HashB(witnessScript)
+	script, err := txscript.NewScriptBuilder().
+		AddOp(txscript.OP_0).AddData(scriptHash).Script()
+	require.NoError(t, err)
+
+	return script
+}
+
+// sigOpsTestInput describes an input of a transaction together with the public
+// key script of the output it spends.
+type sigOpsTestInput struct {
+	sigScript []byte
+	witness   wire.TxWitness
+	pkScript  []byte
+}
+
+// sigOpsTestTx creates a transaction with the passed inputs and a utxo view
+// that contains the outputs that are spent by them.
+func sigOpsTestTx(inputs ...sigOpsTestInput) (*btcutil.Tx, *UtxoViewpoint) {
+	tx := wire.NewMsgTx(wire.TxVersion)
+	view := NewUtxoViewpoint()
+	for idx, input := range inputs {
+		prevOut := wire.OutPoint{
+			Hash:  chainhash.Hash{0x01},
+			Index: uint32(idx),
+		}
+		tx.AddTxIn(&wire.TxIn{
+			PreviousOutPoint: prevOut,
+			SignatureScript:  input.sigScript,
+			Witness:          input.witness,
+			Sequence:         wire.MaxTxInSequenceNum,
+		})
+		view.entries[prevOut] = NewUtxoEntry(
+			&wire.TxOut{PkScript: input.pkScript}, 1, false,
+		)
+	}
+	tx.AddTxOut(&wire.TxOut{PkScript: []byte{txscript.OP_TRUE}})
+
+	return btcutil.NewTx(tx), view
+}
+
+// TestBIP54LegacySigOpsLimit makes sure the legacy signature operations of all
+// the scripts that are executed to validate the inputs of a transaction are
+// counted correctly and that their total number is limited.
+func TestBIP54LegacySigOpsLimit(t *testing.T) {
+	t.Parallel()
+
+	const (
+		opTrue                = txscript.OP_TRUE
+		opCheckSig            = txscript.OP_CHECKSIG
+		opCheckSigVerify      = txscript.OP_CHECKSIGVERIFY
+		opCheckMultiSig       = txscript.OP_CHECKMULTISIG
+		opCheckMultiSigVerify = txscript.OP_CHECKMULTISIGVERIFY
+	)
+
+	testCases := []struct {
+		name    string
+		inputs  []sigOpsTestInput
+		wantErr ErrorCode
+	}{{
+		name: "no signature operations",
+		inputs: []sigOpsTestInput{{
+			pkScript: []byte{opTrue},
+		}},
+	}, {
+		name: "public key script at the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(2500, opCheckSig),
+		}},
+	}, {
+		name: "public key script above the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(2501, opCheckSig),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "signature script at the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(2500, opCheckSig),
+			pkScript:  []byte{opTrue},
+		}},
+	}, {
+		name: "signature script above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(2501, opCheckSig),
+			pkScript:  []byte{opTrue},
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "both scripts of an input at the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(1250, opCheckSig),
+			pkScript:  repeatOp(1250, opCheckSig),
+		}},
+	}, {
+		name: "both scripts of an input above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(1250, opCheckSig),
+			pkScript:  repeatOp(1251, opCheckSig),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "multiple inputs at the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(1000, opCheckSig),
+		}, {
+			sigScript: repeatOp(500, opCheckSig),
+			pkScript:  []byte{opTrue},
+		}, {
+			pkScript: repeatOp(1000, opCheckSig),
+		}},
+	}, {
+		name: "multiple inputs above the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(1000, opCheckSig),
+		}, {
+			sigScript: repeatOp(501, opCheckSig),
+			pkScript:  []byte{opTrue},
+		}, {
+			pkScript: repeatOp(1000, opCheckSig),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "check sig verify counts as one",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(2500, opCheckSigVerify),
+		}},
+	}, {
+		name: "check sig verify counts as one, above the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(2501, opCheckSigVerify),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// A multi sig operation that doesn't directly follow one of
+		// the small integer op codes OP_1 to OP_16 counts as 20
+		// signature operations.
+		name: "multi sig counts as 20",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(125, opCheckMultiSig),
+		}},
+	}, {
+		name: "multi sig counts as 20, above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: []byte{opCheckSig},
+			pkScript:  repeatOp(125, opCheckMultiSig),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "multi sig verify counts as 20",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(125, opCheckMultiSigVerify),
+		}},
+	}, {
+		name: "multi sig verify counts as 20, above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: []byte{opCheckSig},
+			pkScript:  repeatOp(125, opCheckMultiSigVerify),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// OP_0 is not one of the small integer op codes that make a
+		// multi sig operation count as less than 20.
+		name: "multi sig after OP_0 counts as 20",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(
+				125, txscript.OP_0, opCheckMultiSig,
+			),
+		}},
+	}, {
+		name: "multi sig after OP_0 counts as 20, above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: []byte{opCheckSig},
+			pkScript: repeatOp(
+				125, txscript.OP_0, opCheckMultiSig,
+			),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		name: "multi sig after OP_1 counts as 1",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(
+				2500, txscript.OP_1, opCheckMultiSig,
+			),
+		}},
+	}, {
+		name: "multi sig after OP_1 counts as 1, above the limit",
+		inputs: []sigOpsTestInput{{
+			pkScript: repeatOp(
+				2501, txscript.OP_1, opCheckMultiSig,
+			),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// 156 * 16 = 2496, so we need four more to reach the limit.
+		name: "multi sig after OP_16 counts as 16",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(4, opCheckSig),
+			pkScript: repeatOp(
+				156, txscript.OP_16, opCheckMultiSigVerify,
+			),
+		}},
+	}, {
+		name: "multi sig after OP_16 counts as 16, above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: repeatOp(5, opCheckSig),
+			pkScript: repeatOp(
+				156, txscript.OP_16, opCheckMultiSigVerify,
+			),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// The redeem script of a pay-to-script-hash output is counted,
+		// even though it is just data from the point of view of the
+		// signature script.
+		name: "redeem script at the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: pushScript(t, repeatOp(2500, opCheckSig)),
+			pkScript: p2shScript(
+				t, repeatOp(2500, opCheckSig),
+			),
+		}},
+	}, {
+		name: "redeem script above the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: pushScript(t, repeatOp(2501, opCheckSig)),
+			pkScript: p2shScript(
+				t, repeatOp(2501, opCheckSig),
+			),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// The redeem script is the last item that is pushed by the
+		// signature script, any data that is pushed before it isn't
+		// interpreted as a script.
+		name: "only the last push is the redeem script",
+		inputs: []sigOpsTestInput{{
+			sigScript: append(
+				pushScript(t, repeatOp(2501, opCheckSig)),
+				pushScript(t, []byte{opCheckSig})...,
+			),
+			pkScript: p2shScript(t, []byte{opCheckSig}),
+		}},
+	}, {
+		name: "redeem script with precise multi sig count",
+		inputs: []sigOpsTestInput{{
+			sigScript: pushScript(t, repeatOp(
+				1250, txscript.OP_2, opCheckMultiSig,
+			)),
+			pkScript: p2shScript(t, repeatOp(
+				1250, txscript.OP_2, opCheckMultiSig,
+			)),
+		}},
+	}, {
+		name: "redeem script with precise multi sig count, above " +
+			"the limit",
+		inputs: []sigOpsTestInput{{
+			sigScript: pushScript(t, repeatOp(
+				1251, txscript.OP_2, opCheckMultiSig,
+			)),
+			pkScript: p2shScript(t, repeatOp(
+				1251, txscript.OP_2, opCheckMultiSig,
+			)),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// A signature script that spends a pay-to-script-hash output
+		// must only push data. If it doesn't, the script execution
+		// fails and no redeem script is counted. The operations in the
+		// signature script itself are still counted.
+		name: "redeem script is ignored if signature script is not " +
+			"push only",
+		inputs: []sigOpsTestInput{{
+			sigScript: append(
+				repeatOp(2500, opCheckSig),
+				pushScript(t, repeatOp(10, opCheckSig))...,
+			),
+			pkScript: p2shScript(t, repeatOp(10, opCheckSig)),
+		}},
+	}, {
+		name: "signature script is counted if it is not push only",
+		inputs: []sigOpsTestInput{{
+			sigScript: append(
+				repeatOp(2501, opCheckSig),
+				pushScript(t, repeatOp(10, opCheckSig))...,
+			),
+			pkScript: p2shScript(t, repeatOp(10, opCheckSig)),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}, {
+		// A signature script that has the form of a pay-to-script-hash
+		// script doesn't contain any signature operations.
+		name: "signature script is a pay-to-script-hash script",
+		inputs: []sigOpsTestInput{{
+			sigScript: p2shScript(t, []byte{opTrue}),
+			pkScript:  repeatOp(2500, opCheckSig),
+		}},
+	}, {
+		// Signature operations in witness scripts are not limited by
+		// BIP54, neither for native nor for nested witness outputs.
+		name: "witness script is not counted",
+		inputs: []sigOpsTestInput{{
+			witness: wire.TxWitness{
+				repeatOp(5000, opCheckSig),
+			},
+			pkScript: p2wshScript(t, repeatOp(5000, opCheckSig)),
+		}},
+	}, {
+		name: "nested witness script is not counted",
+		inputs: []sigOpsTestInput{{
+			sigScript: pushScript(t, p2wshScript(
+				t, repeatOp(5000, opCheckSig),
+			)),
+			witness: wire.TxWitness{
+				repeatOp(5000, opCheckSig),
+			},
+			pkScript: p2shScript(t, p2wshScript(
+				t, repeatOp(5000, opCheckSig),
+			)),
+		}},
+	}, {
+		name: "witness and legacy inputs at the limit",
+		inputs: []sigOpsTestInput{{
+			witness: wire.TxWitness{
+				repeatOp(5000, opCheckSig),
+			},
+			pkScript: p2wshScript(t, repeatOp(5000, opCheckSig)),
+		}, {
+			pkScript: repeatOp(2500, opCheckSig),
+		}},
+	}, {
+		name: "witness and legacy inputs above the limit",
+		inputs: []sigOpsTestInput{{
+			witness: wire.TxWitness{
+				repeatOp(5000, opCheckSig),
+			},
+			pkScript: p2wshScript(t, repeatOp(5000, opCheckSig)),
+		}, {
+			pkScript: repeatOp(2501, opCheckSig),
+		}},
+		wantErr: ErrTooManyLegacySigOps,
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tx, view := sigOpsTestTx(tc.inputs...)
+			err := CheckLegacySigOpsLimit(tx, view)
+			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestBIP54LegacySigOpsLimitInputs makes sure the outputs that are spent by a
+// transaction must be available to check the limit on the number of legacy
+// signature operations, unless the transaction is a coinbase transaction.
+func TestBIP54LegacySigOpsLimitInputs(t *testing.T) {
+	t.Parallel()
+
+	tx, view := sigOpsTestTx(sigOpsTestInput{
+		pkScript: []byte{txscript.OP_TRUE},
+	})
+	prevOut := tx.MsgTx().TxIn[0].PreviousOutPoint
+	require.NoError(t, CheckLegacySigOpsLimit(tx, view))
+
+	// The output must not be spent.
+	view.entries[prevOut].Spend()
+	err := CheckLegacySigOpsLimit(tx, view)
+	requireRuleError(t, err, ErrMissingTxOut)
+
+	// And it must exist in the first place.
+	delete(view.entries, prevOut)
+	err = CheckLegacySigOpsLimit(tx, view)
+	requireRuleError(t, err, ErrMissingTxOut)
+
+	// A coinbase transaction doesn't spend any outputs. The size of its
+	// signature script is limited to 100 bytes, which isn't enough to get
+	// above the limit.
+	coinbaseTx := testhelper.CreateCoinbaseTx(1, 0)
+	coinbaseTx.TxIn[0].SignatureScript = repeatOp(
+		MaxCoinbaseScriptLen, txscript.OP_CHECKMULTISIG,
+	)
+	err = CheckLegacySigOpsLimit(
+		btcutil.NewTx(coinbaseTx), NewUtxoViewpoint(),
+	)
+	require.NoError(t, err)
+}
+
+// TestBIP54ConnectBlockLegacySigOps makes sure the BIP54 limit on the number of
+// legacy signature operations is enforced when a block is connected to the
+// chain, but only if the consensus cleanup deployment is active.
+//
+// NOTE: This test must not run in parallel, as the chains register themselves
+// as the block clock of the deployments of the global chain parameters.
+func TestBIP54ConnectBlockLegacySigOps(t *testing.T) {
+	activeParams := consensusCleanupParams(chaincfg.RegressionNetParams)
+
+	// sigOpsScript returns a script that contains the given number of multi
+	// sig operations, each of which counts as 20 signature operations,
+	// inside of a branch that is never executed. That makes the script
+	// spendable with an empty signature script.
+	sigOpsScript := func(numMultiSigs int) []byte {
+		script := []byte{txscript.OP_0, txscript.OP_IF}
+		script = append(script, repeatOp(
+			numMultiSigs, txscript.OP_CHECKMULTISIG,
+		)...)
+
+		return append(script, txscript.OP_ENDIF, txscript.OP_TRUE)
+	}
+
+	testCases := []struct {
+		name         string
+		params       *chaincfg.Params
+		numMultiSigs int
+		wantErr      ErrorCode
+	}{{
+		name:         "active, at the limit",
+		params:       activeParams,
+		numMultiSigs: MaxTxLegacySigOps / 20,
+	}, {
+		name:         "active, above the limit",
+		params:       activeParams,
+		numMultiSigs: MaxTxLegacySigOps/20 + 1,
+		wantErr:      ErrTooManyLegacySigOps,
+	}, {
+		name:         "not active, above the limit",
+		params:       &chaincfg.RegressionNetParams,
+		numMultiSigs: MaxTxLegacySigOps/20 + 1,
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, teardown, err := chainSetup(
+				"bip54sigops", tc.params,
+			)
+			require.NoError(t, err)
+			defer teardown()
+
+			// Allow the coinbase output of the first block to be
+			// spent by the second block.
+			chain.TstSetCoinbaseMaturity(1)
+
+			// processBlock creates a block on top of the current
+			// tip of the chain, solves it and lets the chain
+			// process it. The timestamp of the regtest genesis
+			// block is before the activation of BIP16, which is
+			// required for the script validation with all the
+			// soft-forks that are always active on regtest. So we
+			// use the current time for the first block instead.
+			now := time.Unix(time.Now().Unix(), 0)
+			processBlock := func(modify func(*wire.MsgBlock)) (
+				*wire.MsgBlock, error) {
+
+				setTime := func(block *wire.MsgBlock) {
+					header := &block.Header
+					if header.Timestamp.Before(now) {
+						header.Timestamp = now
+					}
+
+					modify(block)
+				}
+				block := bip54TestBlock(chain, setTime)
+				header := &block.MsgBlock().Header
+				require.True(t, testhelper.SolveBlock(header))
+
+				_, _, err := chain.ProcessBlock(block, BFNone)
+
+				return block.MsgBlock(), err
+			}
+
+			// The first block creates the output with the
+			// signature operations, which doesn't count towards
+			// the limit of the coinbase transaction that creates
+			// it.
+			script := sigOpsScript(tc.numMultiSigs)
+			firstBlock, err := processBlock(
+				func(block *wire.MsgBlock) {
+					txOut := block.Transactions[0].TxOut[0]
+					txOut.PkScript = script
+				},
+			)
+			require.NoError(t, err)
+
+			// The second block contains a transaction that spends
+			// that output, which is when the limit applies.
+			coinbaseHash := firstBlock.Transactions[0].TxHash()
+			spendTx := wire.NewMsgTx(wire.TxVersion)
+			spendTx.AddTxIn(&wire.TxIn{
+				PreviousOutPoint: wire.OutPoint{
+					Hash: coinbaseHash,
+				},
+				Sequence: wire.MaxTxInSequenceNum,
+			})
+			spendTx.AddTxOut(&wire.TxOut{
+				PkScript: testhelper.OpTrueScript,
+			})
+			_, err = processBlock(func(block *wire.MsgBlock) {
+				block.Transactions = append(
+					block.Transactions, spendTx,
+				)
+			})
+			requireRuleError(t, err, tc.wantErr)
+
+			wantHeight := int32(2)
+			if tc.wantErr != 0 {
+				wantHeight = 1
+			}
+			require.Equal(
+				t, wantHeight, chain.BestSnapshot().Height,
+			)
 		})
 	}
 }
