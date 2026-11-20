@@ -142,3 +142,70 @@ func compactToBig(compact uint32) *big.Int {
 
 	return bn
 }
+
+// TestDeploymentsDefined makes sure that every deployment is fully defined on
+// every default network. A deployment without a starter or ender would cause a
+// nil pointer dereference as soon as the version bits state of that deployment
+// is evaluated.
+func TestDeploymentsDefined(t *testing.T) {
+	sigNetParams := SigNetParams
+	networks := []*Params{
+		&MainNetParams, &RegressionNetParams, &TestNet3Params,
+		&TestNet4Params, &SimNetParams, &sigNetParams,
+	}
+
+	for _, params := range networks {
+		for id := range params.Deployments {
+			deployment := &params.Deployments[id]
+			require.NotNilf(
+				t, deployment.DeploymentStarter, "%s: "+
+					"deployment %d has no starter",
+				params.Name, id,
+			)
+			require.NotNilf(
+				t, deployment.DeploymentEnder, "%s: "+
+					"deployment %d has no ender",
+				params.Name, id,
+			)
+		}
+	}
+}
+
+// TestConsensusCleanupNeverActive makes sure the BIP 54 consensus cleanup
+// deployment cannot activate on any of the networks that don't define
+// activation parameters for it.
+func TestConsensusCleanupNeverActive(t *testing.T) {
+	sigNetParams := SigNetParams
+	networks := []*Params{
+		&MainNetParams, &RegressionNetParams, &TestNet3Params,
+		&TestNet4Params, &SimNetParams, &sigNetParams,
+	}
+
+	for _, params := range networks {
+		deployment := params.Deployments[DeploymentConsensusCleanup]
+
+		// The deployment uses the same version bit as Bitcoin Core.
+		require.EqualValues(t, 3, deployment.BitNumber, params.Name)
+
+		// The deployment must not be forced to be active and must not
+		// use any of the speedy trial parameters, as those would defer
+		// the transition to the failed state.
+		require.Zero(t, deployment.AlwaysActiveHeight, params.Name)
+		require.Zero(t, deployment.MinActivationHeight, params.Name)
+		require.Zero(
+			t, deployment.CustomActivationThreshold, params.Name,
+		)
+
+		// The time frame for signaling must have ended before the
+		// genesis block of the network was created, which means the
+		// deployment goes straight from defined to failed.
+		dEnder := deployment.DeploymentEnder
+		ender, ok := dEnder.(*MedianTimeDeploymentEnder)
+		require.True(t, ok, params.Name)
+		require.True(
+			t, ender.EndTime().Before(
+				params.GenesisBlock.Header.Timestamp,
+			), params.Name,
+		)
+	}
+}

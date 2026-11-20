@@ -166,6 +166,14 @@ const (
 	// to always be active.
 	DeploymentTestDummyAlwaysActive
 
+	// DeploymentConsensusCleanup defines the rule change deployment ID for
+	// the consensus cleanup soft-fork package as defined by BIP 54. The
+	// package fixes the timewarp and Murch-Zawy attacks, limits the number
+	// of legacy signature operations per transaction, makes transactions
+	// with a witness-stripped size of exactly 64 bytes invalid and requires
+	// the coinbase transaction to be time locked to its block height.
+	DeploymentConsensusCleanup
+
 	// NOTE: DefinedDeployments must always come last since it is used to
 	// determine how many defined deployments there currently are.
 
@@ -440,6 +448,18 @@ var MainNetParams = Params{
 			CustomActivationThreshold: 1815, // 90%
 			MinActivationHeight:       709_632,
 		},
+		DeploymentConsensusCleanup: {
+			// BIP 54 has no activation parameters on this
+			// network yet. A time frame that lies entirely in
+			// the past makes sure it can never activate.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
+		},
 	},
 
 	// Mempool parameters
@@ -563,6 +583,18 @@ var RegressionNetParams = Params{
 			MinActivationHeight:       0,
 			AlwaysActiveHeight:        1,
 			CustomActivationThreshold: 108, // Only needs 75% hash rate.
+		},
+		DeploymentConsensusCleanup: {
+			// BIP 54 has no activation parameters on this
+			// network yet. A time frame that lies entirely in
+			// the past makes sure it can never activate.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
 		},
 	},
 
@@ -709,6 +741,18 @@ var TestNet3Params = Params{
 			),
 			CustomActivationThreshold: 1512, // 75%
 		},
+		DeploymentConsensusCleanup: {
+			// BIP 54 has no activation parameters on this
+			// network yet. A time frame that lies entirely in
+			// the past makes sure it can never activate.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
+		},
 	},
 
 	// Mempool parameters
@@ -834,6 +878,18 @@ var TestNet4Params = Params{
 			MinActivationHeight: 0,
 			AlwaysActiveHeight:  1,
 		},
+		DeploymentConsensusCleanup: {
+			// BIP 54 has no activation parameters on this
+			// network yet. A time frame that lies entirely in
+			// the past makes sure it can never activate.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
+		},
 	},
 
 	// Mempool parameters
@@ -946,6 +1002,18 @@ var SimNetParams = Params{
 				time.Time{}, // Never expires.
 			),
 			CustomActivationThreshold: 75, // Only needs 75% hash rate.
+		},
+		DeploymentConsensusCleanup: {
+			// BIP 54 has no activation parameters on this
+			// network yet. A time frame that lies entirely in
+			// the past makes sure it can never activate.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
 		},
 		DeploymentTestDummyAlwaysActive: {
 			BitNumber: 29,
@@ -1092,6 +1160,18 @@ func CustomSignetParams(challenge []byte, dnsSeeds []DNSSeed) Params {
 				),
 				DeploymentEnder: NewMedianTimeDeploymentEnder(
 					time.Time{}, // Never expires
+				),
+			},
+			DeploymentConsensusCleanup: {
+				// BIP 54 has no activation parameters on this
+				// network yet. A time frame that lies entirely in
+				// the past makes sure it can never activate.
+				BitNumber: 3,
+				DeploymentStarter: NewMedianTimeDeploymentStarter(
+					time.Unix(1199145601, 0), // January 1, 2008 UTC
+				),
+				DeploymentEnder: NewMedianTimeDeploymentEnder(
+					time.Unix(1230767999, 0), // December 31, 2008 UTC
 				),
 			},
 		},
