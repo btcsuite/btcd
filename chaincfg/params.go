@@ -37,6 +37,12 @@ var (
 	// 2^224 - 1.
 	testNet3PowLimit = new(big.Int).Sub(new(big.Int).Lsh(bigOne, 224), bigOne)
 
+	// testNet5PowLimit is the highest proof of work value a Bitcoin block
+	// can have for the test network (version 5).  It is the value
+	// 0x0fffff << 184, which is what the compact form 0x1a0fffff expands
+	// to and corresponds to a minimum difficulty of roughly one million.
+	testNet5PowLimit = new(big.Int).Lsh(big.NewInt(0x0fffff), 184)
+
 	// simNetPowLimit is the highest proof of work value a Bitcoin block
 	// can have for the simulation test network.  It is the value 2^255 - 1.
 	simNetPowLimit = new(big.Int).Sub(new(big.Int).Lsh(bigOne, 255), bigOne)
@@ -915,6 +921,176 @@ var TestNet4Params = Params{
 	HDCoinType: 1,
 }
 
+// TestNet5Params defines the network parameters for the test Bitcoin network
+// (version 5) as defined in BIP0095.
+//
+// The parameters are identical to the ones of the test network (version 4),
+// except for the ones that are marked with a "TestNet5:" comment below, which
+// explains how and why they differ.
+var TestNet5Params = Params{
+	// TestNet5: The name, the network magic and the default port are
+	// specific to the network.
+	Name:        "testnet5",
+	Net:         wire.TestNet5,
+	DefaultPort: "18353",
+
+	// TestNet5: There are no DNS seeds for the network yet, which means
+	// that peers need to be added manually.
+	DNSSeeds: []DNSSeed{},
+
+	// Chain parameters
+	//
+	// TestNet5: The genesis block is specific to the network.
+	GenesisBlock: &testNet5GenesisBlock,
+	GenesisHash:  &testNet5GenesisHash,
+
+	// TestNet5: The proof of work limit is a lot lower, which results in a
+	// minimum difficulty of roughly one million instead of one. The reason
+	// is to prevent a large number of blocks from being mined in a short
+	// amount of time while the difficulty is still at its minimum.
+	PowLimit:     testNet5PowLimit,
+	PowLimitBits: 0x1a0fffff,
+
+	// TestNet5: BIP0094 is not enforced. Its fix for the timewarp attack is
+	// replaced by the one of BIP0054, which is always active (see the
+	// consensus cleanup deployment below) and uses a grace period of two
+	// hours instead of ten minutes. Its fix for block storms, which changes
+	// what difficulty a retarget is based on, is not needed without the
+	// exception that allows blocks to be mined at the minimum difficulty.
+	EnforceBIP94: false,
+
+	BIP0034Height:            1,
+	BIP0065Height:            1,
+	BIP0066Height:            1,
+	CoinbaseMaturity:         100,
+	SubsidyReductionInterval: 210000,
+	TargetTimespan:           time.Hour * 24 * 14, // 14 days
+	TargetTimePerBlock:       time.Minute * 10,    // 10 minutes
+	RetargetAdjustmentFactor: 4,                   // 25% less, 400% more
+
+	// TestNet5: There is no exception that allows a block to be mined at
+	// the minimum difficulty if no block was found for 20 minutes. The
+	// difficulty is calculated exactly as it is on the main network.
+	ReduceMinDifficulty:  false,
+	MinDiffReductionTime: 0, // Not used without ReduceMinDifficulty.
+
+	GenerateSupported: false,
+
+	// Checkpoints ordered from oldest to newest.
+	Checkpoints: []Checkpoint{},
+
+	// Consensus rule change deployments.
+	//
+	// The miner confirmation window is defined as:
+	//   target proof of work timespan / target proof of work spacing
+	RuleChangeActivationThreshold: 1512, // 75% of MinerConfirmationWindow
+	MinerConfirmationWindow:       2016,
+	Deployments: [DefinedDeployments]ConsensusDeployment{
+		DeploymentTestDummy: {
+			BitNumber: 28,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Unix(1199145601, 0), // January 1, 2008 UTC
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Unix(1230767999, 0), // December 31, 2008 UTC
+			),
+		},
+		DeploymentTestDummyMinActivation: {
+			BitNumber:                 22,
+			CustomActivationThreshold: 1815,    // Only needs 90% hash rate.
+			MinActivationHeight:       10_0000, // Can only activate after height 10k.
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+		},
+		DeploymentTestDummyAlwaysActive: {
+			BitNumber: 30,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+			AlwaysActiveHeight: 1,
+		},
+		DeploymentCSV: {
+			// TestNet5: The same bit as on the main network is
+			// used. The bit is never signaled though, as the
+			// deployment is active from the first block.
+			BitNumber: 0,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+			AlwaysActiveHeight: 1,
+		},
+		DeploymentSegwit: {
+			// TestNet5: The same bit as on the main network is
+			// used. The bit is never signaled though, as the
+			// deployment is active from the first block.
+			BitNumber: 1,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+			AlwaysActiveHeight: 1,
+		},
+		DeploymentTaproot: {
+			BitNumber: 2,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+			MinActivationHeight: 0,
+			AlwaysActiveHeight:  1,
+		},
+		DeploymentConsensusCleanup: {
+			// TestNet5: The consensus cleanup (BIP0054) is active
+			// from the first block, as required by BIP0095. This
+			// is the only network on which it is active.
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires
+			),
+			AlwaysActiveHeight: 1,
+		},
+	},
+
+	// Mempool parameters
+	RelayNonStdTxs: true,
+
+	// Human-readable part for Bech32 encoded segwit addresses, as defined in
+	// BIP 173.
+	Bech32HRPSegwit: "tb", // always tb for test net
+
+	// Address encoding magics
+	PubKeyHashAddrID:        0x6f, // starts with m or n
+	ScriptHashAddrID:        0xc4, // starts with 2
+	WitnessPubKeyHashAddrID: 0x03, // starts with QW
+	WitnessScriptHashAddrID: 0x28, // starts with T7n
+	PrivateKeyID:            0xef, // starts with 9 (uncompressed) or c (compressed)
+
+	// BIP32 hierarchical deterministic extended key magics
+	HDPrivateKeyID: [4]byte{0x04, 0x35, 0x83, 0x94}, // starts with tprv
+	HDPublicKeyID:  [4]byte{0x04, 0x35, 0x87, 0xcf}, // starts with tpub
+
+	// BIP44 coin type used in the hierarchical deterministic path for
+	// address generation.
+	HDCoinType: 1,
+}
+
 // SimNetParams defines the network parameters for the simulation test Bitcoin
 // network.  This network is similar to the normal test network except it is
 // intended for private use within a group of individuals doing simulation
@@ -1362,6 +1538,7 @@ func init() {
 	mustRegister(&MainNetParams)
 	mustRegister(&TestNet3Params)
 	mustRegister(&TestNet4Params)
+	mustRegister(&TestNet5Params)
 	mustRegister(&RegressionNetParams)
 	mustRegister(&SimNetParams)
 }

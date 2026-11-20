@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
@@ -151,7 +152,7 @@ func TestDeploymentsDefined(t *testing.T) {
 	sigNetParams := SigNetParams
 	networks := []*Params{
 		&MainNetParams, &RegressionNetParams, &TestNet3Params,
-		&TestNet4Params, &SimNetParams, &sigNetParams,
+		&TestNet4Params, &TestNet5Params, &SimNetParams, &sigNetParams,
 	}
 
 	for _, params := range networks {
@@ -173,7 +174,7 @@ func TestDeploymentsDefined(t *testing.T) {
 
 // TestConsensusCleanupNeverActive makes sure the BIP 54 consensus cleanup
 // deployment cannot activate on any of the networks that don't define
-// activation parameters for it.
+// activation parameters for it, which is every network except for testnet5.
 func TestConsensusCleanupNeverActive(t *testing.T) {
 	sigNetParams := SigNetParams
 	networks := []*Params{
@@ -208,4 +209,133 @@ func TestConsensusCleanupNeverActive(t *testing.T) {
 			), params.Name,
 		)
 	}
+}
+
+// TestTestNet5PowLimit makes sure the proof of work limit of the test network
+// (version 5) is the one that is defined in BIP0095.
+func TestTestNet5PowLimit(t *testing.T) {
+	// The compact form of the limit is given in the BIP.
+	const powLimitBits = 0x1a0fffff
+	require.EqualValues(t, powLimitBits, TestNet5Params.PowLimitBits)
+
+	// The limit must be exactly the value the compact form expands to, as
+	// a difficulty retarget that is clamped to the limit would otherwise
+	// result in a different compact form.
+	powLimit := compactToBig(powLimitBits)
+	require.Zero(t, TestNet5Params.PowLimit.Cmp(powLimit))
+
+	// This is the same value as it is defined by Bitcoin Core.
+	powLimitHex, err := hex.DecodeString(
+		"0000000000000fffff00000000000000" +
+			"00000000000000000000000000000000",
+	)
+	require.NoError(t, err)
+	require.Zero(
+		t, TestNet5Params.PowLimit.Cmp(
+			new(big.Int).SetBytes(powLimitHex),
+		),
+	)
+
+	// The genesis block is mined at the minimum difficulty.
+	require.EqualValues(
+		t, powLimitBits, TestNet5Params.GenesisBlock.Header.Bits,
+	)
+
+	// The difficulty is defined relative to the target with the compact
+	// form 0x1d00ffff, which is a difficulty of one. The minimum difficulty
+	// of testnet5 must be roughly one million.
+	difficulty := new(big.Int).Div(
+		compactToBig(0x1d00ffff), TestNet5Params.PowLimit,
+	)
+	require.InDelta(t, 1_000_000, difficulty.Int64(), 50_000)
+
+	// A block that satisfies the minimum difficulty of testnet4 is not
+	// sufficient for testnet5.
+	require.Positive(
+		t, TestNet4Params.PowLimit.Cmp(TestNet5Params.PowLimit),
+	)
+}
+
+// TestTestNet5DiffersFromTestNet4 makes sure the parameters of the test network
+// (version 5) only differ from the ones of the test network (version 4) in the
+// ways that are documented for TestNet5Params.
+func TestTestNet5DiffersFromTestNet4(t *testing.T) {
+	// We start with a copy of the testnet4 parameters and apply all the
+	// expected differences to it.
+	want := TestNet4Params
+
+	// The identity of the network.
+	want.Name = "testnet5"
+	want.Net = wire.TestNet5
+	want.DefaultPort = "18353"
+	want.DNSSeeds = []DNSSeed{}
+	want.GenesisBlock = &testNet5GenesisBlock
+	want.GenesisHash = &testNet5GenesisHash
+
+	// The higher minimum difficulty.
+	want.PowLimit = testNet5PowLimit
+	want.PowLimitBits = 0x1a0fffff
+
+	// No BIP94 rules and no minimum difficulty exception.
+	want.EnforceBIP94 = false
+	want.ReduceMinDifficulty = false
+	want.MinDiffReductionTime = 0
+
+	// The version bits of the deployments that are always active.
+	want.Deployments[DeploymentCSV].BitNumber = 0
+	want.Deployments[DeploymentSegwit].BitNumber = 1
+
+	// The consensus cleanup (BIP54) is active from the first block.
+	want.Deployments[DeploymentConsensusCleanup] = ConsensusDeployment{
+		BitNumber:          3,
+		DeploymentStarter:  NewMedianTimeDeploymentStarter(time.Time{}),
+		DeploymentEnder:    NewMedianTimeDeploymentEnder(time.Time{}),
+		AlwaysActiveHeight: 1,
+	}
+
+	require.Equal(t, want, TestNet5Params)
+
+	// The parameters above mean that all soft-forks are enforced from the
+	// first block after the genesis block.
+	require.EqualValues(t, 1, TestNet5Params.BIP0034Height)
+	require.EqualValues(t, 1, TestNet5Params.BIP0065Height)
+	require.EqualValues(t, 1, TestNet5Params.BIP0066Height)
+	for _, id := range []int{
+		DeploymentCSV, DeploymentSegwit, DeploymentTaproot,
+		DeploymentConsensusCleanup,
+	} {
+		deployment := TestNet5Params.Deployments[id]
+		require.EqualValues(t, 1, deployment.AlwaysActiveHeight, id)
+	}
+
+	// Addresses and keys are shared with the other test networks.
+	require.Equal(t, TestNet3Params.Bech32HRPSegwit, "tb")
+	require.Equal(
+		t, TestNet3Params.Bech32HRPSegwit,
+		TestNet5Params.Bech32HRPSegwit,
+	)
+	require.Equal(
+		t, TestNet3Params.PubKeyHashAddrID,
+		TestNet5Params.PubKeyHashAddrID,
+	)
+	require.Equal(
+		t, TestNet3Params.ScriptHashAddrID,
+		TestNet5Params.ScriptHashAddrID,
+	)
+	require.Equal(
+		t, TestNet3Params.PrivateKeyID, TestNet5Params.PrivateKeyID,
+	)
+	require.Equal(
+		t, TestNet3Params.HDPrivateKeyID, TestNet5Params.HDPrivateKeyID,
+	)
+	require.Equal(
+		t, TestNet3Params.HDPublicKeyID, TestNet5Params.HDPublicKeyID,
+	)
+}
+
+// TestTestNet5Magic makes sure that testnet5 has the expected bitcoin network
+// magic.
+func TestTestNet5Magic(t *testing.T) {
+	require.Equal(t, wire.TestNet5, TestNet5Params.Net)
+	require.EqualValues(t, 0x45564946, TestNet5Params.Net)
 }
