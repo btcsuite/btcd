@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/blockchain/internal/testhelper"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
@@ -314,6 +316,204 @@ func TestBIP54HeaderContextDeployment(t *testing.T) {
 				header, tip, tc.flags, true,
 			)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// TestBIP54Coinbase makes sure the coinbase transaction of a block must be time
+// locked to the height of the block.
+func TestBIP54Coinbase(t *testing.T) {
+	t.Parallel()
+
+	const nonFinal = wire.MaxTxInSequenceNum - 1
+
+	testCases := []struct {
+		name        string
+		blockHeight int32
+		lockTime    uint32
+		sequence    uint32
+		wantErr     ErrorCode
+	}{{
+		name:        "first block",
+		blockHeight: 1,
+		lockTime:    0,
+		sequence:    nonFinal,
+	}, {
+		name:        "first block, lock time is height",
+		blockHeight: 1,
+		lockTime:    1,
+		sequence:    nonFinal,
+		wantErr:     ErrBadCoinbaseLockTime,
+	}, {
+		name:        "first block, final sequence",
+		blockHeight: 1,
+		lockTime:    0,
+		sequence:    wire.MaxTxInSequenceNum,
+		wantErr:     ErrBadCoinbaseSequence,
+	}, {
+		name:        "lock time is height minus one",
+		blockHeight: 500_000,
+		lockTime:    499_999,
+		sequence:    nonFinal,
+	}, {
+		// Any sequence number other than the maximum enforces the lock
+		// time, so they are all allowed.
+		name:        "zero sequence",
+		blockHeight: 500_000,
+		lockTime:    499_999,
+		sequence:    0,
+	}, {
+		name:        "final sequence",
+		blockHeight: 500_000,
+		lockTime:    499_999,
+		sequence:    wire.MaxTxInSequenceNum,
+		wantErr:     ErrBadCoinbaseSequence,
+	}, {
+		name:        "lock time is zero",
+		blockHeight: 500_000,
+		lockTime:    0,
+		sequence:    nonFinal,
+		wantErr:     ErrBadCoinbaseLockTime,
+	}, {
+		name:        "lock time is height",
+		blockHeight: 500_000,
+		lockTime:    500_000,
+		sequence:    nonFinal,
+		wantErr:     ErrBadCoinbaseLockTime,
+	}, {
+		name:        "lock time is height minus two",
+		blockHeight: 500_000,
+		lockTime:    499_998,
+		sequence:    nonFinal,
+		wantErr:     ErrBadCoinbaseLockTime,
+	}, {
+		// The lock time is checked before the sequence number.
+		name:        "wrong lock time and final sequence",
+		blockHeight: 500_000,
+		lockTime:    0,
+		sequence:    wire.MaxTxInSequenceNum,
+		wantErr:     ErrBadCoinbaseLockTime,
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			coinbaseTx := testhelper.CreateCoinbaseTx(
+				tc.blockHeight, 0,
+			)
+			coinbaseTx.LockTime = tc.lockTime
+			coinbaseTx.TxIn[0].Sequence = tc.sequence
+
+			err := checkBIP54Coinbase(coinbaseTx, tc.blockHeight)
+			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// bip54TestBlock creates a block that builds on top of the current tip of the
+// passed chain and only contains a BIP54 compliant coinbase transaction. The
+// passed function can be used to modify the transactions of the block before
+// the merkle root is calculated.
+func bip54TestBlock(chain *BlockChain,
+	modify func(block *wire.MsgBlock)) *btcutil.Block {
+
+	prevNode := chain.bestChain.Tip()
+	blockHeight := prevNode.height + 1
+
+	coinbaseTx := testhelper.CreateCoinbaseTx(blockHeight, 0)
+	coinbaseTx.LockTime = uint32(blockHeight - 1)
+	coinbaseTx.TxIn[0].Sequence = wire.MaxTxInSequenceNum - 1
+
+	block := &wire.MsgBlock{
+		Header: wire.BlockHeader{
+			Version:   vbTopBits,
+			PrevBlock: prevNode.hash,
+			Bits:      chain.chainParams.PowLimitBits,
+			Timestamp: time.Unix(prevNode.timestamp+1, 0),
+		},
+		Transactions: []*wire.MsgTx{coinbaseTx},
+	}
+	if modify != nil {
+		modify(block)
+	}
+	block.Header.MerkleRoot = calcMerkleRoot(block.Transactions)
+
+	return btcutil.NewBlock(block)
+}
+
+// TestBIP54BlockContextCoinbase makes sure the BIP54 coinbase rules are only
+// enforced as part of the block validation if the consensus cleanup deployment
+// is active.
+//
+// NOTE: This test must not run in parallel, as the fake chains register
+// themselves as the block clock of the deployments of the global chain
+// parameters.
+func TestBIP54BlockContextCoinbase(t *testing.T) {
+	activeParams := consensusCleanupParams(chaincfg.RegressionNetParams)
+
+	testCases := []struct {
+		name    string
+		params  *chaincfg.Params
+		modify  func(block *wire.MsgBlock)
+		wantErr ErrorCode
+	}{{
+		name:   "active, compliant coinbase",
+		params: activeParams,
+	}, {
+		name:   "active, lock time too low",
+		params: activeParams,
+		modify: func(block *wire.MsgBlock) {
+			block.Transactions[0].LockTime = 0
+		},
+		wantErr: ErrBadCoinbaseLockTime,
+	}, {
+		// A lock time that is too high is already rejected by the
+		// existing rule that all transactions of a block must be
+		// finalized, since BIP54 requires the lock time to be enforced.
+		name:   "active, lock time too high",
+		params: activeParams,
+		modify: func(block *wire.MsgBlock) {
+			block.Transactions[0].LockTime = 2
+		},
+		wantErr: ErrUnfinalizedTx,
+	}, {
+		name:   "active, final sequence",
+		params: activeParams,
+		modify: func(block *wire.MsgBlock) {
+			txIn := block.Transactions[0].TxIn[0]
+			txIn.Sequence = wire.MaxTxInSequenceNum
+		},
+		wantErr: ErrBadCoinbaseSequence,
+	}, {
+		// A final sequence number disables the lock time, so without
+		// BIP54 any lock time is allowed in the coinbase transaction.
+		name:   "not active, non-compliant coinbase",
+		params: &chaincfg.RegressionNetParams,
+		modify: func(block *wire.MsgBlock) {
+			block.Transactions[0].LockTime = 2
+			txIn := block.Transactions[0].TxIn[0]
+			txIn.Sequence = wire.MaxTxInSequenceNum
+		},
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The block we test is the one at height two, as that
+			// is the first height for which the required lock time
+			// of one differs from the default value of zero.
+			chain := newFakeChain(tc.params)
+			genesisTime := tc.params.GenesisBlock.Header.Timestamp
+			tip := extendFakeChain(
+				chain, regularTimestamps(genesisTime, 1)...,
+			)
+			require.EqualValues(t, 1, tip.height)
+			block := bip54TestBlock(chain, tc.modify)
+
+			err := chain.checkBlockContext(
+				block, chain.bestChain.Tip(), BFNone,
+			)
+			requireRuleError(t, err, tc.wantErr)
 		})
 	}
 }

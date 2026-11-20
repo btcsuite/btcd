@@ -235,6 +235,17 @@ const (
 	// timestamp of the first block of the same period, which is not
 	// allowed when BIP54 is active.
 	ErrNegativeRetargetPeriod
+
+	// ErrBadCoinbaseLockTime indicates that the lock time of the coinbase
+	// transaction is not set to the height of the block minus one, which
+	// is required when BIP54 is active.
+	ErrBadCoinbaseLockTime
+
+	// ErrBadCoinbaseSequence indicates that the input of the coinbase
+	// transaction uses the maximum sequence number and therefore disables
+	// the lock time of the transaction, which is not allowed when BIP54 is
+	// active.
+	ErrBadCoinbaseSequence
 )
 
 // Map of ErrorCode values back to their constant names for pretty printing.
@@ -285,6 +296,8 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrTimewarpAttack:            "ErrTimewarpAttack",
 	ErrKnownInvalidBlock:         "ErrKnownInvalidBlock",
 	ErrNegativeRetargetPeriod:    "ErrNegativeRetargetPeriod",
+	ErrBadCoinbaseLockTime:       "ErrBadCoinbaseLockTime",
+	ErrBadCoinbaseSequence:       "ErrBadCoinbaseSequence",
 }
 
 // String returns the ErrorCode as a human-readable name.

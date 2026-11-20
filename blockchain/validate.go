@@ -932,6 +932,23 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 				return err
 			}
 		}
+
+		// Once the consensus cleanup soft-fork (BIP54) is active, the
+		// coinbase transaction must be time locked to the height of
+		// the block.
+		cleanupActive, err := b.isConsensusCleanupActive(prevNode)
+		if err != nil {
+			return err
+		}
+		if cleanupActive {
+			coinbaseTx := block.Transactions()[0]
+			err := checkBIP54Coinbase(
+				coinbaseTx.MsgTx(), blockHeight,
+			)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	// Query for the Version Bits state for the segwit soft-fork
