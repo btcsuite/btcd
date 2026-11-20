@@ -44,6 +44,7 @@ type config struct {
 	SimNet         bool   `long:"simnet" description:"Use the simulation test network"`
 	TestNet3       bool   `long:"testnet" description:"Use the test network (version 3)"`
 	TestNet4       bool   `long:"testnet4" description:"Use the test network (version 4)"`
+	TestNet5       bool   `long:"testnet5" description:"Use the test network (version 5)"`
 }
 
 // validDbType returns whether or not dbType is a supported database type.
@@ -100,6 +101,10 @@ func loadConfig() (*config, []string, error) {
 	if cfg.TestNet4 {
 		numNets++
 		activeNetParams = &chaincfg.TestNet4Params
+	}
+	if cfg.TestNet5 {
+		numNets++
+		activeNetParams = &chaincfg.TestNet5Params
 	}
 	if cfg.RegressionTest {
 		numNets++
