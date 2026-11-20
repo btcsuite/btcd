@@ -933,7 +933,9 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 			}
 		}
 
-		// Once the consensus cleanup soft-fork (BIP54) is active, the
+		// Once the consensus cleanup soft-fork (BIP54) is active, none
+		// of the transactions is allowed to have a size of exactly 64
+		// bytes when serialized without its witness data and the
 		// coinbase transaction must be time locked to the height of
 		// the block.
 		cleanupActive, err := b.isConsensusCleanupActive(prevNode)
@@ -941,6 +943,13 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 			return err
 		}
 		if cleanupActive {
+			for _, tx := range block.Transactions() {
+				err := checkBIP54TxSize(tx)
+				if err != nil {
+					return err
+				}
+			}
+
 			coinbaseTx := block.Transactions()[0]
 			err := checkBIP54Coinbase(
 				coinbaseTx.MsgTx(), blockHeight,

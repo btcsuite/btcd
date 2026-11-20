@@ -63,6 +63,7 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrNegativeRetargetPeriod, "ErrNegativeRetargetPeriod"},
 		{ErrBadCoinbaseLockTime, "ErrBadCoinbaseLockTime"},
 		{ErrBadCoinbaseSequence, "ErrBadCoinbaseSequence"},
+		{ErrInvalidTxSize, "ErrInvalidTxSize"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 
