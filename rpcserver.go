@@ -2136,6 +2136,10 @@ func chainErrToGBTErrString(err error) string {
 		return "time-timewarp-attack"
 	case blockchain.ErrNegativeRetargetPeriod:
 		return "time-negative-interval"
+	case blockchain.ErrBadCoinbaseLockTime:
+		return "bad-cb-locktime"
+	case blockchain.ErrBadCoinbaseSequence:
+		return "bad-cb-sequence"
 	}
 
 	return "rejected: " + err.Error()

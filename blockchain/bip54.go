@@ -129,3 +129,42 @@ func checkBIP54Timestamps(header *wire.BlockHeader, prevNode HeaderCtx,
 
 	return nil
 }
+
+// checkBIP54Coinbase enforces the restrictions BIP54 places on the coinbase
+// transaction of a block at the given height.
+//
+// The purpose of these restrictions is to make sure a coinbase transaction can
+// never be a duplicate of an earlier coinbase transaction, even if the height
+// that is serialized in its signature script as required by BIP34 collides
+// with the data in the signature script of a coinbase transaction that was
+// created before BIP34 activated.
+//
+// NOTE: The caller is responsible for only calling this function if the
+// consensus cleanup soft-fork is active for the block and if the passed
+// transaction is known to be a coinbase transaction, meaning it has exactly one
+// input.
+func checkBIP54Coinbase(coinbaseTx *wire.MsgTx, blockHeight int32) error {
+	// The lock time of a transaction is the last height at which the
+	// transaction is still invalid, not the first height at which it is
+	// valid. The lock time that corresponds to a block is therefore the
+	// height of the block minus one.
+	wantLockTime := uint32(blockHeight - 1)
+	if coinbaseTx.LockTime != wantLockTime {
+		str := fmt.Sprintf("the coinbase transaction lock time is %d "+
+			"when %d was expected for a block at height %d",
+			coinbaseTx.LockTime, wantLockTime, blockHeight)
+		return ruleError(ErrBadCoinbaseLockTime, str)
+	}
+
+	// A lock time is only enforced if at least one of the inputs of the
+	// transaction doesn't use the maximum sequence number. Any other
+	// sequence number is allowed.
+	if coinbaseTx.TxIn[0].Sequence == wire.MaxTxInSequenceNum {
+		str := fmt.Sprintf("the coinbase transaction input sequence "+
+			"number %d disables the lock time",
+			coinbaseTx.TxIn[0].Sequence)
+		return ruleError(ErrBadCoinbaseSequence, str)
+	}
+
+	return nil
+}
