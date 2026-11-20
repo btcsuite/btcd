@@ -247,6 +247,88 @@ func TestBIP54NegativeRetargetPeriod(t *testing.T) {
 	}
 }
 
+// TestBIP54MinTimestamp makes sure the earliest timestamp we calculate for a
+// new block is exactly the boundary of what is accepted by the validation of
+// the BIP54 timestamp rules.
+//
+// NOTE: This test must not run in parallel, as the fake chains register
+// themselves as the block clock of the deployments of the global chain
+// parameters.
+func TestBIP54MinTimestamp(t *testing.T) {
+	const blocksPerRetarget = 2016
+
+	// We create a chain in which the last block of the first period and
+	// the first block of the second period have a timestamp that is far
+	// ahead of the timestamps of all other blocks. This leads to the
+	// situation in which the BIP54 rules are more restrictive than the
+	// median time rule for the first and the last block of the second
+	// period.
+	activeParams := consensusCleanupParams(chaincfg.RegressionNetParams)
+	genesisTime := activeParams.GenesisBlock.Header.Timestamp
+	timestamps := regularTimestamps(genesisTime, 2*blocksPerRetarget-2)
+	farAhead := timestamps[len(timestamps)-1].Add(30 * 24 * time.Hour)
+	timestamps[blocksPerRetarget-2] = farAhead
+	timestamps[blocksPerRetarget-1] = farAhead.Add(time.Hour)
+
+	for _, params := range []*chaincfg.Params{
+		activeParams, &chaincfg.RegressionNetParams,
+	} {
+		chain := newFakeChain(params)
+		active := params == activeParams
+
+		for _, timestamp := range timestamps {
+			tip := extendFakeChain(chain, timestamp)
+			blockHeight := tip.height + 1
+
+			minTime, err := chain.CalcNextBlockMinTime()
+			require.NoError(t, err)
+
+			// The minimum time can never be earlier than what is
+			// required by the median time rule.
+			medianTime := CalcPastMedianTime(tip)
+			wantMinTime := medianTime.Add(time.Second)
+			switch {
+			case !active:
+
+			// The timestamp of the last block of the first period
+			// is the far ahead one.
+			case blockHeight == blocksPerRetarget:
+				wantMinTime = farAhead.Add(-maxTimeWarpBIP54)
+
+			// The timestamp of the first block of the second
+			// period is the one that is even further ahead.
+			case blockHeight == 2*blocksPerRetarget-1:
+				wantMinTime = farAhead.Add(time.Hour)
+			}
+			require.Equal(t, wantMinTime, minTime, blockHeight)
+
+			// A block with the minimum time must be valid, while
+			// one that is just a second earlier must not be.
+			header := &wire.BlockHeader{
+				Version:   vbTopBits,
+				PrevBlock: tip.hash,
+				Bits:      params.PowLimitBits,
+				Timestamp: minTime,
+			}
+			err = chain.checkBlockHeaderContext(
+				header, tip, BFNone, true,
+			)
+			require.NoError(t, err, blockHeight)
+
+			header.Timestamp = minTime.Add(-time.Second)
+			err = chain.checkBlockHeaderContext(
+				header, tip, BFNone, true,
+			)
+			require.Error(t, err, blockHeight)
+		}
+
+		// We must have tested the last block of the second period.
+		require.EqualValues(
+			t, 2*blocksPerRetarget-2, chain.bestChain.Tip().height,
+		)
+	}
+}
+
 // TestBIP54HeaderContextDeployment makes sure the BIP54 block header rules are
 // only enforced if the consensus cleanup deployment is active and if the
 // timestamp checks aren't skipped altogether.
