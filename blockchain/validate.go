@@ -47,10 +47,10 @@ const (
 	// ScriptBuilder will allocate when validating the coinbase height.
 	coinbaseHeightAllocSize = 5
 
-	// maxTimeWarp is a maximum number of seconds that the timestamp of the first
-	// block of a difficulty adjustment period is allowed to
+	// maxTimeWarpBIP94 is a maximum number of seconds that the timestamp of
+	// the first block of a difficulty adjustment period is allowed to
 	// be earlier than the last block of the previous period (BIP94).
-	maxTimeWarp = 600 * time.Second
+	maxTimeWarpBIP94 = 600 * time.Second
 
 	// bip34ReenableBIP30Height is the height where BIP0030 is re-enabled even
 	// though BIP34 is active.  This mirrors Bitcoin Core's safeguard against
@@ -784,6 +784,7 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 				blockHeight, c.BlocksPerRetarget(),
 				header.Timestamp,
 				time.Unix(prevNode.Timestamp(), 0),
+				maxTimeWarpBIP94,
 			)
 			if err != nil {
 				return err
@@ -837,9 +838,12 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 
 // assertNoTimeWarp checks the timestamp of the block against the previous
 // block's timestamp for the first block of each difficulty adjustment interval
-// to prevent timewarp attacks. This is defined in BIP-0094.
+// to prevent timewarp attacks. The timestamp of such a block is allowed to be
+// at most maxTimeWarp earlier than the timestamp of the previous block. This is
+// defined in BIP-0094 and BIP-0054, which only differ in the value they use for
+// maxTimeWarp.
 func assertNoTimeWarp(blockHeight, blocksPerReTarget int32, headerTimestamp,
-	prevBlockTimestamp time.Time) error {
+	prevBlockTimestamp time.Time, maxTimeWarp time.Duration) error {
 
 	// If this isn't the first block of the difficulty adjustment interval,
 	// then we can exit early.
