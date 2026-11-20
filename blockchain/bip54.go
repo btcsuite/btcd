@@ -142,6 +142,75 @@ func checkBIP54Timestamps(header *wire.BlockHeader, prevNode HeaderCtx,
 	return nil
 }
 
+// calcBIP54MinTimestamp returns the earliest timestamp that satisfies the
+// restrictions BIP54 places on the timestamp of a block that builds on top of
+// the passed previous node. The zero time is returned if the timestamp of that
+// block isn't restricted by BIP54.
+//
+// This is the counterpart of checkBIP54Timestamps that is used when creating a
+// block instead of validating it.
+func calcBIP54MinTimestamp(prevNode HeaderCtx,
+	blocksPerRetarget int32) (time.Time, error) {
+
+	blockHeight := prevNode.Height() + 1
+
+	switch blockHeight % blocksPerRetarget {
+	// The first block of a difficulty adjustment period must not be more
+	// than two hours earlier than the previous block.
+	case 0:
+		prevTime := time.Unix(prevNode.Timestamp(), 0)
+
+		return prevTime.Add(-maxTimeWarpBIP54), nil
+
+	// The last block of a difficulty adjustment period must not be earlier
+	// than the first block of the same period.
+	case blocksPerRetarget - 1:
+		firstNode := prevNode.RelativeAncestorCtx(blocksPerRetarget - 2)
+		if firstNode == nil {
+			return time.Time{}, AssertError("unable to obtain " +
+				"first block of difficulty adjustment period")
+		}
+
+		return time.Unix(firstNode.Timestamp(), 0), nil
+
+	default:
+		return time.Time{}, nil
+	}
+}
+
+// CalcNextBlockMinTime returns the earliest timestamp a block that extends the
+// current best chain is allowed to have. That is one second after the median
+// time of the last several blocks or, if the consensus cleanup soft-fork is
+// active and it is later than that, the earliest timestamp that is allowed by
+// the timestamp rules of BIP54.
+//
+// This function is safe for concurrent access.
+func (b *BlockChain) CalcNextBlockMinTime() (time.Time, error) {
+	b.chainLock.Lock()
+	defer b.chainLock.Unlock()
+
+	tip := b.bestChain.Tip()
+	minTime := CalcPastMedianTime(tip).Add(time.Second)
+
+	cleanupActive, err := b.isConsensusCleanupActive(tip)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !cleanupActive {
+		return minTime, nil
+	}
+
+	bip54MinTime, err := calcBIP54MinTimestamp(tip, b.blocksPerRetarget)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if bip54MinTime.After(minTime) {
+		minTime = bip54MinTime
+	}
+
+	return minTime, nil
+}
+
 // checkBIP54Coinbase enforces the restrictions BIP54 places on the coinbase
 // transaction of a block at the given height.
 //
