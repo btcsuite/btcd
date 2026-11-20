@@ -741,6 +741,10 @@ func compareScript(height int32, script []byte) error {
 // This function MUST be called with the chain state lock held (for writes).
 // NOTE: Ignore the above lock requirement if this function is not passed a
 // *Blockchain instance as the ChainCtx argument.
+//
+// NOTE: The ChainCtx doesn't give access to the version bits state, which is
+// why this function cannot enforce the block header rules of soft-forks that
+// are deployed through version bits, such as the timestamp rules of BIP54.
 func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 	flags BehaviorFlags, c ChainCtx, skipCheckpoint bool) error {
 
@@ -877,7 +881,7 @@ func assertNoTimeWarp(blockHeight, blocksPerReTarget int32, headerTimestamp,
 func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode, flags BehaviorFlags) error {
 	// Perform all block header related validation checks.
 	header := &block.MsgBlock().Header
-	err := CheckBlockHeaderContext(header, prevNode, flags, b, false)
+	err := b.checkBlockHeaderContext(header, prevNode, flags, false)
 	if err != nil {
 		return err
 	}
