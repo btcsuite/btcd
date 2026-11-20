@@ -246,6 +246,11 @@ const (
 	// the lock time of the transaction, which is not allowed when BIP54 is
 	// active.
 	ErrBadCoinbaseSequence
+
+	// ErrInvalidTxSize indicates that the size of a transaction is exactly
+	// 64 bytes when serialized without its witness data, which is not
+	// allowed when BIP54 is active.
+	ErrInvalidTxSize
 )
 
 // Map of ErrorCode values back to their constant names for pretty printing.
@@ -298,6 +303,7 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrNegativeRetargetPeriod:    "ErrNegativeRetargetPeriod",
 	ErrBadCoinbaseLockTime:       "ErrBadCoinbaseLockTime",
 	ErrBadCoinbaseSequence:       "ErrBadCoinbaseSequence",
+	ErrInvalidTxSize:             "ErrInvalidTxSize",
 }
 
 // String returns the ErrorCode as a human-readable name.

@@ -1,12 +1,15 @@
 package blockchain
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/blockchain/internal/testhelper"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -508,6 +511,194 @@ func TestBIP54BlockContextCoinbase(t *testing.T) {
 				chain, regularTimestamps(genesisTime, 1)...,
 			)
 			require.EqualValues(t, 1, tip.height)
+			block := bip54TestBlock(chain, tc.modify)
+
+			err := chain.checkBlockContext(
+				block, chain.bestChain.Tip(), BFNone,
+			)
+			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// strippedSizeTx returns a transaction with a single input that has the given
+// size in bytes when it is serialized without its witness data.
+func strippedSizeTx(t *testing.T, strippedSize int) *wire.MsgTx {
+	t.Helper()
+
+	// A transaction with one input and no outputs has a size of 51 bytes
+	// if the signature script is empty. An output with an empty public key
+	// script adds another 9 bytes.
+	const (
+		noOutputSize = 51
+		outputSize   = 9
+	)
+	require.GreaterOrEqual(t, strippedSize, noOutputSize)
+
+	tx := wire.NewMsgTx(wire.TxVersion)
+	tx.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: wire.OutPoint{Hash: chainhash.Hash{0x01}},
+		Sequence:         wire.MaxTxInSequenceNum,
+	})
+
+	// We only add an output if there is enough room for it and use the
+	// script of either the output or the input to get to the exact size.
+	padding := func(size int) []byte {
+		return bytes.Repeat([]byte{txscript.OP_TRUE}, size)
+	}
+	if strippedSize >= noOutputSize+outputSize {
+		tx.AddTxOut(&wire.TxOut{
+			PkScript: padding(
+				strippedSize - noOutputSize - outputSize,
+			),
+		})
+	} else {
+		tx.TxIn[0].SignatureScript = padding(
+			strippedSize - noOutputSize,
+		)
+	}
+	require.Equal(t, strippedSize, tx.SerializeSizeStripped())
+
+	return tx
+}
+
+// TestBIP54TxSize makes sure a transaction is invalid if its size is exactly
+// 64 bytes when serialized without its witness data.
+func TestBIP54TxSize(t *testing.T) {
+	t.Parallel()
+
+	witness := wire.TxWitness{{0x01, 0x02, 0x03}}
+
+	testCases := []struct {
+		name         string
+		strippedSize int
+		witness      wire.TxWitness
+
+		// fullSize is the expected size of the transaction with its
+		// witness data, which is only asserted if it is set.
+		fullSize int
+
+		wantErr ErrorCode
+	}{{
+		name:         "one input and one output without scripts",
+		strippedSize: 60,
+	}, {
+		name:         "63 bytes",
+		strippedSize: 63,
+	}, {
+		name:         "64 bytes",
+		strippedSize: 64,
+		wantErr:      ErrInvalidTxSize,
+	}, {
+		name:         "65 bytes",
+		strippedSize: 65,
+	}, {
+		// Adding a witness to a transaction doesn't make it valid.
+		name:         "64 bytes without witness",
+		strippedSize: 64,
+		witness:      witness,
+		wantErr:      ErrInvalidTxSize,
+	}, {
+		name:         "63 bytes without witness",
+		strippedSize: 63,
+		witness:      witness,
+	}, {
+		// Only the size without the witness data matters, so a
+		// transaction that is exactly 64 bytes with its witness data
+		// is valid.
+		name:         "64 bytes with witness",
+		strippedSize: 58,
+		witness:      wire.TxWitness{{0x01, 0x02}},
+		fullSize:     64,
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tx := strippedSizeTx(t, tc.strippedSize)
+			tx.TxIn[0].Witness = tc.witness
+			if tc.fullSize != 0 {
+				fullSize := tx.SerializeSize()
+				require.Equal(t, tc.fullSize, fullSize)
+			}
+
+			err := checkBIP54TxSize(btcutil.NewTx(tx))
+			requireRuleError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestBIP54BlockContextTxSize makes sure the BIP54 transaction size rule is
+// only enforced as part of the block validation if the consensus cleanup
+// deployment is active, and that it applies to all transactions of a block.
+//
+// NOTE: This test must not run in parallel, as the fake chains register
+// themselves as the block clock of the deployments of the global chain
+// parameters.
+func TestBIP54BlockContextTxSize(t *testing.T) {
+	activeParams := consensusCleanupParams(chaincfg.RegressionNetParams)
+
+	// addTx returns a function that adds a transaction with the given size
+	// to the end of a block.
+	addTx := func(strippedSize int) func(*wire.MsgBlock) {
+		return func(block *wire.MsgBlock) {
+			block.Transactions = append(
+				block.Transactions,
+				strippedSizeTx(t, strippedSize),
+			)
+		}
+	}
+
+	testCases := []struct {
+		name    string
+		params  *chaincfg.Params
+		modify  func(block *wire.MsgBlock)
+		wantErr ErrorCode
+	}{{
+		name:   "active, 63 byte transaction",
+		params: activeParams,
+		modify: addTx(63),
+	}, {
+		name:    "active, 64 byte transaction",
+		params:  activeParams,
+		modify:  addTx(64),
+		wantErr: ErrInvalidTxSize,
+	}, {
+		name:   "active, 65 byte transaction",
+		params: activeParams,
+		modify: addTx(65),
+	}, {
+		name:   "active, 64 byte transaction is not the first one",
+		params: activeParams,
+		modify: func(block *wire.MsgBlock) {
+			addTx(65)(block)
+			addTx(64)(block)
+			addTx(63)(block)
+		},
+		wantErr: ErrInvalidTxSize,
+	}, {
+		name:   "active, 64 byte coinbase transaction",
+		params: activeParams,
+		modify: func(block *wire.MsgBlock) {
+			// The coinbase transaction of the first block has a
+			// two byte signature script, which leaves two bytes
+			// for the public key script.
+			coinbaseTx := block.Transactions[0]
+			coinbaseTx.TxOut[0].PkScript = []byte{
+				txscript.OP_TRUE, txscript.OP_TRUE,
+			}
+		},
+		wantErr: ErrInvalidTxSize,
+	}, {
+		name:   "not active, 64 byte transaction",
+		params: &chaincfg.RegressionNetParams,
+		modify: addTx(64),
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := newFakeChain(tc.params)
 			block := bip54TestBlock(chain, tc.modify)
 
 			err := chain.checkBlockContext(

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -15,6 +16,11 @@ const (
 	// (BIP54). This is intentionally more lenient than the ten minutes
 	// that are used by BIP94.
 	maxTimeWarpBIP54 = 2 * time.Hour
+
+	// invalidTxStrippedSizeBIP54 is the size in bytes of the serialization
+	// of a transaction without its witness data that makes the transaction
+	// invalid (BIP54).
+	invalidTxStrippedSizeBIP54 = 64
 )
 
 // isConsensusCleanupActive returns whether the consensus cleanup soft-fork
@@ -164,6 +170,29 @@ func checkBIP54Coinbase(coinbaseTx *wire.MsgTx, blockHeight int32) error {
 			"number %d disables the lock time",
 			coinbaseTx.TxIn[0].Sequence)
 		return ruleError(ErrBadCoinbaseSequence, str)
+	}
+
+	return nil
+}
+
+// checkBIP54TxSize enforces the restriction BIP54 places on the size of any
+// transaction of a block, including the coinbase transaction.
+//
+// An inner node of the merkle tree of a block is the hash of the concatenation
+// of its two 32 byte child hashes. A transaction that is exactly 64 bytes long
+// when serialized without its witness data can therefore be confused with an
+// inner node of the tree, which can be used to trick a light client into
+// accepting a proof for a transaction that isn't part of a block.
+//
+// NOTE: The caller is responsible for only calling this function if the
+// consensus cleanup soft-fork is active for the block the transaction is in.
+func checkBIP54TxSize(tx *btcutil.Tx) error {
+	strippedSize := tx.MsgTx().SerializeSizeStripped()
+	if strippedSize == invalidTxStrippedSizeBIP54 {
+		str := fmt.Sprintf("transaction %v has an invalid size of %d "+
+			"bytes when serialized without witness data",
+			tx.Hash(), strippedSize)
+		return ruleError(ErrInvalidTxSize, str)
 	}
 
 	return nil
