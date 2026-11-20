@@ -1476,6 +1476,17 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 		return nil, err
 	}
 
+	// Don't allow transactions that exceed the limit on the number of
+	// legacy signature operations if the consensus cleanup soft-fork is
+	// active, as they aren't allowed into blocks anymore.
+	//
+	// NOTE: this check must be performed after `CheckTransactionInputs` to
+	// make sure all inputs of the transaction are available.
+	err = mp.validateLegacySigOps(tx, utxoView)
+	if err != nil {
+		return nil, err
+	}
+
 	// Don't allow non-standard transactions or non-standard inputs if the
 	// network parameters forbid their acceptance.
 	err = mp.validateStandardness(
@@ -1588,6 +1599,42 @@ func (mp *TxPool) validateSegWitDeployment(tx *btcutil.Tx) error {
 		"but segwit isn't active yet%s", tx.Hash(), simnetHint)
 
 	return txRuleError(wire.RejectNonstandard, str)
+}
+
+// validateLegacySigOps checks that the transaction doesn't exceed the limit on
+// the number of legacy signature operations that is enforced for the
+// transactions of a block once the consensus cleanup soft-fork (BIP54) is
+// active.
+//
+// This is a consensus rule and not a standardness rule, so it is enforced
+// independent of whether non-standard transactions are accepted or not. A
+// transaction that violates the rule can never be mined and would cause every
+// block template it is included in to be invalid.
+//
+// The other rule of BIP54 that applies to non-coinbase transactions doesn't
+// need to be checked here, as transactions that are smaller than
+// MinStandardTxNonWitnessSize are always rejected.
+func (mp *TxPool) validateLegacySigOps(tx *btcutil.Tx,
+	utxoView *blockchain.UtxoViewpoint) error {
+
+	cleanupActive, err := mp.cfg.IsDeploymentActive(
+		chaincfg.DeploymentConsensusCleanup,
+	)
+	if err != nil {
+		return err
+	}
+
+	// Exit early if the consensus cleanup isn't active.
+	if !cleanupActive {
+		return nil
+	}
+
+	err = blockchain.CheckLegacySigOpsLimit(tx, utxoView)
+	if cerr, ok := err.(blockchain.RuleError); ok {
+		return chainRuleError(cerr)
+	}
+
+	return err
 }
 
 // validateStandardness checks the transaction passes both transaction standard

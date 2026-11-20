@@ -5,7 +5,9 @@
 package mempool
 
 import (
+	"bytes"
 	"encoding/hex"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeChain is used by the pool harness to provide generated test utxos and
@@ -30,6 +33,37 @@ type fakeChain struct {
 	utxos          *blockchain.UtxoViewpoint
 	currentHeight  int32
 	medianTimePast time.Time
+
+	// activeDeployments is the set of deployments that are reported as
+	// being active.
+	activeDeployments map[uint32]struct{}
+}
+
+// IsDeploymentActive returns whether the deployment with the given ID is
+// active from the point of view of the fake chain.
+//
+// This function is safe for concurrent access.
+func (s *fakeChain) IsDeploymentActive(deploymentID uint32) (bool, error) {
+	s.RLock()
+	defer s.RUnlock()
+
+	_, active := s.activeDeployments[deploymentID]
+
+	return active, nil
+}
+
+// SetDeploymentActive marks the deployment with the given ID as being active
+// from the point of view of the fake chain.
+//
+// This function is safe for concurrent access.
+func (s *fakeChain) SetDeploymentActive(deploymentID uint32) {
+	s.Lock()
+	defer s.Unlock()
+
+	if s.activeDeployments == nil {
+		s.activeDeployments = make(map[uint32]struct{})
+	}
+	s.activeDeployments[deploymentID] = struct{}{}
 }
 
 // FetchUtxoView loads utxo details about the inputs referenced by the passed
@@ -326,13 +360,14 @@ func newPoolHarness(chainParams *chaincfg.Params) (*poolHarness, []spendableOutp
 				MinRelayTxFee:        1000, // 1 Satoshi per byte
 				MaxTxVersion:         1,
 			},
-			ChainParams:      chainParams,
-			FetchUtxoView:    chain.FetchUtxoView,
-			BestHeight:       chain.BestHeight,
-			MedianTimePast:   chain.MedianTimePast,
-			CalcSequenceLock: chain.CalcSequenceLock,
-			SigCache:         nil,
-			AddrIndex:        nil,
+			ChainParams:        chainParams,
+			FetchUtxoView:      chain.FetchUtxoView,
+			BestHeight:         chain.BestHeight,
+			MedianTimePast:     chain.MedianTimePast,
+			CalcSequenceLock:   chain.CalcSequenceLock,
+			IsDeploymentActive: chain.IsDeploymentActive,
+			SigCache:           nil,
+			AddrIndex:          nil,
 		}),
 	}
 
@@ -1851,4 +1886,107 @@ func TestRBF(t *testing.T) {
 			break
 		}
 	}
+}
+
+// TestLegacySigOpsLimit makes sure the mempool rejects transactions that exceed
+// the BIP54 limit on the number of legacy signature operations, but only if
+// the consensus cleanup deployment is active.
+func TestLegacySigOpsLimit(t *testing.T) {
+	t.Parallel()
+
+	harness, _, err := newPoolHarness(&chaincfg.MainNetParams)
+	require.NoError(t, err)
+
+	// spendTx adds an output with a public key script that consists of the
+	// given number of signature operations to the utxo set of the fake
+	// chain and returns a transaction that spends it.
+	spendTx := func(numSigOps int) *btcutil.Tx {
+		fundingTx := wire.NewMsgTx(wire.TxVersion)
+		fundingTx.AddTxIn(&wire.TxIn{
+			PreviousOutPoint: wire.OutPoint{
+				Hash: chainhash.Hash{byte(numSigOps)},
+			},
+		})
+		fundingTx.AddTxOut(&wire.TxOut{
+			Value: 100_000,
+			PkScript: bytes.Repeat(
+				[]byte{txscript.OP_CHECKSIG}, numSigOps,
+			),
+		})
+		harness.chain.utxos.AddTxOuts(
+			btcutil.NewTx(fundingTx), harness.chain.BestHeight(),
+		)
+
+		tx := wire.NewMsgTx(wire.TxVersion)
+		tx.AddTxIn(&wire.TxIn{
+			PreviousOutPoint: wire.OutPoint{
+				Hash: fundingTx.TxHash(),
+			},
+			Sequence: wire.MaxTxInSequenceNum,
+		})
+		tx.AddTxOut(&wire.TxOut{
+			Value:    90_000,
+			PkScript: harness.payScript,
+		})
+
+		return btcutil.NewTx(tx)
+	}
+
+	// requireSigOpsErr asserts that the passed error is, or is not, the
+	// error for a transaction with too many legacy signature operations.
+	requireSigOpsErr := func(err error, want bool) {
+		t.Helper()
+
+		var (
+			ruleErr  RuleError
+			chainErr blockchain.RuleError
+			code     = blockchain.ErrTooManyLegacySigOps
+		)
+		isSigOpsErr := errors.As(err, &ruleErr) &&
+			errors.As(ruleErr.Err, &chainErr) &&
+			chainErr.ErrorCode == code
+		require.Equal(t, want, isSigOpsErr, "unexpected error: %v", err)
+	}
+
+	atLimit := spendTx(blockchain.MaxTxLegacySigOps)
+	aboveLimit := spendTx(blockchain.MaxTxLegacySigOps + 1)
+
+	// Without the consensus cleanup being active, the limit doesn't apply.
+	pool := harness.txPool
+	for _, tx := range []*btcutil.Tx{atLimit, aboveLimit} {
+		view, err := pool.fetchInputUtxos(tx)
+		require.NoError(t, err)
+		require.NoError(t, pool.validateLegacySigOps(tx, view))
+
+		// Both transactions are rejected for other reasons though, as
+		// they are neither standard nor do they have valid scripts.
+		_, err = pool.ProcessTransaction(tx, false, false, 0)
+		require.Error(t, err)
+		requireSigOpsErr(err, false)
+	}
+
+	// Once it is active, the transaction above the limit must be rejected
+	// because of that.
+	harness.chain.SetDeploymentActive(chaincfg.DeploymentConsensusCleanup)
+
+	view, err := pool.fetchInputUtxos(atLimit)
+	require.NoError(t, err)
+	require.NoError(t, pool.validateLegacySigOps(atLimit, view))
+
+	_, err = pool.ProcessTransaction(atLimit, false, false, 0)
+	require.Error(t, err)
+	requireSigOpsErr(err, false)
+
+	view, err = pool.fetchInputUtxos(aboveLimit)
+	require.NoError(t, err)
+	requireSigOpsErr(pool.validateLegacySigOps(aboveLimit, view), true)
+
+	_, err = pool.ProcessTransaction(aboveLimit, false, false, 0)
+	requireSigOpsErr(err, true)
+
+	// The rejection is reported to peers as an invalid transaction and not
+	// as a non-standard one.
+	rejectCode, found := extractRejectCode(err)
+	require.True(t, found)
+	require.Equal(t, wire.RejectInvalid, rejectCode)
 }
