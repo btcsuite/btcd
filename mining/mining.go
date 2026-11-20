@@ -249,10 +249,17 @@ func standardCoinbaseScript(nextBlockHeight int32, extraNonce uint64) ([]byte, e
 // based on the passed block height to the provided address.  When the address
 // is nil, the coinbase transaction will instead be redeemable by anyone.
 //
+// If timeLocked is true, the coinbase transaction is time locked to the passed
+// block height as required by BIP54: its lock time is set to the block height
+// minus one, which is the last height at which the transaction is still
+// invalid, and its input uses a sequence number that doesn't disable the lock
+// time.
+//
 // See the comment for NewBlockTemplate for more information about why the nil
 // address handling is useful.
 func createCoinbaseTx(params *chaincfg.Params, coinbaseScript []byte,
-	nextBlockHeight int32, addr address.Address) (*btcutil.Tx, error) {
+	nextBlockHeight int32, addr address.Address,
+	timeLocked bool) (*btcutil.Tx, error) {
 
 	// Create the script to pay to the provided payment address if one was
 	// specified.  Otherwise create a script that allows the coinbase to be
@@ -286,6 +293,10 @@ func createCoinbaseTx(params *chaincfg.Params, coinbaseScript []byte,
 		Value:    blockchain.CalcBlockSubsidy(nextBlockHeight, params),
 		PkScript: pkScript,
 	})
+	if timeLocked {
+		tx.LockTime = uint32(nextBlockHeight - 1)
+		tx.TxIn[0].Sequence = wire.MaxTxInSequenceNum - 1
+	}
 	return btcutil.NewTx(tx), nil
 }
 
@@ -463,8 +474,17 @@ func (g *BlkTmplGenerator) NewBlockTemplate(
 	if err != nil {
 		return nil, err
 	}
+
+	// Once the consensus cleanup soft-fork (BIP54) is active, the coinbase
+	// transaction must be time locked to the height of the block.
+	cleanupActive, err := g.chain.IsDeploymentActive(
+		chaincfg.DeploymentConsensusCleanup,
+	)
+	if err != nil {
+		return nil, err
+	}
 	coinbaseTx, err := createCoinbaseTx(g.chainParams, coinbaseScript,
-		nextBlockHeight, payToAddress)
+		nextBlockHeight, payToAddress, cleanupActive)
 	if err != nil {
 		return nil, err
 	}
