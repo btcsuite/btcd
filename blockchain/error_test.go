@@ -58,6 +58,7 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrPreviousBlockUnknown, "ErrPreviousBlockUnknown"},
 		{ErrInvalidAncestorBlock, "ErrInvalidAncestorBlock"},
 		{ErrPrevBlockNotBest, "ErrPrevBlockNotBest"},
+		{ErrTimewarpAttack, "ErrTimewarpAttack"},
 		{ErrKnownInvalidBlock, "ErrKnownInvalidBlock"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
