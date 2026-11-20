@@ -214,6 +214,101 @@ var testNet4GenesisBlock = wire.MsgBlock{
 	Transactions: []*wire.MsgTx{&testNet4GenesisTx},
 }
 
+// testNet5GenesisCoinbaseTx is the coinbase transaction for the genesis block
+// of the test network (version 5) as defined in BIP0095.
+//
+// Unlike the genesis blocks of the other public networks, this one doesn't pay
+// to a public key but uses an OP_RETURN output. The eight bytes that are pushed
+// by that output were used as extra nonce data for mining the block.
+var testNet5GenesisCoinbaseTx = wire.MsgTx{
+	Version: 1,
+	TxIn: []*wire.TxIn{
+		{
+			PreviousOutPoint: wire.OutPoint{
+				Hash:  chainhash.Hash{},
+				Index: 0xffffffff,
+			},
+			SignatureScript: []byte{
+				// The same prefix as in the coinbase
+				// transaction of the mainnet genesis block:
+				// a push of the compact difficulty 0x1d00ffff
+				// and a push of the number 4, followed by an
+				// OP_PUSHDATA1 of the 82 byte message.
+				0x04, 0xff, 0xff, 0x00, 0x1d, 0x01, 0x04, 0x4c,
+				0x52,
+
+				// The message, which consists of the date, the
+				// height and the hash of the mainnet block that
+				// started the difficulty adjustment period in
+				// which the network was launched:
+				//   2026-11-14 975744
+				//   0000000000000000000123e2681e2f82
+				//   acdcb9430a15eec24cc85b400691d479
+				0x32, 0x30, 0x32, 0x36, 0x2d, 0x31, 0x31, 0x2d,
+				0x31, 0x34, 0x20, 0x39, 0x37, 0x35, 0x37, 0x34,
+				0x34, 0x20, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
+				0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
+				0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x32, 0x33,
+				0x65, 0x32, 0x36, 0x38, 0x31, 0x65, 0x32, 0x66,
+				0x38, 0x32, 0x61, 0x63, 0x64, 0x63, 0x62, 0x39,
+				0x34, 0x33, 0x30, 0x61, 0x31, 0x35, 0x65, 0x65,
+				0x63, 0x32, 0x34, 0x63, 0x63, 0x38, 0x35, 0x62,
+				0x34, 0x30, 0x30, 0x36, 0x39, 0x31, 0x64, 0x34,
+				0x37, 0x39,
+			},
+			Sequence: 0xffffffff,
+		},
+	},
+	TxOut: []*wire.TxOut{
+		{
+			Value: 0x12a05f200, // 50 BTC
+			PkScript: []byte{
+				// OP_RETURN, followed by a push of 8 bytes.
+				0x6a, 0x08, 0x95, 0xeb, 0xf7, 0x6a, 0x02, 0x00,
+				0x00, 0x00,
+			},
+		},
+	},
+	LockTime: 0,
+}
+
+// testNet5GenesisHash is the hash of the first block in the block chain for the
+// test network (version 5).
+var testNet5GenesisHash = chainhash.Hash([chainhash.HashSize]byte{
+	0x97, 0xd4, 0x91, 0x4a, 0x67, 0x0d, 0x20, 0x4b,
+	0x47, 0x6a, 0xff, 0x6f, 0xfd, 0x46, 0x45, 0x3d,
+	0x33, 0x1c, 0xdc, 0x52, 0x32, 0x7d, 0x7e, 0x63,
+	0xc1, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+})
+
+// testNet5GenesisMerkleRoot is the hash of the first transaction in the genesis
+// block for the test network (version 5).
+var testNet5GenesisMerkleRoot = chainhash.Hash([chainhash.HashSize]byte{
+	0x8d, 0xe2, 0xa6, 0xb5, 0x56, 0xec, 0xb5, 0x67,
+	0x79, 0xc3, 0x44, 0x81, 0xed, 0xe7, 0x67, 0xf0,
+	0x9b, 0x2a, 0xe2, 0x14, 0xf3, 0x7a, 0xb1, 0xad,
+	0x34, 0x08, 0x5b, 0x5c, 0xb6, 0x99, 0x58, 0x8c,
+})
+
+// testNet5GenesisBlock defines the genesis block of the block chain which
+// serves as the public transaction ledger for the test network (version 5).
+//
+// The version of the block isn't 1 as it is for the genesis blocks of the other
+// public networks, because the general purpose version bits of BIP0320 were
+// used as additional nonce space to meet the higher minimum difficulty of the
+// network.
+var testNet5GenesisBlock = wire.MsgBlock{
+	Header: wire.BlockHeader{
+		Version:    0x2230c000,                // 573620224
+		PrevBlock:  chainhash.Hash{},          // 0000000000000000000000000000000000000000000000000000000000000000
+		MerkleRoot: testNet5GenesisMerkleRoot, // 8c5899b65c5b0834adb17af314e22a9bf067e7ed8144c37967b5ec56b5a6e28d
+		Timestamp:  time.Unix(1794632593, 0),  // 2026-11-14 05:03:13 +0000 UTC
+		Bits:       0x1a0fffff,                // 437256191 [0000000000000fffff0000000000000000000000000000000000000000000000]
+		Nonce:      0x653d9131,                // 1698533681
+	},
+	Transactions: []*wire.MsgTx{&testNet5GenesisCoinbaseTx},
+}
+
 // simNetGenesisHash is the hash of the first block in the block chain for the
 // simulation test network.
 var simNetGenesisHash = chainhash.Hash([chainhash.HashSize]byte{ // Make go vet happy.

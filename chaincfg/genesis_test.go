@@ -6,6 +6,9 @@ package chaincfg
 
 import (
 	"bytes"
+	"encoding/hex"
+	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/davecgh/go-spew/spew"
@@ -118,6 +121,77 @@ func TestTestNet4GenesisBlock(t *testing.T) {
 	expectedHash := "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be3" +
 		"50b0da8bf043"
 	require.Equal(t, expectedHash, hash.String())
+}
+
+// TestTestNet5GenesisBlock tests the genesis block of the test network (version
+// 5) for validity by checking the encoded bytes and hashes against the values
+// that are given in BIP0095.
+func TestTestNet5GenesisBlock(t *testing.T) {
+	// Encode the genesis block to raw bytes.
+	var buf bytes.Buffer
+	err := testNet5GenesisBlock.Serialize(&buf)
+	require.NoError(t, err)
+
+	// Ensure the encoded block matches the expected bytes, which are the
+	// ones of the block hex that is given in the BIP.
+	require.Equal(t, testNet5GenesisBlockBytes, buf.Bytes())
+
+	const blockHex = "" +
+		"00c030220000000000000000000000000000000000000000000000000000" +
+		"0000000000008de2a6b556ecb56779c34481ede767f09b2ae214f37ab1ad" +
+		"34085b5cb699588c91ebf76affff0f1a31913d6501010000000100000000" +
+		"00000000000000000000000000000000000000000000000000000000ffff" +
+		"ffff5b04ffff001d01044c52323032362d31312d31342039373537343420" +
+		"303030303030303030303030303030303030303132336532363831653266" +
+		"383261636463623934333061313565656332346363383562343030363931" +
+		"64343739ffffffff0100f2052a010000000a6a0895ebf76a020000000000" +
+		"0000"
+	require.Equal(t, blockHex, hex.EncodeToString(buf.Bytes()))
+
+	// Check hash of the block against expected hash.
+	hash := testNet5GenesisBlock.BlockHash()
+	require.Equal(t, testNet5GenesisHash, hash)
+
+	expectedHash := "00000000000008c1637e7d3252dc1c333d4546fd6fff6a474b20" +
+		"0d674a91d497"
+	require.Equal(t, expectedHash, hash.String())
+
+	// Check the merkle root, which is the hash of the only transaction of
+	// the block, against the expected hash.
+	genesisBlock := testNet5GenesisBlock
+	merkleRoot := genesisBlock.Transactions[0].TxHash()
+	require.Equal(t, genesisBlock.Header.MerkleRoot, merkleRoot)
+
+	expectedMerkleRoot := "8c5899b65c5b0834adb17af314e22a9bf067e7ed8144c3" +
+		"7967b5ec56b5a6e28d"
+	require.Equal(t, expectedMerkleRoot, merkleRoot.String())
+
+	// Check the individual parameters of the genesis block that are given
+	// in the BIP.
+	header := genesisBlock.Header
+	require.EqualValues(t, 0x2230c000, header.Version)
+	require.EqualValues(t, 1794632593, header.Timestamp.Unix())
+	require.EqualValues(t, 0x1a0fffff, header.Bits)
+	require.EqualValues(t, 0x653d9131, header.Nonce)
+
+	coinbaseTx := genesisBlock.Transactions[0]
+	const message = "2026-11-14 975744 00000000000000000001" +
+		"23e2681e2f82acdcb9430a15eec24cc85b400691d479"
+	require.True(t, bytes.HasSuffix(
+		coinbaseTx.TxIn[0].SignatureScript, []byte(message),
+	))
+
+	pkScript, err := hex.DecodeString("6a0895ebf76a02000000")
+	require.NoError(t, err)
+	require.Equal(t, pkScript, coinbaseTx.TxOut[0].PkScript)
+
+	// The hash of the block must satisfy the difficulty that is claimed by
+	// the block. The bytes of a hash are in little endian order, so they
+	// need to be reversed to interpret the hash as a number.
+	hashBytes := hash.CloneBytes()
+	slices.Reverse(hashBytes)
+	hashNum := new(big.Int).SetBytes(hashBytes)
+	require.LessOrEqual(t, hashNum.Cmp(compactToBig(header.Bits)), 0)
 }
 
 // TestSimNetGenesisBlock tests the genesis block of the simulation test network
@@ -333,6 +407,42 @@ var testNet4GenesisBlockBytes = []byte{
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
 	0xac, 0x00, 0x00, 0x00, 0x00, /* |.....   | */
+}
+
+// testNet5GenesisBlockBytes are the wire encoded bytes for the genesis block of
+// the test network (version 5) as of protocol version 70002.
+var testNet5GenesisBlockBytes = []byte{
+	0x00, 0xc0, 0x30, 0x22, 0x00, 0x00, 0x00, 0x00, /* |..0"....| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x8d, 0xe2, 0xa6, 0xb5, /* |........| */
+	0x56, 0xec, 0xb5, 0x67, 0x79, 0xc3, 0x44, 0x81, /* |V..gy.D.| */
+	0xed, 0xe7, 0x67, 0xf0, 0x9b, 0x2a, 0xe2, 0x14, /* |..g.....| */
+	0xf3, 0x7a, 0xb1, 0xad, 0x34, 0x08, 0x5b, 0x5c, /* |.z..4.[\| */
+	0xb6, 0x99, 0x58, 0x8c, 0x91, 0xeb, 0xf7, 0x6a, /* |..X....j| */
+	0xff, 0xff, 0x0f, 0x1a, 0x31, 0x91, 0x3d, 0x65, /* |....1.=e| */
+	0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* |........| */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, /* |........| */
+	0xff, 0xff, 0x5b, 0x04, 0xff, 0xff, 0x00, 0x1d, /* |..[.....| */
+	0x01, 0x04, 0x4c, 0x52, 0x32, 0x30, 0x32, 0x36, /* |..LR2026| */
+	0x2d, 0x31, 0x31, 0x2d, 0x31, 0x34, 0x20, 0x39, /* |-11-14 9| */
+	0x37, 0x35, 0x37, 0x34, 0x34, 0x20, 0x30, 0x30, /* |75744 00| */
+	0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, /* |00000000| */
+	0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, /* |00000000| */
+	0x30, 0x31, 0x32, 0x33, 0x65, 0x32, 0x36, 0x38, /* |0123e268| */
+	0x31, 0x65, 0x32, 0x66, 0x38, 0x32, 0x61, 0x63, /* |1e2f82ac| */
+	0x64, 0x63, 0x62, 0x39, 0x34, 0x33, 0x30, 0x61, /* |dcb9430a| */
+	0x31, 0x35, 0x65, 0x65, 0x63, 0x32, 0x34, 0x63, /* |15eec24c| */
+	0x63, 0x38, 0x35, 0x62, 0x34, 0x30, 0x30, 0x36, /* |c85b4006| */
+	0x39, 0x31, 0x64, 0x34, 0x37, 0x39, 0xff, 0xff, /* |91d479..| */
+	0xff, 0xff, 0x01, 0x00, 0xf2, 0x05, 0x2a, 0x01, /* |........| */
+	0x00, 0x00, 0x00, 0x0a, 0x6a, 0x08, 0x95, 0xeb, /* |....j...| */
+	0xf7, 0x6a, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, /* |.j......| */
+	0x00, 0x00, /* |..      | */
 }
 
 // simNetGenesisBlockBytes are the wire encoded bytes for the genesis block of
