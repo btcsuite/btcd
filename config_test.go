@@ -113,3 +113,12 @@ func TestCreateDefaultConfigFile(t *testing.T) {
 		t.Error("Could not find rpcpass in generated default config file.")
 	}
 }
+
+// TestDebugLevelTrailingValue ensures malformed levels are not silently truncated.
+func TestDebugLevelTrailingValue(t *testing.T) {
+	for _, input := range []string{"BTCD=info=debug", "BTCD=info="} {
+		if err := parseAndSetDebugLevels(input); err == nil {
+			t.Errorf("parseAndSetDebugLevels(%q) accepted an invalid level", input)
+		}
+	}
+}
