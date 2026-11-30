@@ -290,7 +290,7 @@ func parseAndSetDebugLevels(debugLevel string) error {
 		}
 
 		// Extract the specified subsystem and log level.
-		fields := strings.Split(logLevelPair, "=")
+		fields := strings.SplitN(logLevelPair, "=", 2)
 		subsysID, logLevel := fields[0], fields[1]
 
 		// Validate subsystem.
