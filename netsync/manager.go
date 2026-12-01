@@ -680,6 +680,11 @@ func (sm *SyncManager) checkHeadersList(blockHash *chainhash.Hash) (
 		return false, blockchain.BFNone
 	}
 
+	// Fast-add is safe only after the header chain reaches the checkpoint.
+	checkpointHash, err := sm.chain.HeaderHashByHeight(checkpoint.Height)
+	if err != nil || !checkpointHash.IsEqual(checkpoint.Hash) {
+		return false, blockchain.BFNone
+	}
 	behaviorFlags |= blockchain.BFFastAdd
 	if blockHash.IsEqual(checkpoint.Hash) {
 		isCheckpointBlock = true

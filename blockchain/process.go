@@ -77,11 +77,12 @@ func (b *BlockChain) blockExists(hash *chainhash.Hash) (bool, error) {
 // It repeats the process for the newly accepted blocks (to detect further
 // orphans which may no longer be orphans) until there are no more.
 //
-// The flags do not modify the behavior of this function directly, however they
-// are needed to pass along to maybeAcceptBlock.
+// The parent's fast-add eligibility does not apply to its orphan children.
 //
 // This function MUST be called with the chain state lock held (for writes).
 func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) error {
+	flags &^= BFFastAdd
+
 	// Start with processing at least the passed hash.  Leave a little room
 	// for additional orphan blocks that need to be processed without
 	// needing to grow the array in the common case.
@@ -144,10 +145,12 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
-	fastAdd := flags&BFFastAdd == BFFastAdd
-
 	blockHash := block.Hash()
 	log.Tracef("Processing block %v", blockHash)
+	if flags&BFFastAdd != 0 && !b.canFastAdd(blockHash) {
+		flags &^= BFFastAdd
+	}
+	fastAdd := flags&BFFastAdd == BFFastAdd
 
 	// The block must not already exist in the main chain or side chains.
 	exists, err := b.blockExists(blockHash)
@@ -242,6 +245,32 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 	log.Debugf("Accepted block %v", blockHash)
 
 	return isMainChain, false, nil
+}
+
+// canFastAdd reports whether a known header is an ancestor of a checkpoint
+// reached by the best header chain. This function requires the chain lock.
+func (b *BlockChain) canFastAdd(blockHash *chainhash.Hash) bool {
+	node := b.index.LookupNode(blockHash)
+	if node == nil || !b.bestHeader.Contains(node) ||
+		b.index.NodeStatus(node).KnownInvalid() {
+
+		return false
+	}
+
+	for _, checkpoint := range b.checkpoints {
+		if checkpoint.Height < node.height {
+			continue
+		}
+
+		checkpointNode := b.bestHeader.NodeByHeight(checkpoint.Height)
+		if checkpointNode != nil &&
+			checkpointNode.hash.IsEqual(checkpoint.Hash) {
+
+			return true
+		}
+	}
+
+	return false
 }
 
 // ProcessBlockHeader is the main workhorse for handling insertion of new block
