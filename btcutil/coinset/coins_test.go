@@ -194,6 +194,7 @@ var minPrioritySelectors = []coinset.MinPriorityCoinSelector{
 	{MaxInputs: 10, MinChangeAmount: 10000, MinAvgValueAgePerInput: 1000000000},
 	{MaxInputs: 10, MinChangeAmount: 10000, MinAvgValueAgePerInput: 175000000},
 	{MaxInputs: 02, MinChangeAmount: 10000, MinAvgValueAgePerInput: 125000000},
+	{MaxInputs: 01, MinChangeAmount: 10000, MinAvgValueAgePerInput: 125000000},
 }
 
 var connectedCoins = []coinset.Coin{coins[0], coins[1], coins[3]}
@@ -214,6 +215,7 @@ var minPriorityTests = []coinSelectTest{
 	{minPrioritySelectors[4], connectedCoins, 1, nil, coinset.ErrCoinsNoSelectionAvailable},
 	{minPrioritySelectors[5], connectedCoins, 20000000, []coinset.Coin{coins[1], coins[3]}, nil},
 	{minPrioritySelectors[6], connectedCoins, 25000000, []coinset.Coin{coins[3], coins[0]}, nil},
+	{minPrioritySelectors[7], connectedCoins, 30000000, nil, coinset.ErrCoinsNoSelectionAvailable},
 }
 
 func TestMinPrioritySelector(t *testing.T) {
