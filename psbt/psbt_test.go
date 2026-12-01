@@ -1828,6 +1828,172 @@ func TestWitnessForNonWitnessUtxo(t *testing.T) {
 	}
 }
 
+// psbtKeyValue serializes a key-value pair. The test keys and values used
+// here are all short enough to be encoded as single-byte compact sizes.
+func psbtKeyValue(key, value []byte) []byte {
+	out := append([]byte{byte(len(key))}, key...)
+	out = append(out, byte(len(value)))
+
+	return append(out, value...)
+}
+
+// insertPSBTKeyValue inserts a serialized key-value pair into a serialized
+// PSBT at the given position.
+func insertPSBTKeyValue(raw []byte, at int, entry []byte) []byte {
+	out := append([]byte{}, raw[:at]...)
+	out = append(out, entry...)
+
+	return append(out, raw[at:]...)
+}
+
+// TestKeyDataValidation tests that key data is validated for hash preimages,
+// proprietary keys, the global version key, and the unsigned transaction key.
+func TestKeyDataValidation(t *testing.T) {
+	raw, err := hex.DecodeString(validPsbtHex[0])
+	require.NoError(t, err)
+
+	// The unsigned transaction value is 117 bytes, so the global map ends
+	// at offset 125. The input map separator is the third byte from the
+	// end and the first output map separator is the second byte from the
+	// end in this test vector.
+	globalEnd := 8 + int(raw[7])
+	inputEnd := len(raw) - 3
+	outputEnd := len(raw) - 2
+
+	tests := []struct {
+		name  string
+		at    int
+		key   []byte
+		value []byte
+	}{{
+		name:  "ripemd160 preimage key data is 19 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0a}, make([]byte, 19)...),
+		value: []byte{1},
+	}, {
+		name:  "sha256 preimage key data is 31 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0b}, make([]byte, 31)...),
+		value: []byte{1},
+	}, {
+		name:  "hash160 preimage key data is 19 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0c}, make([]byte, 19)...),
+		value: []byte{1},
+	}, {
+		name:  "hash256 preimage key data is 31 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0d}, make([]byte, 31)...),
+		value: []byte{1},
+	}, {
+		name:  "global proprietary key without identifier",
+		at:    globalEnd,
+		key:   []byte{0xfc},
+		value: []byte{0},
+	}, {
+		name:  "input proprietary key with truncated identifier",
+		at:    inputEnd,
+		key:   []byte{0xfc, 0x02, 'i'},
+		value: []byte{0},
+	}, {
+		name:  "output proprietary key without subtype",
+		at:    outputEnd,
+		key:   []byte{0xfc, 0x01, 'i'},
+		value: []byte{0},
+	}, {
+		name:  "unsigned tx key with key data",
+		at:    globalEnd,
+		key:   []byte{0x00, 0x01},
+		value: []byte{0},
+	}, {
+		name:  "version key with key data",
+		at:    globalEnd,
+		key:   []byte{0xfb, 0x01},
+		value: make([]byte, 4),
+	}}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			psbtBytes := insertPSBTKeyValue(
+				raw, test.at, psbtKeyValue(test.key, test.value),
+			)
+
+			_, err := NewFromRawBytes(bytes.NewReader(psbtBytes), false)
+			require.ErrorIs(t, err, ErrInvalidKeyData)
+		})
+	}
+}
+
+// TestKeyDataValidationValid tests that correctly formed key data for hash
+// preimages, proprietary keys, and the global version key is still accepted.
+func TestKeyDataValidationValid(t *testing.T) {
+	raw, err := hex.DecodeString(validPsbtHex[0])
+	require.NoError(t, err)
+
+	globalEnd := 8 + int(raw[7])
+	inputEnd := len(raw) - 3
+	outputEnd := len(raw) - 2
+	proprietaryKey := []byte{0xfc, 0x01, 'i', 0x00}
+
+	tests := []struct {
+		name  string
+		at    int
+		key   []byte
+		value []byte
+	}{{
+		name:  "ripemd160 preimage key data is 20 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0a}, make([]byte, 20)...),
+		value: []byte{1},
+	}, {
+		name:  "sha256 preimage key data is 32 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0b}, make([]byte, 32)...),
+		value: []byte{1},
+	}, {
+		name:  "hash160 preimage key data is 20 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0c}, make([]byte, 20)...),
+		value: []byte{1},
+	}, {
+		name:  "hash256 preimage key data is 32 bytes",
+		at:    inputEnd,
+		key:   append([]byte{0x0d}, make([]byte, 32)...),
+		value: []byte{1},
+	}, {
+		name:  "valid global proprietary key",
+		at:    globalEnd,
+		key:   proprietaryKey,
+		value: []byte{0},
+	}, {
+		name:  "valid input proprietary key",
+		at:    inputEnd,
+		key:   proprietaryKey,
+		value: []byte{0},
+	}, {
+		name:  "valid output proprietary key",
+		at:    outputEnd,
+		key:   proprietaryKey,
+		value: []byte{0},
+	}, {
+		name:  "version key without key data",
+		at:    globalEnd,
+		key:   []byte{0xfb},
+		value: make([]byte, 4),
+	}}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			psbtBytes := insertPSBTKeyValue(
+				raw, test.at, psbtKeyValue(test.key, test.value),
+			)
+
+			_, err := NewFromRawBytes(bytes.NewReader(psbtBytes), false)
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestUnknowns tests that we can parse and serialize unknown fields on all
 // three levels (global, input, output).
 func TestUnknowns(t *testing.T) {
