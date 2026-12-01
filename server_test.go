@@ -9,10 +9,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/blockchain"
+	"github.com/btcsuite/btcd/blockchain/indexers"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/database"
+	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/internal/inbound"
 	"github.com/btcsuite/btcd/internal/socks"
+	"github.com/btcsuite/btcd/mempool"
+	"github.com/btcsuite/btcd/netsync"
 	"github.com/btcsuite/btcd/peer"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -372,4 +380,240 @@ func TestPeerLifecycleSimultaneousReady(t *testing.T) {
 	t.Logf("peerAdd emitted in %d/%d iterations "+
 		"(both outcomes are valid per documented behavior)",
 		addEmitted, iterations)
+}
+
+// newTestCFilterServerPeer creates a minimal synced server and connected
+// serverPeer backed by a temporary ffldb database. When withCFIndex is true,
+// a committed filter index is initialized; otherwise cfIndex remains nil to
+// model --nocfilters.
+func newTestCFilterServerPeer(t *testing.T, withCFIndex bool) (*server,
+	*serverPeer, *chainhash.Hash, <-chan wire.Message) {
+
+	t.Helper()
+
+	// Clone SimNetParams with a fresh genesis timestamp so IsCurrent()
+	// returns true without mining additional blocks.
+	params := chaincfg.SimNetParams
+	genesisBlock := *params.GenesisBlock
+	genesisBlock.Header.Timestamp = time.Now().Truncate(time.Second)
+	for {
+		hash := genesisBlock.BlockHash()
+		if blockchain.HashToBig(&hash).Cmp(params.PowLimit) <= 0 {
+			params.GenesisBlock = &genesisBlock
+			params.GenesisHash = &hash
+			break
+		}
+		genesisBlock.Header.Nonce++
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "blocks")
+	db, err := database.Create("ffldb", dbPath, params.Net)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	var (
+		cfIndex      *indexers.CfIndex
+		indexManager blockchain.IndexManager
+	)
+	if withCFIndex {
+		cfIndex = indexers.NewCfIndex(db, &params)
+		indexManager = indexers.NewManager(
+			db, []indexers.Indexer{cfIndex},
+		)
+	}
+
+	chain, err := blockchain.New(&blockchain.Config{
+		DB:           db,
+		ChainParams:  &params,
+		TimeSource:   blockchain.NewMedianTime(),
+		IndexManager: indexManager,
+	})
+	require.NoError(t, err)
+
+	s := &server{
+		chainParams:     &params,
+		chain:           chain,
+		cfIndex:         cfIndex,
+		cfCheckptCaches: make(map[wire.FilterType][]cfHeaderKV),
+		peerLifecycle:   make(chan peerLifecycleEvent, 10),
+	}
+	txMemPool := mempool.New(&mempool.Config{
+		ChainParams: &params,
+		BestHeight: func() int32 {
+			return chain.BestSnapshot().Height
+		},
+	})
+	s.syncManager, err = netsync.New(&netsync.Config{
+		PeerNotifier: s,
+		Chain:        chain,
+		TxMemPool:    txMemPool,
+		ChainParams:  &params,
+		MaxPeers:     8,
+	})
+	require.NoError(t, err)
+	s.syncManager.Start()
+	t.Cleanup(func() {
+		_ = s.syncManager.Stop()
+	})
+	require.True(t, s.syncManager.IsCurrent())
+
+	// Connect serverPeer to a remote peer over loopback TCP so
+	// QueueMessage delivers responses end-to-end.
+	verAckCh := make(chan struct{}, 2)
+	sent := make(chan wire.Message, 8)
+
+	sp := newServerPeer(s, false)
+	sp.Peer = peer.NewInboundPeer(&peer.Config{
+		ChainParams:    &params,
+		AllowSelfConns: true,
+		Listeners: peer.MessageListeners{
+			OnVerAck: func(*peer.Peer, *wire.MsgVerAck) {
+				verAckCh <- struct{}{}
+			},
+			OnWrite: func(_ *peer.Peer, _ int, msg wire.Message,
+				err error) {
+
+				if err != nil {
+					return
+				}
+				switch msg.(type) {
+				case *wire.MsgCFilter, *wire.MsgCFHeaders,
+					*wire.MsgCFCheckpt:
+
+					sent <- msg
+				}
+			},
+		},
+	})
+	remotePeer, err := peer.NewOutboundPeer(&peer.Config{
+		ChainParams:    &params,
+		AllowSelfConns: true,
+		Listeners: peer.MessageListeners{
+			OnVerAck: func(*peer.Peer, *wire.MsgVerAck) {
+				verAckCh <- struct{}{}
+			},
+		},
+	}, "127.0.0.1:18555")
+	require.NoError(t, err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = ln.Close()
+	})
+
+	acceptErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			acceptErr <- err
+			return
+		}
+		sp.AssociateConnection(conn)
+		acceptErr <- nil
+	}()
+
+	dialConn, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	remotePeer.AssociateConnection(dialConn)
+	require.NoError(t, <-acceptErr)
+
+	t.Cleanup(func() {
+		sp.Disconnect()
+		remotePeer.Disconnect()
+		sp.WaitForDisconnect()
+		remotePeer.WaitForDisconnect()
+	})
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-verAckCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for verack")
+		}
+	}
+
+	return s, sp, params.GenesisHash, sent
+}
+
+// TestCFilterHandlersNilCFIndex verifies that OnGetCFilters, OnGetCFHeaders,
+// and OnGetCFCheckpt do not panic or mutate checkpoint caches when cfIndex is
+// nil (--nocfilters), while still serving valid responses when enabled.
+func TestCFilterHandlersNilCFIndex(t *testing.T) {
+	// Negative regression: --nocfilters (cfIndex == nil) on a synced node.
+	sNil, spNil, genesisHashNil, recvNil := newTestCFilterServerPeer(
+		t, false,
+	)
+
+	require.NotPanics(t, func() {
+		spNil.OnGetCFilters(spNil.Peer, &wire.MsgGetCFilters{
+			FilterType:  wire.GCSFilterRegular,
+			StartHeight: 0,
+			StopHash:    *genesisHashNil,
+		})
+		spNil.OnGetCFHeaders(spNil.Peer, &wire.MsgGetCFHeaders{
+			FilterType:  wire.GCSFilterRegular,
+			StartHeight: 0,
+			StopHash:    *genesisHashNil,
+		})
+		spNil.OnGetCFCheckpt(spNil.Peer, &wire.MsgGetCFCheckpt{
+			FilterType: wire.GCSFilterRegular,
+			StopHash:   *genesisHashNil,
+		})
+	})
+
+	require.Empty(t, sNil.cfCheckptCaches)
+	select {
+	case msg := <-recvNil:
+		t.Fatalf("unexpected message sent when cfIndex is nil: %T", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Positive control: when cfIndex is enabled, all three handlers send
+	// their respective compact filter responses.
+	_, spOK, genesisHashOK, recvOK := newTestCFilterServerPeer(t, true)
+
+	spOK.OnGetCFilters(spOK.Peer, &wire.MsgGetCFilters{
+		FilterType:  wire.GCSFilterRegular,
+		StartHeight: 0,
+		StopHash:    *genesisHashOK,
+	})
+	spOK.OnGetCFHeaders(spOK.Peer, &wire.MsgGetCFHeaders{
+		FilterType:  wire.GCSFilterRegular,
+		StartHeight: 0,
+		StopHash:    *genesisHashOK,
+	})
+	spOK.OnGetCFCheckpt(spOK.Peer, &wire.MsgGetCFCheckpt{
+		FilterType: wire.GCSFilterRegular,
+		StopHash:   *genesisHashOK,
+	})
+
+	var gotFilter, gotHeaders, gotCheckpt bool
+	for i := 0; i < 3; i++ {
+		select {
+		case msg := <-recvOK:
+			switch m := msg.(type) {
+			case *wire.MsgCFilter:
+				require.Equal(t, *genesisHashOK, m.BlockHash)
+				gotFilter = true
+			case *wire.MsgCFHeaders:
+				require.Equal(t, *genesisHashOK, m.StopHash)
+				require.Len(t, m.FilterHashes, 1)
+				gotHeaders = true
+			case *wire.MsgCFCheckpt:
+				require.Equal(t, *genesisHashOK, m.StopHash)
+				gotCheckpt = true
+			default:
+				t.Fatalf("unexpected message type: %T", msg)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for compact filter response")
+		}
+	}
+
+	require.True(t, gotFilter)
+	require.True(t, gotHeaders)
+	require.True(t, gotCheckpt)
 }
