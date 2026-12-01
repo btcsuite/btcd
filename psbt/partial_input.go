@@ -75,6 +75,24 @@ func (pi *PInput) deserialize(r io.Reader) error {
 			// Reached separator byte, this section is done.
 			break
 		}
+
+		switch InputType(keyCode) {
+		case Ripemd160InputType, Hash160InputType:
+			if len(keyData) != 20 {
+				return ErrInvalidKeyData
+			}
+
+		case Sha256InputType, Hash256InputType:
+			if len(keyData) != 32 {
+				return ErrInvalidKeyData
+			}
+
+		case ProprietaryInputType:
+			if !validateProprietaryKeyData(keyData) {
+				return ErrInvalidKeyData
+			}
+		}
+
 		value, err := wire.ReadVarBytes(
 			r, 0, MaxPsbtValueLength, "PSBT value",
 		)
