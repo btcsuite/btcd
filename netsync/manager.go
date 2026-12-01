@@ -965,6 +965,9 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 		log.Warnf("Received headers message from unknown peer %s", peer)
 		return
 	}
+	if sm.ibdMode && peer != sm.syncPeer {
+		return
+	}
 
 	// Nothing to do for an empty headers message.
 	msg := hmsg.headers
@@ -973,6 +976,7 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 		return
 	}
 
+	prevBestHash, prevBestHeight := sm.chain.BestHeader()
 	for _, blockHeader := range msg.Headers {
 		_, err := sm.chain.ProcessBlockHeader(
 			blockHeader, blockchain.BFNone, false,
@@ -990,20 +994,41 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 
 	bestHash, bestHeight := sm.chain.BestHeader()
 	if sm.ibdMode {
-		if sm.syncPeer == nil {
-			// Return if we've disconnected from the syncPeer.
-			return
-		}
+		bestAdvanced := bestHeight != prevBestHeight ||
+			!bestHash.IsEqual(&prevBestHash)
 
 		// Update the last progress time to prevent the stall handler
 		// from disconnecting the sync peer during header download.
-		if peer == sm.syncPeer {
+		if bestAdvanced {
 			sm.lastProgressTime = time.Now()
 		}
 
 		if bestHeight < sm.syncPeer.LastBlock() {
-			locator := blockchain.BlockLocator([]*chainhash.Hash{&bestHash})
+			var locator blockchain.BlockLocator
+			switch {
+			case bestAdvanced:
+				var err error
+				locator, err = sm.chain.LatestBlockLocatorByHeader()
+				if err != nil {
+					log.Errorf("Failed to get block locator for the "+
+						"latest block header: %v", err)
+					return
+				}
+
+			case numHeaders == wire.MaxBlockHeadersPerMsg:
+				// Continue a lower-work fork without counting known headers
+				// as progress.
+				lastHash := msg.Headers[numHeaders-1].BlockHash()
+				locator = sm.chain.BlockLocatorFromHash(&lastHash)
+
+			default:
+				return
+			}
+
 			sm.syncPeer.PushGetHeadersMsg(locator, &zeroHash)
+			return
+		}
+		if !bestAdvanced {
 			return
 		}
 	}

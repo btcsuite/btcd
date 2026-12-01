@@ -1144,6 +1144,51 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 	return detachBlocks, attachBlocks, detachSpentTxOuts, nil
 }
 
+// resetBestHeaderIfInvalid marks descendants of failed blocks invalid and
+// removes them from the best header chain. This function must be called with
+// the chain lock held.
+func (b *BlockChain) resetBestHeaderIfInvalid() {
+	for _, tip := range b.index.InactiveTips(b.bestChain) {
+		var invalidAncestor *blockNode
+		for node := tip; node != nil && !b.bestChain.Contains(node); node = node.parent {
+			if b.index.NodeStatus(node).KnownInvalid() {
+				invalidAncestor = node
+			}
+		}
+		if invalidAncestor == nil {
+			continue
+		}
+
+		for node := tip; node != invalidAncestor; node = node.parent {
+			if !b.index.NodeStatus(node).KnownInvalid() {
+				b.index.SetStatusFlags(node, statusInvalidAncestor)
+			}
+		}
+	}
+
+	var invalidAncestor *blockNode
+	for node := b.bestHeader.Tip(); node != nil; node = node.parent {
+		if b.index.NodeStatus(node).KnownInvalid() {
+			invalidAncestor = node
+		}
+	}
+	if invalidAncestor == nil {
+		return
+	}
+
+	for node := b.bestHeader.Tip(); node != invalidAncestor; node = node.parent {
+		b.index.SetStatusFlags(node, statusInvalidAncestor)
+	}
+
+	bestValid := b.bestChain.Tip()
+	if parent := invalidAncestor.parent; parent != nil &&
+		parent.workSum.Cmp(bestValid.workSum) > 0 {
+
+		bestValid = parent
+	}
+	b.bestHeader.SetTip(bestValid)
+}
+
 // connectBestChain handles connecting the passed block to the chain while
 // respecting proper chain selection according to the chain with the most
 // proof of work.  In the typical case, the new block simply extends the main
@@ -1201,6 +1246,7 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 				b.index.SetStatusFlags(node, statusValid)
 			} else if _, ok := err.(RuleError); ok {
 				b.index.SetStatusFlags(node, statusValidateFailed)
+				b.resetBestHeaderIfInvalid()
 			} else {
 				return false, err
 			}
@@ -1230,6 +1276,7 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 				b.index.SetStatusFlags(
 					node, statusValidateFailed,
 				)
+				b.resetBestHeaderIfInvalid()
 			}
 
 			flushIndexState()
@@ -1282,6 +1329,9 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 	// Reorganize the chain.
 	log.Infof("REORGANIZE: Block %v is causing a reorganize.", node.hash)
 	err := b.reorganizeChain(detachNodes, attachNodes)
+	if err != nil {
+		b.resetBestHeaderIfInvalid()
+	}
 
 	// Either getReorganizeNodes or reorganizeChain could have made unsaved
 	// changes to the block index, so flush regardless of whether there was an
