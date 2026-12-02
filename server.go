@@ -2581,7 +2581,12 @@ func (s *server) BanPeer(sp *serverPeer) {
 // RelayInventory relays the passed inventory vector to all connected peers
 // that are not already known to have it.
 func (s *server) RelayInventory(invVect *wire.InvVect, data interface{}) {
-	s.relayInv <- relayMsg{invVect: invVect, data: data}
+	// Peer handling can wait for the sync manager while the sync manager
+	// relays inventory. Do not wait for the peer handler on a full queue.
+	select {
+	case s.relayInv <- relayMsg{invVect: invVect, data: data}:
+	default:
+	}
 }
 
 // BroadcastMessage sends msg to all peers currently connected to the server
