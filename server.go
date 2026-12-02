@@ -2583,9 +2583,21 @@ func (s *server) BanPeer(sp *serverPeer) {
 func (s *server) RelayInventory(invVect *wire.InvVect, data interface{}) {
 	// Peer handling can wait for the sync manager while the sync manager
 	// relays inventory. Do not wait for the peer handler on a full queue.
+	msg := relayMsg{invVect: invVect, data: data}
 	select {
-	case s.relayInv <- relayMsg{invVect: invVect, data: data}:
+	case s.relayInv <- msg:
 	default:
+		// Blocks can be known only to this node. Preserve their relay
+		// without blocking the sync manager on the peer handler.
+		if invVect.Type == wire.InvTypeBlock ||
+			invVect.Type == wire.InvTypeWitnessBlock {
+			go func() {
+				select {
+				case s.relayInv <- msg:
+				case <-s.quit:
+				}
+			}()
+		}
 	}
 }
 
