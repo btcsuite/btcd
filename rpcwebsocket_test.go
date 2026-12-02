@@ -376,6 +376,56 @@ func TestWebsocketUnauthenticatedMalformedRequest(t *testing.T) {
 	}
 }
 
+// TestWebsocketUnauthenticatedNullRequest checks that a null request is
+// rejected without panicking before authentication, including in a batch.
+func TestWebsocketUnauthenticatedNullRequest(t *testing.T) {
+	for _, msg := range []string{"null", "[null]"} {
+		t.Run(msg, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, false)
+				conn := s.dial(t)
+				start := time.Now()
+				send(t, conn, msg)
+				requireClosed(t, s, conn)
+				require.Less(t, time.Since(start), websocketAuthTimeout)
+			})
+		})
+	}
+}
+
+// TestWebsocketUnauthenticatedInvalidScriptPubKey checks that invalid
+// registered command parameters are rejected before authentication.
+func TestWebsocketUnauthenticatedInvalidScriptPubKey(t *testing.T) {
+	request := `{"jsonrpc":"1.0","id":1,"method":"importmulti",` +
+		`"params":[[{"scriptPubKey":{}}]]}`
+	for _, msg := range []string{request, "[" + request + "]"} {
+		t.Run(msg, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, false)
+				conn := s.dial(t)
+				start := time.Now()
+				send(t, conn, msg)
+				requireClosed(t, s, conn)
+				require.Less(t, time.Since(start), websocketAuthTimeout)
+			})
+		})
+	}
+}
+
+// TestWebsocketUnauthenticatedNullTemplate checks the reported
+// getblocktemplate null-parameter path through command parsing.
+func TestWebsocketUnauthenticatedNullTemplate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestWebsocketServer(t, false)
+		conn := s.dial(t)
+		start := time.Now()
+		send(t, conn, `{"jsonrpc":"1.0","id":1,`+
+			`"method":"getblocktemplate","params":[null]}`)
+		requireClosed(t, s, conn)
+		require.Less(t, time.Since(start), websocketAuthTimeout)
+	})
+}
+
 // TestWebsocketAuthTimeout checks that a client that doesn't authenticate is
 // disconnected once the authentication timeout expires.
 func TestWebsocketAuthTimeout(t *testing.T) {
