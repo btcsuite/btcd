@@ -556,6 +556,14 @@ func (sm *SyncManager) updateSyncPeer(dcSyncPeer bool) {
 	}
 
 	sm.syncPeer = nil
+	// A direct block can put the best chain ahead of its header view.
+	// Clear IBD only if the header tip is on the validated chain.
+	_, bestHeaderHeight := sm.chain.BestHeader()
+	if sm.chain.IsCurrent() &&
+		sm.chain.BestChainHeaderForkHeight() == bestHeaderHeight {
+
+		sm.ibdMode = false
+	}
 	sm.startSync()
 }
 
