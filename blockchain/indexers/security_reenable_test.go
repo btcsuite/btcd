@@ -321,3 +321,56 @@ func TestResumeAddressIndexDropAfterBucketRemoval(t *testing.T) {
 			markerExists)
 	}
 }
+
+// TestResumeTxIndexDropAfterBucketRemoval checks the crash window after
+// the transaction and block ID buckets are deleted but before the drop
+// marker and index tip are cleared.
+func TestResumeTxIndexDropAfterBucketRemoval(t *testing.T) {
+	db := createDropIndexTestDB(t, txIndexKey)
+	err := db.Update(func(dbTx database.Tx) error {
+		meta := dbTx.Metadata()
+		for _, key := range [][]byte{
+			idByHashIndexBucketName, hashByIDIndexBucketName,
+		} {
+			if _, err := meta.CreateBucket(key); err != nil {
+				return err
+			}
+		}
+		indexes := meta.Bucket(indexTipsBucketName)
+		if err := indexes.Put(indexDropKey(txIndexKey), txIndexKey); err != nil {
+			return err
+		}
+		for _, key := range [][]byte{
+			txIndexKey, idByHashIndexBucketName,
+			hashByIDIndexBucketName,
+		} {
+			if err := meta.DeleteBucket(key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unable to prepare interrupted transaction index drop: %v", err)
+	}
+
+	manager := NewManager(db, []Indexer{NewTxIndex(db)})
+	if err := manager.maybeFinishDrops(nil); err != nil {
+		t.Fatalf("unable to finish interrupted transaction index drop: %v", err)
+	}
+
+	var tipExists, markerExists bool
+	err = db.View(func(dbTx database.Tx) error {
+		indexes := dbTx.Metadata().Bucket(indexTipsBucketName)
+		tipExists = indexes.Get(txIndexKey) != nil
+		markerExists = indexes.Get(indexDropKey(txIndexKey)) != nil
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unable to inspect completed transaction index drop: %v", err)
+	}
+	if tipExists || markerExists {
+		t.Fatalf("interrupted transaction index drop left tip=%v marker=%v",
+			tipExists, markerExists)
+	}
+}
