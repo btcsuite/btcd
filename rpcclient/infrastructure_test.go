@@ -2396,3 +2396,378 @@ drained:
 	}
 	require.True(t, seenPaused)
 }
+
+// newTestWSClient constructs a loopback websocket Client against srvURL and
+// registers Shutdown and WaitForShutdown cleanup.
+func newTestWSClient(t *testing.T, srvURL string,
+	handlers *NotificationHandlers) *Client {
+
+	t.Helper()
+	client, err := New(&ConnConfig{
+		Host:       strings.TrimPrefix(srvURL, "http://"),
+		Endpoint:   "ws",
+		User:       "user",
+		Pass:       "pass",
+		DisableTLS: true,
+	}, handlers)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		client.Shutdown()
+		client.WaitForShutdown()
+	})
+	return client
+}
+
+// waitWSChan waits up to 3s for ch to close and fails the test with msg on
+// timeout.
+func waitWSChan(t *testing.T, ch <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
+// writeWSJSONResult marshals and writes a successful JSON-RPC v1 response to
+// conn.
+func writeWSJSONResult(conn *websocket.Conn, id any, result any) error {
+	raw, err := btcjson.MarshalResponse(
+		btcjson.RpcVersion1, id, result, nil,
+	)
+	if err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+// TestWSReconnectInterruptedNotifyBlocksDrainsBeforeReconnect verifies that
+// dropping socket 2 mid-notifyblocks cancels and removes socket 2's
+// reregistration inside connWG before socket 3 connects, so socket 3 replays
+// loadtxfilter, notifyblocks, and notifynewtransactions cleanly with no
+// abandoned notifyblocks resend or hang.
+func TestWSReconnectInterruptedNotifyBlocksDrainsBeforeReconnect(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: start a loopback server where socket 2 answers loadtxfilter
+	// and drops immediately after reading notifyblocks without replying,
+	// while socket 3 records every received method and answers normally.
+	upgrader := websocket.Upgrader{}
+	var connCount atomic.Int32
+	var eventsMu sync.Mutex
+	var conn3Methods []string
+
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			idx := connCount.Add(1)
+			for {
+				var req btcjson.Request
+				if err := conn.ReadJSON(&req); err != nil {
+					return
+				}
+				if idx == 2 && req.Method == "notifyblocks" {
+					return
+				}
+				if idx >= 3 {
+					eventsMu.Lock()
+					conn3Methods = append(
+						conn3Methods, req.Method,
+					)
+					eventsMu.Unlock()
+				}
+
+				var result any
+				if req.Method == "getblockcount" {
+					result = int64(88)
+				}
+				if err := writeWSJSONResult(
+					conn, req.ID, result,
+				); err != nil {
+					return
+				}
+			}
+		},
+	))
+	t.Cleanup(srv.Close)
+
+	var disconnectCount, connectCount atomic.Int32
+	conn1Connected := make(chan struct{})
+	conn3Connected := make(chan struct{})
+	var methodsAtConnect []string
+	var disconnectsAtConnect int32
+	client := newTestWSClient(t, srv.URL, &NotificationHandlers{
+		OnClientDisconnected: func() {
+			disconnectCount.Add(1)
+		},
+		OnClientConnected: func() {
+			switch connectCount.Add(1) {
+			case 1:
+				close(conn1Connected)
+			case 2:
+				disconnectsAtConnect = disconnectCount.Load()
+				eventsMu.Lock()
+				methodsAtConnect = append(
+					[]string(nil), conn3Methods...,
+				)
+				eventsMu.Unlock()
+				close(conn3Connected)
+			}
+		},
+	})
+
+	// Act: wait for socket 1's initial OnClientConnected, register
+	// LoadTxFilter, NotifyBlocks, and NotifyNewTransactions on socket 1,
+	// disconnect so socket 2 drops mid-notifyblocks, wait for socket 3 to
+	// connect, and issue a regular RPC on socket 3.
+	waitWSChan(t, conn1Connected, "timeout waiting for socket 1 connect")
+	require.NoError(t, client.LoadTxFilter(true, nil, nil))
+	require.NoError(t, client.NotifyBlocks())
+	require.NoError(t, client.NotifyNewTransactions(false))
+
+	client.Disconnect()
+	waitWSChan(t, conn3Connected, "timed out waiting for socket 3 connect")
+
+	count, err := client.GetBlockCount()
+	require.NoError(t, err)
+	require.Equal(t, int64(88), count)
+
+	// Assert: socket 2 drained through OnClientDisconnected before socket 3
+	// connected, and socket 3 saw only one clean reregistration sequence
+	// followed by getblockcount with no abandoned notifyblocks resend.
+	require.Equal(t, int32(2), disconnectsAtConnect)
+	require.Equal(t, []string{
+		"loadtxfilter", "notifyblocks", "notifynewtransactions",
+	}, methodsAtConnect)
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	require.Equal(t, []string{
+		"loadtxfilter", "notifyblocks", "notifynewtransactions",
+		"getblockcount",
+	}, conn3Methods)
+	require.Equal(t, int32(3), connCount.Load())
+}
+
+// TestWSReconnectWaitsForPendingResendBeforeNextDial verifies that
+// disconnecting socket 2 while resendRequests is paused inside the post-replay
+// pending-request scan delays both OnClientDisconnected and socket 3's dial
+// until the resend worker exits, after which socket 3 completes the RPC.
+func TestWSReconnectWaitsForPendingResendBeforeNextDial(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: start a loopback server where socket 1 drops after reading
+	// getblockcount without replying, socket 2's upgrade is gated until
+	// requestLock is held, and socket 3 signals acceptance and answers.
+	upgrader := websocket.Upgrader{}
+	var connCount atomic.Int32
+	allowUpgrade2 := make(chan struct{})
+	conn2Upgraded := make(chan struct{})
+	conn3Accepted := make(chan struct{})
+	closeUpgrade2 := func() {
+		select {
+		case <-allowUpgrade2:
+		default:
+			close(allowUpgrade2)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			idx := connCount.Add(1)
+			if idx == 2 {
+				<-allowUpgrade2
+			}
+			if idx == 3 {
+				close(conn3Accepted)
+			}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if idx == 2 {
+				close(conn2Upgraded)
+			}
+
+			for {
+				var req btcjson.Request
+				if err := conn.ReadJSON(&req); err != nil {
+					return
+				}
+				if idx == 1 {
+					return
+				}
+				if err := writeWSJSONResult(
+					conn, req.ID, int64(55),
+				); err != nil {
+					return
+				}
+			}
+		},
+	))
+	t.Cleanup(func() {
+		closeUpgrade2()
+		srv.Close()
+	})
+
+	disconnected1 := make(chan struct{})
+	disconnected2 := make(chan struct{})
+	var disconnectCount atomic.Int32
+	client := newTestWSClient(t, srv.URL, &NotificationHandlers{
+		OnClientDisconnected: func() {
+			switch disconnectCount.Add(1) {
+			case 1:
+				close(disconnected1)
+			case 2:
+				close(disconnected2)
+			}
+		},
+	})
+
+	reqLocked := false
+	unlockReq := func() {
+		if reqLocked {
+			reqLocked = false
+			client.requestLock.Unlock()
+		}
+	}
+	// Register after newTestWSClient so LIFO cleanup unlocks requestLock
+	// and unblocks socket 2 before Shutdown acquires requestLock.
+	t.Cleanup(func() {
+		unlockReq()
+		closeUpgrade2()
+	})
+
+	// Act: issue a pending RPC whose socket 1 drops before replying, lock
+	// requestLock before allowing socket 2 so resendRequests blocks inside
+	// its post-replay scan, then disconnect socket 2 via doDisconnect so
+	// wsInHandler and wsOutHandler exit immediately without touching
+	// requestLock.
+	pendingFut := client.GetBlockCountAsync()
+	waitWSChan(t, disconnected1, "timeout waiting for socket 1 disconnect")
+
+	client.requestLock.Lock()
+	reqLocked = true
+	closeUpgrade2()
+
+	waitWSChan(t, conn2Upgraded, "timeout waiting for socket 2 upgrade")
+	require.Eventually(t, func() bool {
+		return !client.Disconnected()
+	}, 2*time.Second, 5*time.Millisecond)
+	require.True(t, client.doDisconnect())
+
+	// Assert: neither socket 2's OnClientDisconnected nor socket 3's dial
+	// runs while resendRequests is still blocked in the pending-resend
+	// scan; once released, both proceed and socket 3 completes the RPC.
+	select {
+	case <-disconnected2:
+		require.FailNow(
+			t, "OnClientDisconnected fired before resend exited",
+		)
+	case <-conn3Accepted:
+		require.FailNow(t, "socket 3 dialed before resend exited")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	unlockReq()
+	waitWSChan(t, disconnected2, "timeout waiting for socket 2 disconnect")
+	waitWSChan(t, conn3Accepted, "timeout waiting for socket 3 dial")
+
+	count, err := pendingFut.Receive()
+	require.NoError(t, err)
+	require.Equal(t, int64(55), count)
+}
+
+// TestWSReconnectOnClientConnectedRPCNotDeadlockedByDisconnect verifies that a
+// blocking RPC invoked inside reconnect OnClientConnected survives a
+// subsequent disconnect and completes on socket 3 without deadlocking connWG.
+func TestWSReconnectOnClientConnectedRPCNotDeadlockedByDisconnect(
+	t *testing.T) {
+
+	t.Parallel()
+
+	// Arrange: start a loopback server where socket 2 drops immediately
+	// after reading getblockcount from OnClientConnected without replying,
+	// and socket 3 answers the resent getblockcount with 66.
+	upgrader := websocket.Upgrader{}
+	var connCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			idx := connCount.Add(1)
+			for {
+				var req btcjson.Request
+				if err := conn.ReadJSON(&req); err != nil {
+					return
+				}
+				if idx == 2 && req.Method == "getblockcount" {
+					return
+				}
+				var result any
+				if req.Method == "getblockcount" {
+					result = int64(66)
+				}
+				if err := writeWSJSONResult(
+					conn, req.ID, result,
+				); err != nil {
+					return
+				}
+			}
+		},
+	))
+	t.Cleanup(srv.Close)
+
+	type rpcResult struct {
+		count int64
+		err   error
+	}
+
+	var client *Client
+	var connectCount atomic.Int32
+	conn1Connected := make(chan struct{})
+	callbackRes := make(chan rpcResult, 1)
+	client = newTestWSClient(t, srv.URL, &NotificationHandlers{
+		OnClientConnected: func() {
+			switch connectCount.Add(1) {
+			case 1:
+				close(conn1Connected)
+			case 2:
+				count, err := client.GetBlockCount()
+				callbackRes <- rpcResult{
+					count: count,
+					err:   err,
+				}
+			}
+		},
+	})
+
+	// Act: wait for socket 1's initial OnClientConnected so ordinal 2
+	// unambiguously identifies socket 2's reconnect callback, then
+	// disconnect socket 1 so socket 2's OnClientConnected issues
+	// GetBlockCount, drops mid-RPC, and completes on socket 3.
+	waitWSChan(t, conn1Connected, "timeout waiting for socket 1 connect")
+	client.Disconnect()
+
+	// Assert: the blocking RPC inside OnClientConnected finishes on
+	// socket 3 without deadlocking connWG.
+	select {
+	case res := <-callbackRes:
+		require.NoError(t, res.err)
+		require.Equal(t, int64(66), res.count)
+	case <-time.After(3 * time.Second):
+		require.FailNow(
+			t, "timed out waiting for OnClientConnected RPC",
+		)
+	}
+	require.Equal(t, int32(3), connCount.Load())
+}
