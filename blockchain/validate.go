@@ -1191,14 +1191,13 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	}
 	enforceSegWit := segwitState == ThresholdActive
 
-	// The number of signature operations must be less than the maximum
-	// allowed per block.  Note that the preliminary sanity checks on a
-	// block also include a check similar to this one, but this check
-	// expands the count to include a precise count of pay-to-script-hash
-	// signature operations in each of the input transaction public key
-	// scripts.
+	// Count signature operations and check inputs in block order. This makes
+	// outputs available only after their creating transaction is checked.
+	// The preliminary block sanity checks count signature operations without
+	// the input scripts; the check here includes pay-to-script-hash inputs.
 	transactions := block.Transactions()
 	totalSigOpCost := 0
+	var totalFees int64
 	for i, tx := range transactions {
 		// Since the first (and only the first) transaction has
 		// already been verified to be a coinbase transaction,
@@ -1222,17 +1221,8 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 				totalSigOpCost, MaxBlockSigOpsCost)
 			return ruleError(ErrTooManySigOps, str)
 		}
-	}
 
-	// Perform several checks on the inputs for each transaction.  Also
-	// accumulate the total fees.  This could technically be combined with
-	// the loop above instead of running another loop over the transactions,
-	// but by separating it we can avoid running the more expensive (though
-	// still relatively cheap as compared to running the scripts) checks
-	// against all the inputs when the signature operations are out of
-	// bounds.
-	var totalFees int64
-	for _, tx := range transactions {
+		// Check the transaction inputs and accumulate the total fees.
 		txFee, err := CheckTransactionInputs(tx, node.height, view,
 			b.chainParams)
 		if err != nil {
