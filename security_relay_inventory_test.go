@@ -5,6 +5,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -75,28 +76,33 @@ func TestRelayInventoryKeepsBlockWhenQueueFull(t *testing.T) {
 // TestRelayInventoryKeepsBlockOrder checks that a child block cannot pass its
 // parent while the relay channel is saturated.
 func TestRelayInventoryKeepsBlockOrder(t *testing.T) {
-	s := &server{
-		relayInv: make(chan relayMsg, 1),
-		quit:     make(chan struct{}),
-	}
-	defer close(s.quit)
-	firstHash := chainhash.Hash{0x65}
-	s.RelayInventory(wire.NewInvVect(wire.InvTypeTx, &firstHash), nil)
+	for trial := 0; trial < 32; trial++ {
+		t.Run(strconv.Itoa(trial), func(t *testing.T) {
+			s := &server{
+				relayInv: make(chan relayMsg, 1),
+				quit:     make(chan struct{}),
+			}
+			defer close(s.quit)
+			firstHash := chainhash.Hash{0x65}
+			s.RelayInventory(wire.NewInvVect(wire.InvTypeTx,
+				&firstHash), nil)
 
-	parentHash := chainhash.Hash{0x66}
-	childHash := chainhash.Hash{0x67}
-	parent := wire.NewInvVect(wire.InvTypeBlock, &parentHash)
-	child := wire.NewInvVect(wire.InvTypeBlock, &childHash)
-	s.RelayInventory(parent, nil)
-	s.RelayInventory(child, nil)
-	<-s.relayInv
+			parentHash := chainhash.Hash{0x66}
+			childHash := chainhash.Hash{0x67}
+			parent := wire.NewInvVect(wire.InvTypeBlock, &parentHash)
+			child := wire.NewInvVect(wire.InvTypeBlock, &childHash)
+			s.RelayInventory(parent, nil)
+			s.RelayInventory(child, nil)
+			<-s.relayInv
 
-	for _, want := range []*wire.InvVect{parent, child} {
-		select {
-		case msg := <-s.relayInv:
-			require.Equal(t, want, msg.invVect)
-		case <-time.After(time.Second):
-			t.Fatal("queued block announcement was not sent")
-		}
+			for _, want := range []*wire.InvVect{parent, child} {
+				select {
+				case msg := <-s.relayInv:
+					require.Equal(t, want, msg.invVect)
+				case <-time.After(time.Second):
+					t.Fatal("queued block announcement was not sent")
+				}
+			}
+		})
 	}
 }
