@@ -42,6 +42,9 @@ const (
 	// current sync peer if we haven't made progress.
 	maxStallDuration = 3 * time.Minute
 
+	// maxRequestDuration is the longest one peer may retain a request.
+	maxRequestDuration = 3 * time.Minute
+
 	// stallSampleInterval the interval at which we will check to see if our
 	// sync has stalled.
 	stallSampleInterval = 30 * time.Second
@@ -152,6 +155,14 @@ type peerSyncState struct {
 	requestedBlocks map[chainhash.Hash]struct{}
 }
 
+// inFlightRequest records who owns a request and a peer that can retry it.
+type inFlightRequest struct {
+	peer        *peerpkg.Peer
+	requestedAt time.Time
+	backup      *peerpkg.Peer
+	backupType  wire.InvType
+}
+
 // limitAdd is a helper function for maps that require a maximum limit by
 // evicting a random value if adding the new value would cause it to
 // overflow the maximum allowed.
@@ -190,8 +201,8 @@ type SyncManager struct {
 
 	// These fields should only be accessed from the blockHandler thread
 	rejectedTxns     map[chainhash.Hash]struct{}
-	requestedTxns    map[chainhash.Hash]struct{}
-	requestedBlocks  map[chainhash.Hash]struct{}
+	requestedTxns    map[chainhash.Hash]inFlightRequest
+	requestedBlocks  map[chainhash.Hash]inFlightRequest
 	syncPeer         *peerpkg.Peer
 	peerStates       map[*peerpkg.Peer]*peerSyncState
 	lastProgressTime time.Time
@@ -453,6 +464,7 @@ func (sm *SyncManager) handleStallSample() {
 	if atomic.LoadInt32(&sm.shutdown) != 0 {
 		return
 	}
+	sm.expireRequests(time.Now())
 
 	// If we don't have an active sync peer, exit early.
 	if sm.syncPeer == nil {
@@ -474,6 +486,57 @@ func (sm *SyncManager) handleStallSample() {
 
 	disconnectSyncPeer := sm.shouldDCStalledSyncPeer()
 	sm.updateSyncPeer(disconnectSyncPeer)
+}
+
+// expireRequests releases requests that have outlived their owner. A second
+// announcement can be retried without waiting for the peer to announce it again.
+func (sm *SyncManager) expireRequests(now time.Time) {
+	retries := make(map[*peerpkg.Peer][]*wire.InvVect)
+	for hash, request := range sm.requestedBlocks {
+		if now.Sub(request.requestedAt) <= maxRequestDuration {
+			continue
+		}
+
+		delete(sm.requestedBlocks, hash)
+		if state := sm.peerStates[request.peer]; state != nil {
+			delete(state.requestedBlocks, hash)
+		}
+		if request.peer == sm.syncPeer {
+			request.peer.Disconnect()
+		}
+		if request.backup != nil {
+			retries[request.backup] = append(retries[request.backup],
+				wire.NewInvVect(request.backupType, &hash))
+		}
+	}
+	for hash, request := range sm.requestedTxns {
+		if now.Sub(request.requestedAt) <= maxRequestDuration {
+			continue
+		}
+
+		delete(sm.requestedTxns, hash)
+		if state := sm.peerStates[request.peer]; state != nil {
+			delete(state.requestedTxns, hash)
+		}
+		if request.backup != nil {
+			retries[request.backup] = append(retries[request.backup],
+				wire.NewInvVect(request.backupType, &hash))
+		}
+	}
+
+	for peer, invVects := range retries {
+		if _, exists := sm.peerStates[peer]; !exists {
+			continue
+		}
+		for len(invVects) > 0 {
+			inv := wire.NewMsgInv()
+			for len(invVects) > 0 && len(inv.InvList) < wire.MaxInvPerMsg {
+				_ = inv.AddInvVect(invVects[0])
+				invVects = invVects[1:]
+			}
+			sm.handleInvMsg(&invMsg{inv: inv, peer: peer})
+		}
+	}
 }
 
 // shouldDCStalledSyncPeer determines whether or not we should disconnect a
@@ -942,7 +1005,9 @@ func (sm *SyncManager) buildBlockRequest(peer *peerpkg.Peer) *wire.MsgGetData {
 
 			peerState := sm.peerStates[peer]
 
-			sm.requestedBlocks[*hash] = struct{}{}
+			sm.requestedBlocks[*hash] = inFlightRequest{
+				peer: peer, requestedAt: time.Now(),
+			}
 			peerState.requestedBlocks[*hash] = struct{}{}
 
 			// If we're fetching from a witness enabled peer
@@ -1293,7 +1358,12 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 				if len(state.requestedBlocks) >= maxRequestedBlocks {
 					continue
 				}
-				limitAdd(sm.requestedBlocks, iv.Hash, maxRequestedBlocks)
+				if len(sm.requestedBlocks) >= maxRequestedBlocks {
+					continue
+				}
+				sm.requestedBlocks[iv.Hash] = inFlightRequest{
+					peer: peer, requestedAt: time.Now(),
+				}
 				state.requestedBlocks[iv.Hash] = struct{}{}
 
 				if peer.IsWitnessEnabled() {
@@ -1302,6 +1372,14 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 				gdmsg.AddInvVect(iv)
 				numRequested++
+			} else {
+				request := sm.requestedBlocks[iv.Hash]
+				if request.peer != peer && (request.backup == nil ||
+					sm.peerStates[request.backup] == nil) {
+					request.backup = peer
+					request.backupType = iv.Type
+					sm.requestedBlocks[iv.Hash] = request
+				}
 			}
 
 		case wire.InvTypeWitnessTx:
@@ -1313,7 +1391,12 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 				if len(state.requestedTxns) >= maxRequestedTxns {
 					continue
 				}
-				limitAdd(sm.requestedTxns, iv.Hash, maxRequestedTxns)
+				if len(sm.requestedTxns) >= maxRequestedTxns {
+					continue
+				}
+				sm.requestedTxns[iv.Hash] = inFlightRequest{
+					peer: peer, requestedAt: time.Now(),
+				}
 				state.requestedTxns[iv.Hash] = struct{}{}
 
 				// If the peer is capable, request the txn
@@ -1324,6 +1407,14 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 				gdmsg.AddInvVect(iv)
 				numRequested++
+			} else {
+				request := sm.requestedTxns[iv.Hash]
+				if request.peer != peer && (request.backup == nil ||
+					sm.peerStates[request.backup] == nil) {
+					request.backup = peer
+					request.backupType = iv.Type
+					sm.requestedTxns[iv.Hash] = request
+				}
 			}
 		}
 
@@ -1673,8 +1764,8 @@ func New(config *Config) (*SyncManager, error) {
 		txMemPool:       config.TxMemPool,
 		chainParams:     config.ChainParams,
 		rejectedTxns:    make(map[chainhash.Hash]struct{}),
-		requestedTxns:   make(map[chainhash.Hash]struct{}),
-		requestedBlocks: make(map[chainhash.Hash]struct{}),
+		requestedTxns:   make(map[chainhash.Hash]inFlightRequest),
+		requestedBlocks: make(map[chainhash.Hash]inFlightRequest),
 		peerStates:      make(map[*peerpkg.Peer]*peerSyncState),
 		progressLogger:  newBlockProgressLogger("Processed", log),
 		msgChan:         make(chan interface{}, config.MaxPeers*3),

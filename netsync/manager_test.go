@@ -392,7 +392,9 @@ func TestBuildBlockRequestSkipsInflightBlocks(t *testing.T) {
 			for _, h := range tc.inflightHeights {
 				hash, err := sm.chain.HeaderHashByHeight(h)
 				require.NoError(t, err)
-				sm.requestedBlocks[*hash] = struct{}{}
+				sm.requestedBlocks[*hash] = inFlightRequest{
+					peer: syncPeer, requestedAt: time.Now(),
+				}
 				syncPeerState.requestedBlocks[*hash] = struct{}{}
 			}
 
@@ -895,7 +897,10 @@ func syncSendHeaders(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	require.Equal(t, wantRequested, sm.peerStates[syncPeer].requestedBlocks)
 }
 
@@ -1101,7 +1106,10 @@ func syncStalledHeaderRecovery(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	replacementState := sm.peerStates[replacementPeer]
 	require.Equal(t, wantRequested, replacementState.requestedBlocks)
 }

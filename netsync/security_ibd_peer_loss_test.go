@@ -83,6 +83,49 @@ func TestSyncPeerLossKeepsIBDForMissingHeaderBlocks(t *testing.T) {
 	require.NotContains(t, sm.peerStates[withholder].requestedBlocks, hash)
 }
 
+// TestExpiredIBDBlockRequestRotatesSyncPeer checks that a peer which stops
+// serving a requested header block cannot retain the sync slot indefinitely.
+func TestExpiredIBDBlockRequestRotatesSyncPeer(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, tearDown := makeMockSyncManager(t, &params)
+	defer tearDown()
+	tip := addCurrentRegtestTip(t, sm, &params)
+
+	coinbase := createTestCoinbase(2, &params)
+	header := wire.BlockHeader{
+		Version:    4,
+		PrevBlock:  *tip.Hash(),
+		MerkleRoot: coinbase.TxHash(),
+		Timestamp:  tip.MsgBlock().Header.Timestamp.Add(time.Second),
+		Bits:       params.PowLimitBits,
+	}
+	require.True(t, solveTestBlock(&header, &params))
+	_, err := sm.chain.ProcessBlockHeader(&header, blockchain.BFNone, false)
+	require.NoError(t, err)
+	hash := header.BlockHash()
+
+	withholder := newSyncCandidate(t, sm, 2)
+	sm.startSync()
+	require.Same(t, withholder, sm.syncPeer)
+	require.Contains(t, sm.peerStates[withholder].requestedBlocks, hash)
+	honest := newSyncCandidate(t, sm, 2)
+
+	request := sm.requestedBlocks[hash]
+	request.requestedAt = time.Now().Add(-maxRequestDuration - time.Minute)
+	sm.requestedBlocks[hash] = request
+	sm.lastProgressTime = time.Now()
+	sm.handleStallSample()
+	select {
+	case <-withholder.Done():
+	default:
+		t.Fatal("expired sync peer was not disconnected")
+	}
+	sm.handleDonePeerMsg(withholder)
+	require.Same(t, honest, sm.syncPeer)
+	require.Contains(t, sm.peerStates[honest].requestedBlocks, hash)
+}
+
 func addCurrentRegtestTip(t *testing.T, sm *SyncManager,
 	params *chaincfg.Params) *btcutil.Block {
 

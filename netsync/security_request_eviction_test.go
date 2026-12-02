@@ -3,6 +3,7 @@ package netsync
 import (
 	"encoding/binary"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -41,7 +42,9 @@ func TestPeerRequestCapKeepsGlobalCleanupComplete(t *testing.T) {
 			}
 			for i := uint32(1); i <= limit; i++ {
 				hash := hashAt(i)
-				globalRequests[hash] = struct{}{}
+				globalRequests[hash] = inFlightRequest{
+					peer: peer, requestedAt: time.Now(),
+				}
 				peerRequests[hash] = struct{}{}
 			}
 
@@ -68,6 +71,21 @@ func TestPeerRequestCapKeepsGlobalCleanupComplete(t *testing.T) {
 			}
 			require.Equal(t, int(limit), originalRequests,
 				"peer evicted an outstanding request")
+
+			otherPeer := newSyncCandidate(t, sm, 0)
+			otherState := sm.peerStates[otherPeer]
+			otherHash := hashAt(limit + 33)
+			otherState.requestQueue = []*wire.InvVect{
+				wire.NewInvVect(tc.invType, &otherHash),
+			}
+			sm.handleInvMsg(&invMsg{
+				inv: wire.NewMsgInv(), peer: otherPeer,
+			})
+			require.NotContains(t, globalRequests, otherHash,
+				"full global request map evicted another peer's request")
+			require.NotContains(t, otherState.requestedBlocks, otherHash)
+			require.NotContains(t, otherState.requestedTxns, otherHash)
+
 			sm.handleDonePeerMsg(peer)
 			require.Zero(t, len(globalRequests),
 				"disconnected peer left requests pinned globally")
