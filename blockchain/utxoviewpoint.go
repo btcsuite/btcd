@@ -433,15 +433,10 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 			stxo := &stxos[stxoIdx]
 			stxoIdx--
 
-			// When there is not already an entry for the referenced
-			// output in the view, it means it was previously spent,
-			// so create a new utxo entry in order to resurrect it.
+			// Recover legacy metadata before creating a missing entry so
+			// the empty entry cannot mask another output of the same
+			// transaction.
 			originOut := &tx.MsgTx().TxIn[txInIdx].PreviousOutPoint
-			entry := view.entries[*originOut]
-			if entry == nil {
-				entry = new(UtxoEntry)
-				view.entries[*originOut] = entry
-			}
 
 			// The legacy v1 spend journal format only stored the
 			// coinbase flag and height when the output was the last
@@ -462,7 +457,7 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 			// only ever run with the new v2 format, this code path
 			// will never run.
 			if stxo.Height == 0 {
-				utxo, err := view.fetchEntryByHash(db, txHash)
+				utxo, err := view.fetchEntryByHash(db, &originOut.Hash)
 				if err != nil {
 					return err
 				}
@@ -474,6 +469,12 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 
 				stxo.Height = utxo.BlockHeight()
 				stxo.IsCoinBase = utxo.IsCoinBase()
+			}
+
+			entry := view.entries[*originOut]
+			if entry == nil {
+				entry = new(UtxoEntry)
+				view.entries[*originOut] = entry
 			}
 
 			// Restore the utxo using the stxo data from the spend
