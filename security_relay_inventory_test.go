@@ -18,7 +18,7 @@ import (
 func TestRelayInventoryDoesNotBlockOnFullQueue(t *testing.T) {
 	s := &server{relayInv: make(chan relayMsg, 1)}
 	firstHash := chainhash.Hash{0x61}
-	first := wire.NewInvVect(wire.InvTypeBlock, &firstHash)
+	first := wire.NewInvVect(wire.InvTypeTx, &firstHash)
 	s.RelayInventory(first, nil)
 	require.Len(t, s.relayInv, 1)
 
@@ -69,5 +69,34 @@ func TestRelayInventoryKeepsBlockWhenQueueFull(t *testing.T) {
 		require.Equal(t, block, msg.invVect)
 	case <-time.After(time.Second):
 		t.Fatal("block announcement was lost after the queue drained")
+	}
+}
+
+// TestRelayInventoryKeepsBlockOrder checks that a child block cannot pass its
+// parent while the relay channel is saturated.
+func TestRelayInventoryKeepsBlockOrder(t *testing.T) {
+	s := &server{
+		relayInv: make(chan relayMsg, 1),
+		quit:     make(chan struct{}),
+	}
+	defer close(s.quit)
+	firstHash := chainhash.Hash{0x65}
+	s.RelayInventory(wire.NewInvVect(wire.InvTypeTx, &firstHash), nil)
+
+	parentHash := chainhash.Hash{0x66}
+	childHash := chainhash.Hash{0x67}
+	parent := wire.NewInvVect(wire.InvTypeBlock, &parentHash)
+	child := wire.NewInvVect(wire.InvTypeBlock, &childHash)
+	s.RelayInventory(parent, nil)
+	s.RelayInventory(child, nil)
+	<-s.relayInv
+
+	for _, want := range []*wire.InvVect{parent, child} {
+		select {
+		case msg := <-s.relayInv:
+			require.Equal(t, want, msg.invVect)
+		case <-time.After(time.Second):
+			t.Fatal("queued block announcement was not sent")
+		}
 	}
 }

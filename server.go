@@ -289,6 +289,9 @@ type server struct {
 	banPeers             chan *serverPeer
 	query                chan interface{}
 	relayInv             chan relayMsg
+	relayBlocksMu        sync.Mutex
+	relayBlocks          []relayMsg
+	relayBlocksSending   bool
 	broadcast            chan broadcastMsg
 	peerHeightsUpdate    chan updatePeerHeightsMsg
 	wg                   sync.WaitGroup
@@ -2578,26 +2581,55 @@ func (s *server) BanPeer(sp *serverPeer) {
 	s.banPeers <- sp
 }
 
-// RelayInventory relays the passed inventory vector to all connected peers
-// that are not already known to have it.
+// RelayInventory queues inventory for connected peers that do not already
+// know it. Block announcements are preserved in order, while transaction
+// announcements are dropped when the relay queue is full.
 func (s *server) RelayInventory(invVect *wire.InvVect, data interface{}) {
 	// Peer handling can wait for the sync manager while the sync manager
 	// relays inventory. Do not wait for the peer handler on a full queue.
 	msg := relayMsg{invVect: invVect, data: data}
+	if invVect.Type == wire.InvTypeBlock ||
+		invVect.Type == wire.InvTypeWitnessBlock {
+
+		s.relayBlocksMu.Lock()
+		s.relayBlocks = append(s.relayBlocks, msg)
+		if !s.relayBlocksSending {
+			s.relayBlocksSending = true
+			go s.sendRelayBlocks()
+		}
+		s.relayBlocksMu.Unlock()
+		return
+	}
+
 	select {
 	case s.relayInv <- msg:
 	default:
-		// Blocks can be known only to this node. Preserve their relay
-		// without blocking the sync manager on the peer handler.
-		if invVect.Type == wire.InvTypeBlock ||
-			invVect.Type == wire.InvTypeWitnessBlock {
-			go func() {
-				select {
-				case s.relayInv <- msg:
-				case <-s.quit:
-				}
-			}()
+	}
+}
+
+// sendRelayBlocks preserves block announcement order without holding the sync
+// manager when the peer handler's relay queue is full.
+func (s *server) sendRelayBlocks() {
+	for {
+		s.relayBlocksMu.Lock()
+		if len(s.relayBlocks) == 0 {
+			s.relayBlocksSending = false
+			s.relayBlocksMu.Unlock()
+			return
 		}
+		msg := s.relayBlocks[0]
+		s.relayBlocksMu.Unlock()
+
+		select {
+		case s.relayInv <- msg:
+		case <-s.quit:
+			return
+		}
+
+		s.relayBlocksMu.Lock()
+		s.relayBlocks[0] = relayMsg{}
+		s.relayBlocks = s.relayBlocks[1:]
+		s.relayBlocksMu.Unlock()
 	}
 }
 
