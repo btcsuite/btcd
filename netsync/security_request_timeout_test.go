@@ -143,3 +143,96 @@ func TestRequestTimeoutSkipsDepartedBackup(t *testing.T) {
 	require.NotContains(t, sm.requestedBlocks, hash)
 	require.NotContains(t, sm.peerStates[withholder].requestedBlocks, hash)
 }
+
+// TestOwnerLossRetriesSecondAnnouncer checks that a negative reply or peer
+// departure reuses an earlier honest announcement without another inv.
+func TestOwnerLossRetriesSecondAnnouncer(t *testing.T) {
+	for _, invType := range []wire.InvType{
+		wire.InvTypeWitnessBlock, wire.InvTypeWitnessTx,
+	} {
+		for _, notFound := range []bool{false, true} {
+			name := "block"
+			if invType == wire.InvTypeWitnessTx {
+				name = "transaction"
+			}
+			if notFound {
+				name += "_notfound"
+			} else {
+				name += "_disconnect"
+			}
+			t.Run(name, func(t *testing.T) {
+				params := chaincfg.RegressionNetParams
+				sm, tearDown := makeMockSyncManager(t, &params)
+				defer tearDown()
+				sm.txMemPool = mempool.New(&mempool.Config{})
+				addCurrentRegtestTip(t, sm, &params)
+
+				withholder := newSyncCandidate(t, sm, 1)
+				honest := newSyncCandidate(t, sm, 1)
+				hash := chainhash.Hash{0x55}
+				inv := wire.NewInvVect(invType, &hash)
+				announcement := wire.NewMsgInv()
+				require.NoError(t, announcement.AddInvVect(inv))
+				sm.handleInvMsg(&invMsg{
+					inv: announcement, peer: withholder,
+				})
+				sm.handleInvMsg(&invMsg{
+					inv: announcement, peer: honest,
+				})
+
+				requests := sm.requestedBlocks
+				local := sm.peerStates[honest].requestedBlocks
+				if invType == wire.InvTypeWitnessTx {
+					requests = sm.requestedTxns
+					local = sm.peerStates[honest].requestedTxns
+				}
+				require.Same(t, honest, requests[hash].backup)
+				if notFound {
+					response := wire.NewMsgNotFound()
+					require.NoError(t, response.AddInvVect(inv))
+					sm.handleNotFoundMsg(&notFoundMsg{
+						notFound: response, peer: withholder,
+					})
+				} else {
+					sm.handleDonePeerMsg(withholder)
+				}
+				require.Same(t, honest, requests[hash].peer)
+				require.Contains(t, local, hash)
+			})
+		}
+	}
+}
+
+// TestLateOwnerEventCannotDeleteReplacement checks request ownership after a
+// stall sample releases a fresh request from the old sync peer.
+func TestLateOwnerEventCannotDeleteReplacement(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	sm, tearDown := makeMockSyncManager(t, &params)
+	defer tearDown()
+	addCurrentRegtestTip(t, sm, &params)
+
+	withholder := newSyncCandidate(t, sm, 1)
+	honest := newSyncCandidate(t, sm, 1)
+	hash := chainhash.Hash{0x56}
+	inv := wire.NewInvVect(wire.InvTypeWitnessBlock, &hash)
+	announcement := wire.NewMsgInv()
+	require.NoError(t, announcement.AddInvVect(inv))
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: withholder})
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: honest})
+	require.Same(t, withholder, sm.requestedBlocks[hash].peer)
+
+	sm.syncPeer = withholder
+	sm.lastProgressTime = time.Now().Add(-maxStallDuration - time.Minute)
+	sm.handleStallSample()
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: honest})
+	require.Same(t, honest, sm.requestedBlocks[hash].peer)
+
+	response := wire.NewMsgNotFound()
+	require.NoError(t, response.AddInvVect(inv))
+	sm.handleNotFoundMsg(&notFoundMsg{
+		notFound: response, peer: withholder,
+	})
+	require.Same(t, honest, sm.requestedBlocks[hash].peer)
+	sm.handleDonePeerMsg(withholder)
+	require.Same(t, honest, sm.requestedBlocks[hash].peer)
+}

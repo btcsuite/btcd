@@ -248,6 +248,14 @@ func (sm *SyncManager) findNextHeaderCheckpoint(height int32) *chaincfg.Checkpoi
 func (sm *SyncManager) fetchHigherPeers(height int32) []*peerpkg.Peer {
 	higherPeers := make([]*peerpkg.Peer, 0, len(sm.peerStates))
 	for peer, state := range sm.peerStates {
+		// A disconnected peer can remain in peerStates until its done
+		// event is processed. Do not select it again during rotation.
+		select {
+		case <-peer.Done():
+			continue
+		default:
+		}
+
 		if !state.syncCandidate {
 			continue
 		}
@@ -482,10 +490,12 @@ func (sm *SyncManager) handleStallSample() {
 		return
 	}
 
-	sm.clearRequestedState(state)
+	retries := make(map[*peerpkg.Peer][]*wire.InvVect)
+	sm.clearRequestedState(sm.syncPeer, state, retries)
 
 	disconnectSyncPeer := sm.shouldDCStalledSyncPeer()
 	sm.updateSyncPeer(disconnectSyncPeer)
+	sm.retryRequests(retries)
 }
 
 // expireRequests releases requests that have outlived their owner. A second
@@ -504,10 +514,7 @@ func (sm *SyncManager) expireRequests(now time.Time) {
 		if request.peer == sm.syncPeer {
 			request.peer.Disconnect()
 		}
-		if request.backup != nil {
-			retries[request.backup] = append(retries[request.backup],
-				wire.NewInvVect(request.backupType, &hash))
-		}
+		addRequestRetry(retries, hash, request)
 	}
 	for hash, request := range sm.requestedTxns {
 		if now.Sub(request.requestedAt) <= maxRequestDuration {
@@ -518,12 +525,24 @@ func (sm *SyncManager) expireRequests(now time.Time) {
 		if state := sm.peerStates[request.peer]; state != nil {
 			delete(state.requestedTxns, hash)
 		}
-		if request.backup != nil {
-			retries[request.backup] = append(retries[request.backup],
-				wire.NewInvVect(request.backupType, &hash))
-		}
+		addRequestRetry(retries, hash, request)
 	}
+	sm.retryRequests(retries)
+}
 
+// addRequestRetry records the first alternate announcer for a released request.
+func addRequestRetry(retries map[*peerpkg.Peer][]*wire.InvVect,
+	hash chainhash.Hash, request inFlightRequest) {
+
+	if request.backup == nil {
+		return
+	}
+	retries[request.backup] = append(retries[request.backup],
+		wire.NewInvVect(request.backupType, &hash))
+}
+
+// retryRequests asks live alternate announcers for released inventory.
+func (sm *SyncManager) retryRequests(retries map[*peerpkg.Peer][]*wire.InvVect) {
 	for peer, invVects := range retries {
 		if _, exists := sm.peerStates[peer]; !exists {
 			continue
@@ -577,31 +596,38 @@ func (sm *SyncManager) handleDonePeerMsg(peer *peerpkg.Peer) {
 
 	log.Infof("Lost peer %s", peer)
 
-	sm.clearRequestedState(state)
+	retries := make(map[*peerpkg.Peer][]*wire.InvVect)
+	sm.clearRequestedState(peer, state, retries)
 
 	if peer == sm.syncPeer {
 		// Update the sync peer. The server has already disconnected the
 		// peer before signaling to the sync manager.
 		sm.updateSyncPeer(false)
 	}
+	sm.retryRequests(retries)
 }
 
-// clearRequestedState wipes all expected transactions and blocks from the sync
-// manager's requested maps that were requested under a peer's sync state, This
-// allows them to be rerequested by a subsequent sync peer.
-func (sm *SyncManager) clearRequestedState(state *peerSyncState) {
-	// Remove requested transactions from the global map so that they will
-	// be fetched from elsewhere next time we get an inv.
+// clearRequestedState releases a peer's requests while preserving requests
+// that another peer already owns.
+func (sm *SyncManager) clearRequestedState(peer *peerpkg.Peer,
+	state *peerSyncState, retries map[*peerpkg.Peer][]*wire.InvVect) {
+
 	for txHash := range state.requestedTxns {
-		delete(sm.requestedTxns, txHash)
+		delete(state.requestedTxns, txHash)
+		request, exists := sm.requestedTxns[txHash]
+		if exists && request.peer == peer {
+			delete(sm.requestedTxns, txHash)
+			addRequestRetry(retries, txHash, request)
+		}
 	}
 
-	// Remove requested blocks from the global map so that they will be
-	// fetched from elsewhere next time we get an inv.
-	// TODO: we could possibly here check which peers have these blocks
-	// and request them now to speed things up a little.
 	for blockHash := range state.requestedBlocks {
-		delete(sm.requestedBlocks, blockHash)
+		delete(state.requestedBlocks, blockHash)
+		request, exists := sm.requestedBlocks[blockHash]
+		if exists && request.peer == peer {
+			delete(sm.requestedBlocks, blockHash)
+			addRequestRetry(retries, blockHash, request)
+		}
 	}
 }
 
@@ -1121,6 +1147,7 @@ func (sm *SyncManager) handleNotFoundMsg(nfmsg *notFoundMsg) {
 		log.Warnf("Received notfound message from unknown peer %s", peer)
 		return
 	}
+	retries := make(map[*peerpkg.Peer][]*wire.InvVect)
 	for _, inv := range nfmsg.notFound.InvList {
 		// verify the hash was actually announced by the peer
 		// before deleting from the global requested maps.
@@ -1130,7 +1157,11 @@ func (sm *SyncManager) handleNotFoundMsg(nfmsg *notFoundMsg) {
 		case wire.InvTypeBlock:
 			if _, exists := state.requestedBlocks[inv.Hash]; exists {
 				delete(state.requestedBlocks, inv.Hash)
-				delete(sm.requestedBlocks, inv.Hash)
+				request, exists := sm.requestedBlocks[inv.Hash]
+				if exists && request.peer == peer {
+					delete(sm.requestedBlocks, inv.Hash)
+					addRequestRetry(retries, inv.Hash, request)
+				}
 			}
 
 		case wire.InvTypeWitnessTx:
@@ -1138,10 +1169,15 @@ func (sm *SyncManager) handleNotFoundMsg(nfmsg *notFoundMsg) {
 		case wire.InvTypeTx:
 			if _, exists := state.requestedTxns[inv.Hash]; exists {
 				delete(state.requestedTxns, inv.Hash)
-				delete(sm.requestedTxns, inv.Hash)
+				request, exists := sm.requestedTxns[inv.Hash]
+				if exists && request.peer == peer {
+					delete(sm.requestedTxns, inv.Hash)
+					addRequestRetry(retries, inv.Hash, request)
+				}
 			}
 		}
 	}
+	sm.retryRequests(retries)
 }
 
 // haveInventory returns whether or not the inventory represented by the passed

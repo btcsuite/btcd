@@ -951,6 +951,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	best := sm.chain.BestSnapshot()
 	require.Equal(t, int32(stallAfter), best.Height)
 	require.True(t, sm.ibdMode)
+	stalledState := sm.peerStates[stalledPeer]
+	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
+	for hash := range stalledState.requestedBlocks {
+		stalledRequested = append(stalledRequested, hash)
+	}
+	require.NotEmpty(t, stalledRequested,
+		"stalled peer should have outstanding requested blocks")
 
 	// Trigger stall detection.
 	sm.lastProgressTime = time.Now().Add(
@@ -971,22 +978,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 		t.Fatal("Disconnect() was not called on stalled peer")
 	}
 
-	// Snapshot the stalled peer's outstanding requested blocks before
-	// disconnection so we can verify they are cleaned up.
-	stalledState := sm.peerStates[stalledPeer]
-	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
-	for hash := range stalledState.requestedBlocks {
-		stalledRequested = append(stalledRequested, hash)
-	}
-	require.NotEmpty(t, stalledRequested,
-		"stalled peer should have outstanding requested blocks")
+	require.Empty(t, stalledState.requestedBlocks,
+		"stall cleanup should release the old peer's requests")
 
 	// In production, Disconnect() triggers handleDonePeerMsg
 	// asynchronously via the peer goroutine.  Call it directly to
-	// complete the removal.  Note: handleDonePeerMsg first clears the
-	// stalled peer's requested blocks from the global map via
-	// clearRequestedState, then updateSyncPeer → startSync immediately
-	// re-requests them for the replacement peer.
+	// complete the removal. The stall sample already released the old
+	// requests and selected the replacement peer.
 	sm.handleDonePeerMsg(stalledPeer)
 
 	_, stalledTracked := sm.peerStates[stalledPeer]
