@@ -924,40 +924,35 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 				return err
 			}
 		}
+	}
 
-		// Query for the Version Bits state for the segwit soft-fork
-		// deployment. If segwit is active, we'll switch over to
-		// enforcing all the new rules.
-		segwitState, err := b.deploymentState(prevNode,
-			chaincfg.DeploymentSegwit)
-		if err != nil {
+	// Query for the Version Bits state for the segwit soft-fork
+	// deployment. Witness bytes are not committed by the block header,
+	// so checkpoint fast-add must not bypass these checks.
+	segwitState, err := b.deploymentState(prevNode,
+		chaincfg.DeploymentSegwit)
+	if err != nil {
+		return err
+	}
+
+	// If segwit is active, validate the witness commitment and weight.
+	if segwitState == ThresholdActive {
+		if err := ValidateWitnessCommitment(block); err != nil {
 			return err
 		}
 
-		// If segwit is active, then we'll need to fully validate the
-		// new witness commitment for adherence to the rules.
-		if segwitState == ThresholdActive {
-			// Validate the witness commitment (if any) within the
-			// block.  This involves asserting that if the coinbase
-			// contains the special commitment output, then this
-			// merkle root matches a computed merkle root of all
-			// the wtxid's of the transactions within the block. In
-			// addition, various other checks against the
-			// coinbase's witness stack.
-			if err := ValidateWitnessCommitment(block); err != nil {
-				return err
-			}
-
-			// Once the witness commitment, witness nonce, and sig
-			// op cost have been validated, we can finally assert
-			// that the block's weight doesn't exceed the current
-			// consensus parameter.
-			blockWeight := GetBlockWeight(block)
-			if blockWeight > MaxBlockWeight {
-				str := fmt.Sprintf("block's weight metric is "+
-					"too high - got %v, max %v",
-					blockWeight, MaxBlockWeight)
-				return ruleError(ErrBlockWeightTooHigh, str)
+		blockWeight := GetBlockWeight(block)
+		if blockWeight > MaxBlockWeight {
+			str := fmt.Sprintf("block's weight metric is "+
+				"too high - got %v, max %v",
+				blockWeight, MaxBlockWeight)
+			return ruleError(ErrBlockWeightTooHigh, str)
+		}
+	} else {
+		for _, tx := range block.MsgBlock().Transactions {
+			if tx.HasWitness() {
+				return ruleError(ErrUnexpectedWitness,
+					"block contains witness data before segwit activation")
 			}
 		}
 	}
