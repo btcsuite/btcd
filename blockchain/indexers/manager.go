@@ -294,6 +294,28 @@ func (m *Manager) Init(chain *blockchain.BlockChain, interrupt <-chan struct{}) 
 			continue
 		}
 
+		// An orphaned address index tip cannot be rolled back from
+		// the spend journal because the reorganization removed it.
+		// Rebuild the index from the current main chain instead.
+		if _, ok := indexer.(*AddrIndex); ok &&
+			!chain.MainChainHasBlock(hash) {
+
+			log.Warnf("Rebuilding %s after its tip %v left the main "+
+				"chain", indexer.Name(), hash)
+			if err := dropIndex(m.db, indexer.Key(),
+				indexer.Name(), interrupt); err != nil {
+
+				return err
+			}
+			err = m.db.Update(func(dbTx database.Tx) error {
+				return m.maybeCreateIndexes(dbTx)
+			})
+			if err != nil {
+				return err
+			}
+			continue
+		}
+
 		// Loop until the tip is a block that exists in the main chain.
 		initialHeight := height
 		for !chain.MainChainHasBlock(hash) {
@@ -322,15 +344,20 @@ func (m *Manager) Init(chain *blockchain.BlockChain, interrupt <-chan struct{}) 
 				return err
 			}
 
-			// We'll also grab the set of outputs spent by this
-			// block so we can remove them from the index.
-			spentTxos, err := chain.FetchSpendJournal(block)
-			if err != nil {
-				return err
+			// The transaction and filter indexes do not use spent outputs
+			// when disconnecting a block.  The journal for an orphaned
+			// block was removed during the reorganization.
+			var spentTxos []blockchain.SpentTxOut
+			switch indexer.(type) {
+			case *TxIndex, *CfIndex:
+			default:
+				spentTxos, err = chain.FetchSpendJournal(block)
+				if err != nil {
+					return err
+				}
 			}
 
-			// With the block and stxo set for that block retrieved,
-			// we can now update the index itself.
+			// Update the index and its tip in one database transaction.
 			err = m.db.Update(func(dbTx database.Tx) error {
 				// Remove all of the index entries associated
 				// with the block and update the indexer tip.
@@ -616,8 +643,12 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 		})
 	}
 
-	// Call subBucketClosure with top-level bucket.
+	// A previous drop may have removed the index bucket before clearing
+	// its tip and drop marker.  In that case, finish the metadata cleanup.
 	err = db.View(func(dbTx database.Tx) error {
+		if dbTx.Metadata().Bucket(idxKey) == nil {
+			return nil
+		}
 		return subBucketClosure(dbTx, idxKey, nil)
 	})
 	if err != nil {
