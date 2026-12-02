@@ -260,6 +260,52 @@ type cfHeaderKV struct {
 	filterHeader chainhash.Hash
 }
 
+// syncPeerEvent represents an ordered peer lifecycle operation to forward from
+// peerHandler to SyncManager without blocking peerHandler.
+type syncPeerEvent struct {
+	action        peerLifecycleAction
+	sp            *serverPeer
+	advertiseAddr bool
+}
+
+// syncPeerQueue buffers syncPeerEvents in strict FIFO order so peerHandler
+// never blocks on SyncManager while preserving NewPeer-before-DonePeer ordering
+// for every peer.
+type syncPeerQueue struct {
+	mu     sync.Mutex
+	events []syncPeerEvent
+	notify chan struct{}
+}
+
+// newSyncPeerQueue creates an empty syncPeerQueue.
+func newSyncPeerQueue() *syncPeerQueue {
+	return &syncPeerQueue{
+		notify: make(chan struct{}, 1),
+	}
+}
+
+// enqueue appends ev to the queue and signals the consumer without blocking.
+func (q *syncPeerQueue) enqueue(ev syncPeerEvent) {
+	q.mu.Lock()
+	q.events = append(q.events, ev)
+	q.mu.Unlock()
+
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+// drain atomically removes and returns all queued events in FIFO order.
+func (q *syncPeerQueue) drain() []syncPeerEvent {
+	q.mu.Lock()
+	batch := q.events
+	q.events = nil
+	q.mu.Unlock()
+
+	return batch
+}
+
 // server provides a bitcoin server for handling communications to and from
 // bitcoin peers.
 type server struct {
@@ -286,6 +332,7 @@ type server struct {
 	p2pDowngrader        *peer.P2PDowngrader
 	inboundAdmission     *inbound.Admission
 	peerLifecycle        chan peerLifecycleEvent
+	syncPeers            *syncPeerQueue
 	banPeers             chan *serverPeer
 	query                chan interface{}
 	relayInv             chan relayMsg
@@ -363,6 +410,10 @@ type serverPeer struct {
 	// where peerAdd was skipped because the verAckCh/Peer.Done()
 	// select picked the disconnect case.
 	peerAdded atomic.Bool
+
+	// syncPeerAdded is accessed solely on peerHandler and records whether
+	// handleAddPeerMsg enqueued a NewPeer event for this peer.
+	syncPeerAdded bool
 
 	// The following chans are used to sync blockmanager and server.
 	txProcessed    chan struct{}
@@ -1641,7 +1692,12 @@ func (s *server) AddRebroadcastInventory(iv *wire.InvVect, data interface{}) {
 		return
 	}
 
-	s.modifyRebroadcastInv <- broadcastInventoryAdd{invVect: iv, data: data}
+	select {
+	case s.modifyRebroadcastInv <- broadcastInventoryAdd{
+		invVect: iv, data: data,
+	}:
+	case <-s.quit:
+	}
 }
 
 // RemoveRebroadcastInventory removes 'iv' from the list of items to be
@@ -1652,7 +1708,10 @@ func (s *server) RemoveRebroadcastInventory(iv *wire.InvVect) {
 		return
 	}
 
-	s.modifyRebroadcastInv <- broadcastInventoryDel(iv)
+	select {
+	case s.modifyRebroadcastInv <- broadcastInventoryDel(iv):
+	case <-s.quit:
+	}
 }
 
 // relayTransactions generates and relays inventory vectors for all of the
@@ -1931,8 +1990,21 @@ func (s *server) handleAddPeerMsg(state *peerState, sp *serverPeer) bool {
 		s.addrManager.Connected(sp.NA())
 	}
 
-	// Signal the sync manager this peer is a new sync candidate.
-	s.syncManager.NewPeer(sp.Peer)
+	// Forward peer registration to SyncManager asynchronously so
+	// peerHandler never blocks waiting on SyncManager while SyncManager is
+	// trying to send inventory or height updates back to peerHandler.
+	sp.syncPeerAdded = true
+	if s.syncPeers != nil {
+		advertise := !cfg.SimNet && !sp.Inbound() &&
+			!cfg.DisableListen
+		s.syncPeers.enqueue(syncPeerEvent{
+			action:        peerAdd,
+			sp:            sp,
+			advertiseAddr: advertise,
+		})
+	} else {
+		s.syncManager.NewPeer(sp.Peer)
+	}
 
 	// Update the address manager and request known addresses from the
 	// remote peer for outbound connections. This is skipped when running on
@@ -1940,10 +2012,9 @@ func (s *server) handleAddPeerMsg(state *peerState, sp *serverPeer) bool {
 	// specified peers and actively avoids advertising and connecting to
 	// discovered peers.
 	if !cfg.SimNet && !sp.Inbound() {
-		// Advertise the local address when the server accepts incoming
-		// connections and it believes itself to be close to the best
-		// known tip.
-		if !cfg.DisableListen && s.syncManager.IsCurrent() {
+		if s.syncPeers == nil && !cfg.DisableListen &&
+			s.syncManager.IsCurrent() {
+
 			// Get address that best matches.
 			lna := s.addrManager.GetBestLocalAddress(sp.NA())
 			if addrmgr.IsRoutable(lna) {
@@ -2011,17 +2082,22 @@ func (s *server) handleDonePeerMsg(state *peerState, sp *serverPeer) {
 	}
 
 	// Notify the sync manager the peer is gone and evict any
-	// remaining orphans that were sent by the peer. We gate on
-	// peerAdded rather than VerAckReceived() because the verack flag
-	// is set inside processRemoteVerAckMsg before OnVerAck closes
-	// verAckCh. If the peer disconnects in that window and the
-	// peerLifecycleHandler select picks Peer.Done() over verAckCh,
-	// no peerAdd is enqueued and the sync manager never sees
-	// NewPeer for this peer, so a matching DonePeer would be a
-	// no-op warning at best.
+	// remaining orphans that were sent by the peer. DonePeer is gated
+	// on syncPeerAdded so peers rejected early in handleAddPeerMsg
+	// (or disconnected before peerAdd was enqueued) never emit an
+	// unmatched DonePeer, while orphan eviction remains gated on
+	// peerAdded rather than VerAckReceived().
+	if sp.syncPeerAdded {
+		if s.syncPeers != nil {
+			s.syncPeers.enqueue(syncPeerEvent{
+				action: peerDone,
+				sp:     sp,
+			})
+		} else {
+			s.syncManager.DonePeer(sp.Peer)
+		}
+	}
 	if sp.peerAdded.Load() {
-		s.syncManager.DonePeer(sp.Peer)
-
 		numEvicted := s.txMemPool.RemoveOrphansByTag(mempool.Tag(sp.ID()))
 		if numEvicted > 0 {
 			txmpLog.Debugf("Evicted %d %s from peer %v (id %d)",
@@ -2472,6 +2548,60 @@ func (s *server) peerLifecycleHandler(sp *serverPeer) {
 	close(sp.quit)
 }
 
+// syncPeerHandler forwards ordered peerAdd and peerDone events from
+// peerHandler to SyncManager on a dedicated goroutine so peerHandler can
+// continue draining RelayInventory and UpdatePeerHeights without circular
+// blocking.
+func (s *server) syncPeerHandler(q *syncPeerQueue, wg *sync.WaitGroup) {
+	defer wg.Done()
+
+	for {
+		batch := q.drain()
+		if len(batch) == 0 {
+			select {
+			case <-q.notify:
+				continue
+			case <-s.quit:
+				return
+			}
+		}
+
+		for _, ev := range batch {
+			select {
+			case <-s.quit:
+				return
+			default:
+			}
+
+			switch ev.action {
+			case peerAdd:
+				s.syncManager.NewPeer(ev.sp.Peer)
+
+				// Advertise the local address when the server
+				// accepts incoming connections and it believes
+				// itself to be close to the best known tip.
+				if ev.advertiseAddr && ev.sp.Connected() &&
+					s.syncManager.IsCurrent() {
+
+					addrMgr := s.addrManager
+					lna := addrMgr.GetBestLocalAddress(
+						ev.sp.NA(),
+					)
+					if addrmgr.IsRoutable(lna) {
+						addrs := []*wire.NetAddressV2{
+							lna,
+						}
+						ev.sp.pushAddrMsg(addrs)
+					}
+				}
+
+			case peerDone:
+				s.syncManager.DonePeer(ev.sp.Peer)
+			}
+		}
+	}
+}
+
 // peerHandler is used to handle peer operations such as adding and removing
 // peers to and from the server, banning peers, and broadcasting messages to
 // peers.  It must be run in a goroutine.
@@ -2483,6 +2613,13 @@ func (s *server) peerHandler() {
 	// in this handler.
 	s.addrManager.Start()
 	s.syncManager.Start()
+
+	if s.syncPeers == nil {
+		s.syncPeers = newSyncPeerQueue()
+	}
+	var syncPeerWg sync.WaitGroup
+	syncPeerWg.Add(1)
+	go s.syncPeerHandler(s.syncPeers, &syncPeerWg)
 
 	srvrLog.Tracef("Starting peer handler")
 
@@ -2553,6 +2690,7 @@ out:
 
 	s.connManager.Stop()
 	s.syncManager.Stop()
+	syncPeerWg.Wait()
 	s.addrManager.Stop()
 
 	// Drain channels before exiting so nothing is left waiting around
@@ -2575,13 +2713,19 @@ cleanup:
 
 // BanPeer bans a peer that has already been connected to the server by ip.
 func (s *server) BanPeer(sp *serverPeer) {
-	s.banPeers <- sp
+	select {
+	case s.banPeers <- sp:
+	case <-s.quit:
+	}
 }
 
 // RelayInventory relays the passed inventory vector to all connected peers
 // that are not already known to have it.
 func (s *server) RelayInventory(invVect *wire.InvVect, data interface{}) {
-	s.relayInv <- relayMsg{invVect: invVect, data: data}
+	select {
+	case s.relayInv <- relayMsg{invVect: invVect, data: data}:
+	case <-s.quit:
+	}
 }
 
 // BroadcastMessage sends msg to all peers currently connected to the server
@@ -2590,7 +2734,10 @@ func (s *server) BroadcastMessage(msg wire.Message, exclPeers ...*serverPeer) {
 	// XXX: Need to determine if this is an alert that has already been
 	// broadcast and refrain from broadcasting again.
 	bmsg := broadcastMsg{message: msg, excludePeers: exclPeers}
-	s.broadcast <- bmsg
+	select {
+	case s.broadcast <- bmsg:
+	case <-s.quit:
+	}
 }
 
 // ConnectedCount returns the number of currently connected peers.
@@ -2634,10 +2781,13 @@ func (s *server) NetTotals() (uint64, uint64) {
 // updates allow us to dynamically refresh peer heights, ensuring sync peer
 // selection has access to the latest block heights for each peer.
 func (s *server) UpdatePeerHeights(latestBlkHash *chainhash.Hash, latestHeight int32, updateSource *peer.Peer) {
-	s.peerHeightsUpdate <- updatePeerHeightsMsg{
+	select {
+	case s.peerHeightsUpdate <- updatePeerHeightsMsg{
 		newHash:    latestBlkHash,
 		newHeight:  latestHeight,
 		originPeer: updateSource,
+	}:
+	case <-s.quit:
 	}
 }
 
@@ -3012,6 +3162,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		// (peerAdd followed by peerDone) so peerLifecycleHandler
 		// does not block under normal connect/disconnect churn.
 		peerLifecycle: make(chan peerLifecycleEvent, cfg.MaxPeers*2),
+		syncPeers:     newSyncPeerQueue(),
 
 		banPeers:             make(chan *serverPeer, cfg.MaxPeers),
 		query:                make(chan interface{}),
