@@ -1280,8 +1280,13 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 			// Request the block if there is not already a pending
 			// request.
 			if _, exists := sm.requestedBlocks[iv.Hash]; !exists {
+				// Keep the peer map a superset of its global requests
+				// so disconnect cleanup releases them all.
+				if len(state.requestedBlocks) >= maxRequestedBlocks {
+					continue
+				}
 				limitAdd(sm.requestedBlocks, iv.Hash, maxRequestedBlocks)
-				limitAdd(state.requestedBlocks, iv.Hash, maxRequestedBlocks)
+				state.requestedBlocks[iv.Hash] = struct{}{}
 
 				if peer.IsWitnessEnabled() {
 					iv.Type = wire.InvTypeWitnessBlock
@@ -1297,8 +1302,11 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 			// Request the transaction if there is not already a
 			// pending request.
 			if _, exists := sm.requestedTxns[iv.Hash]; !exists {
+				if len(state.requestedTxns) >= maxRequestedTxns {
+					continue
+				}
 				limitAdd(sm.requestedTxns, iv.Hash, maxRequestedTxns)
-				limitAdd(state.requestedTxns, iv.Hash, maxRequestedTxns)
+				state.requestedTxns[iv.Hash] = struct{}{}
 
 				// If the peer is capable, request the txn
 				// including all witness data.
