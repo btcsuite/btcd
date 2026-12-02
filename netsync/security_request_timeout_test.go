@@ -236,3 +236,35 @@ func TestLateOwnerEventCannotDeleteReplacement(t *testing.T) {
 	sm.handleDonePeerMsg(withholder)
 	require.Same(t, honest, sm.requestedBlocks[hash].peer)
 }
+
+// TestDepartingBackupDoesNotDisplaceNextAnnouncer checks the window after a
+// backup disconnects but before its done event removes it from peerStates.
+func TestDepartingBackupDoesNotDisplaceNextAnnouncer(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	sm, tearDown := makeMockSyncManager(t, &params)
+	defer tearDown()
+	addCurrentRegtestTip(t, sm, &params)
+
+	withholder := newSyncCandidate(t, sm, 1)
+	departing := newSyncCandidate(t, sm, 1)
+	honest := newSyncCandidate(t, sm, 1)
+	hash := chainhash.Hash{0x57}
+	inv := wire.NewInvVect(wire.InvTypeWitnessBlock, &hash)
+	announcement := wire.NewMsgInv()
+	require.NoError(t, announcement.AddInvVect(inv))
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: withholder})
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: departing})
+	require.Same(t, departing, sm.requestedBlocks[hash].backup)
+	departing.Disconnect()
+	sm.handleInvMsg(&invMsg{inv: announcement, peer: honest})
+	require.True(t, sm.requestedBlocks[hash].backup == honest,
+		"a disconnected backup retained the second-announcer slot")
+
+	response := wire.NewMsgNotFound()
+	require.NoError(t, response.AddInvVect(inv))
+	sm.handleNotFoundMsg(&notFoundMsg{
+		notFound: response, peer: withholder,
+	})
+	require.True(t, sm.requestedBlocks[hash].peer == honest,
+		"request was not retried from the live backup")
+}

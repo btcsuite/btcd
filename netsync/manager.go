@@ -248,15 +248,7 @@ func (sm *SyncManager) findNextHeaderCheckpoint(height int32) *chaincfg.Checkpoi
 func (sm *SyncManager) fetchHigherPeers(height int32) []*peerpkg.Peer {
 	higherPeers := make([]*peerpkg.Peer, 0, len(sm.peerStates))
 	for peer, state := range sm.peerStates {
-		// A disconnected peer can remain in peerStates until its done
-		// event is processed. Do not select it again during rotation.
-		select {
-		case <-peer.Done():
-			continue
-		default:
-		}
-
-		if !state.syncCandidate {
+		if !sm.peerAvailable(peer) || !state.syncCandidate {
 			continue
 		}
 
@@ -268,6 +260,20 @@ func (sm *SyncManager) fetchHigherPeers(height int32) []*peerpkg.Peer {
 	}
 
 	return higherPeers
+}
+
+// peerAvailable reports whether a peer remains registered and has not started
+// disconnecting. A done event can arrive after the peer's Done channel closes.
+func (sm *SyncManager) peerAvailable(peer *peerpkg.Peer) bool {
+	if peer == nil || sm.peerStates[peer] == nil {
+		return false
+	}
+	select {
+	case <-peer.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 // isInIBDMode returns true if there's more blocks needed to be downloaded to
@@ -544,7 +550,7 @@ func addRequestRetry(retries map[*peerpkg.Peer][]*wire.InvVect,
 // retryRequests asks live alternate announcers for released inventory.
 func (sm *SyncManager) retryRequests(retries map[*peerpkg.Peer][]*wire.InvVect) {
 	for peer, invVects := range retries {
-		if _, exists := sm.peerStates[peer]; !exists {
+		if !sm.peerAvailable(peer) {
 			continue
 		}
 		for len(invVects) > 0 {
@@ -1240,6 +1246,9 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 		log.Warnf("Received inv message from unknown peer %s", peer)
 		return
 	}
+	if !sm.peerAvailable(peer) {
+		return
+	}
 
 	// Attempt to find the final block in the inventory list.  There may
 	// not be one.
@@ -1410,8 +1419,8 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 				numRequested++
 			} else {
 				request := sm.requestedBlocks[iv.Hash]
-				if request.peer != peer && (request.backup == nil ||
-					sm.peerStates[request.backup] == nil) {
+				if request.peer != peer &&
+					!sm.peerAvailable(request.backup) {
 					request.backup = peer
 					request.backupType = iv.Type
 					sm.requestedBlocks[iv.Hash] = request
@@ -1445,8 +1454,8 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 				numRequested++
 			} else {
 				request := sm.requestedTxns[iv.Hash]
-				if request.peer != peer && (request.backup == nil ||
-					sm.peerStates[request.backup] == nil) {
+				if request.peer != peer &&
+					!sm.peerAvailable(request.backup) {
 					request.backup = peer
 					request.backupType = iv.Type
 					sm.requestedTxns[iv.Hash] = request
