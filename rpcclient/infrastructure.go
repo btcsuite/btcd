@@ -112,7 +112,6 @@ type jsonRequest struct {
 	cmd            interface{}
 	marshalledJSON []byte
 	responseChan   chan *Response
-	noResend       bool
 
 	// disconnect records the websocket connection's disconnect channel at
 	// request admission so resendRequests skips requests already admitted
@@ -193,9 +192,10 @@ type Client struct {
 	shutdown        chan struct{}
 	wg              sync.WaitGroup
 
-	// connWG tracks the active websocket connection's wsInHandler and
-	// wsOutHandler goroutines so wsReconnectHandler waits for them to exit
-	// before starting handlers for a reconnected socket.
+	// connWG tracks the active websocket connection's wsInHandler,
+	// wsOutHandler, and reconnect reregistration/resend phase so
+	// wsReconnectHandler waits for them to exit before starting handlers
+	// for a reconnected socket.
 	connWG sync.WaitGroup
 }
 
@@ -636,8 +636,10 @@ func (c *Client) sendMessage(sendChan chan []byte, disconnect <-chan struct{},
 
 // reregisterNtfns creates and sends commands needed to re-establish the current
 // notification state associated with the client.  It should only be called on
-// on reconnect by the resendRequests function.
-func (c *Client) reregisterNtfns(disconnect <-chan struct{}) error {
+// reconnect by reregisterAndResend.
+func (c *Client) reregisterNtfns(sendChan chan []byte,
+	disconnect <-chan struct{}) error {
+
 	// Nothing to do if the caller is not interested in notifications.
 	if c.ntfnHandlers == nil {
 		return nil
@@ -684,24 +686,32 @@ func (c *Client) reregisterNtfns(disconnect <-chan struct{}) error {
 		log.Debugf("Reregistering [loadtxfilter] addresses=%d "+
 			"outpoints=%d", len(addresses), len(outpoints))
 		cmd := btcjson.NewLoadTxFilterCmd(false, addresses, outpoints)
-		if err := c.sendReconnectCmd(cmd, disconnect); err != nil {
+		err := c.sendReconnectCmd(cmd, sendChan, disconnect)
+		if err != nil {
 			return err
 		}
 	}
 
-	// Reregister notifyblocks if needed.
+	// Reregister notifyblocks via sendReconnectCmd so disconnects cancel
+	// and remove the request.
 	if stateCopy.notifyBlocks {
 		log.Debugf("Reregistering [notifyblocks]")
-		if err := c.NotifyBlocks(); err != nil {
+		cmd := btcjson.NewNotifyBlocksCmd()
+		err := c.sendReconnectCmd(cmd, sendChan, disconnect)
+		if err != nil {
 			return err
 		}
 	}
 
-	// Reregister notifynewtransactions if needed.
+	// Reregister notifynewtransactions via sendReconnectCmd so disconnects
+	// cancel the wait cleanly.
 	if stateCopy.notifyNewTx || stateCopy.notifyNewTxVerbose {
 		log.Debugf("Reregistering [notifynewtransactions] (verbose=%v)",
 			stateCopy.notifyNewTxVerbose)
-		err := c.NotifyNewTransactions(stateCopy.notifyNewTxVerbose)
+		cmd := btcjson.NewNotifyNewTransactionsCmd(
+			&stateCopy.notifyNewTxVerbose,
+		)
+		err := c.sendReconnectCmd(cmd, sendChan, disconnect)
 		if err != nil {
 			return err
 		}
@@ -716,7 +726,8 @@ func (c *Client) reregisterNtfns(disconnect <-chan struct{}) error {
 			outpoints = append(outpoints, op)
 		}
 		log.Debugf("Reregistering [notifyspent] outpoints: %v", outpoints)
-		if err := c.notifySpentInternal(outpoints).Receive(); err != nil {
+		err := c.notifySpentInternal(outpoints, sendChan, disconnect)
+		if err != nil {
 			return err
 		}
 	}
@@ -730,7 +741,8 @@ func (c *Client) reregisterNtfns(disconnect <-chan struct{}) error {
 			addresses = append(addresses, addr)
 		}
 		log.Debugf("Reregistering [notifyreceived] addresses: %v", addresses)
-		if err := c.notifyReceivedInternal(addresses).Receive(); err != nil {
+		err := c.notifyReceivedInternal(addresses, sendChan, disconnect)
+		if err != nil {
 			return err
 		}
 	}
@@ -744,35 +756,42 @@ var ignoreResends = map[string]struct{}{
 	"rescan": {},
 }
 
-// resendRequests resends any requests that had not completed when the client
-// disconnected and then invokes OnClientConnected for the reconnected socket.
-// It is intended to be called once the client has reconnected as a separate
-// goroutine tracked by c.wg.
-func (c *Client) resendRequests(sendChan chan []byte,
-	disconnect <-chan struct{}) {
-
-	defer c.wg.Done()
+// reregisterAndResend re-establishes notifications and resends pending
+// requests from prior connections, returning true if still active.
+func (c *Client) reregisterAndResend(sendChan chan []byte,
+	disconnect <-chan struct{}) bool {
 
 	// Set the notification state back up.  If anything goes wrong while
 	// this connection is still active, disconnect the client to retry.
-	if err := c.reregisterNtfns(disconnect); err != nil {
+	if err := c.reregisterNtfns(sendChan, disconnect); err != nil {
 		select {
 		case <-disconnect:
-			return
+			return false
 		case <-c.shutdown:
-			return
+			return false
 		default:
 		}
 		log.Warnf("Unable to re-establish notification state: %v", err)
 		c.Disconnect()
-		return
+		return false
 	}
 
 	// Since it's possible to block on send and more requests might be
 	// added by the caller while resending, make a copy of all of the
-	// requests that need to be resent now and work from the copy.  This
-	// also allows the lock to be released quickly.
+	// requests that need to be resent now and work from the copy.  Check
+	// disconnect and shutdown under requestLock before scanning so an
+	// already-dropped reconnect skips pruning and resending.
 	c.requestLock.Lock()
+	select {
+	case <-disconnect:
+		c.requestLock.Unlock()
+		return false
+	case <-c.shutdown:
+		c.requestLock.Unlock()
+		return false
+	default:
+	}
+
 	resendReqs := make([]*jsonRequest, 0, c.requestList.Len())
 	var nextElem *list.Element
 	for e := c.requestList.Front(); e != nil; e = nextElem {
@@ -786,7 +805,7 @@ func (c *Client) resendRequests(sendChan chan []byte,
 			// pruned nor resent a second time.
 			continue
 		}
-		if _, ok := ignoreResends[jReq.method]; ok || jReq.noResend {
+		if _, ok := ignoreResends[jReq.method]; ok {
 			// If a request is not sent on reconnect, remove it
 			// from the request structures, since no reply is
 			// expected.
@@ -803,9 +822,9 @@ func (c *Client) resendRequests(sendChan chan []byte,
 		// the client is shutting down.
 		select {
 		case <-disconnect:
-			return
+			return false
 		case <-c.shutdown:
-			return
+			return false
 		default:
 		}
 
@@ -814,8 +833,42 @@ func (c *Client) resendRequests(sendChan chan []byte,
 		c.sendMessage(sendChan, disconnect, jReq.marshalledJSON)
 	}
 
-	// Notify OnClientConnected only if this connection is still active and
+	// Report active status only if this connection is still active and
 	// shutdown has not started.
+	select {
+	case <-disconnect:
+		return false
+	case <-c.shutdown:
+		return false
+	default:
+	}
+
+	return true
+}
+
+// resendRequests drains reregistration and resends inside connWG and remaining
+// before releasing connWG and invoking OnClientConnected on c.wg so blocking
+// RPCs in OnClientConnected cannot deadlock reconnect.
+func (c *Client) resendRequests(sendChan chan []byte,
+	disconnect <-chan struct{}, remaining *atomic.Int32) {
+
+	connected := c.reregisterAndResend(sendChan, disconnect)
+
+	// Track OnClientConnected on c.wg before releasing connWG so shutdown
+	// waits for it while reconnect does not block on the callback.
+	notifyConnected := connected && c.ntfnHandlers != nil &&
+		c.ntfnHandlers.OnClientConnected != nil
+	if notifyConnected {
+		c.wg.Add(1)
+	}
+	c.finishWSHandler(remaining)
+
+	if !notifyConnected {
+		return
+	}
+	defer c.wg.Done()
+
+	// Skip callback if disconnect or shutdown raced with finishWSHandler.
 	select {
 	case <-disconnect:
 		return
@@ -824,9 +877,7 @@ func (c *Client) resendRequests(sendChan chan []byte,
 	default:
 	}
 
-	if c.ntfnHandlers != nil && c.ntfnHandlers.OnClientConnected != nil {
-		c.ntfnHandlers.OnClientConnected()
-	}
+	c.ntfnHandlers.OnClientConnected()
 }
 
 // wsReconnectHandler listens for client disconnects and automatically tries
@@ -904,21 +955,14 @@ out:
 			c.wsConn = wsConn
 			c.retryCount = 0
 
-			// Allocate fresh send and disconnect channels for the
-			// replacement connection so payloads bound to a prior
-			// socket can never enter the new outbound queue.
-			sendChan := make(chan []byte, sendBufferSize)
-			disconnect := make(chan struct{})
-			c.sendChan = sendChan
-			c.disconnect = disconnect
+			// Allocate fresh send and disconnect channels and start
+			// input, output, and reconnect resend handlers under
+			// c.mtx.
+			c.sendChan = make(chan []byte, sendBufferSize)
+			c.disconnect = make(chan struct{})
 			c.disconnected = false
 			c.start(false)
-			c.wg.Add(1)
 			c.mtx.Unlock()
-
-			// Reissue pending requests and invoke OnClientConnected
-			// once notification state has been restored.
-			go c.resendRequests(sendChan, disconnect)
 
 			// Break out of the reconnect loop back to wait for
 			// disconnect again.
@@ -1245,11 +1289,11 @@ func (c *Client) SendCmd(cmd interface{}) chan *Response {
 	return responseChan
 }
 
-// sendReconnectCmd sends an internal reconnect reregistration command that is
-// neither tracked in notificationState nor resent on a later reconnect.  If
-// disconnect or c.shutdown closes before the reply arrives, it removes the
+// sendReconnectCmd sends an internal reconnect reregistration command on the
+// passed connection channels without tracking it back into notificationState.
+// If disconnect or c.shutdown closes before the reply arrives, it removes the
 // abandoned request and returns immediately.
-func (c *Client) sendReconnectCmd(cmd interface{},
+func (c *Client) sendReconnectCmd(cmd interface{}, sendChan chan []byte,
 	disconnect <-chan struct{}) error {
 
 	select {
@@ -1260,17 +1304,13 @@ func (c *Client) sendReconnectCmd(cmd interface{},
 	default:
 	}
 
-	rpcVersion := btcjson.RpcVersion1
-	if c.batch {
-		rpcVersion = btcjson.RpcVersion2
-	}
 	method, err := btcjson.CmdMethod(cmd)
 	if err != nil {
 		return err
 	}
 
 	id := c.NextID()
-	marshalledJSON, err := btcjson.MarshalCmd(rpcVersion, id, cmd)
+	marshalledJSON, err := btcjson.MarshalCmd(btcjson.RpcVersion1, id, cmd)
 	if err != nil {
 		return err
 	}
@@ -1281,9 +1321,11 @@ func (c *Client) sendReconnectCmd(cmd interface{},
 		method:         method,
 		marshalledJSON: marshalledJSON,
 		responseChan:   responseChan,
-		noResend:       true,
 	}
-	c.sendRequest(jReq)
+	if _, _, err := c.addRequest(jReq); err != nil {
+		return err
+	}
+	c.sendMessage(sendChan, disconnect, marshalledJSON)
 
 	select {
 	case resp := <-responseChan:
@@ -1444,11 +1486,12 @@ func (c *Client) start(notifyConnected bool) {
 		sendChan := c.sendChan
 		disconnect := c.disconnect
 		var remaining atomic.Int32
-		remaining.Store(2)
-		c.wg.Add(2)
-		c.connWG.Add(2)
 		if notifyConnected {
-			c.wg.Add(1)
+			// Initial sockets track wsIn/wsOut in connWG and run
+			// OnClientConnected asynchronously on c.wg.
+			remaining.Store(2)
+			c.wg.Add(3)
+			c.connWG.Add(2)
 			go func() {
 				if c.ntfnHandlers != nil {
 					if c.ntfnHandlers.OnClientConnected != nil {
@@ -1457,6 +1500,13 @@ func (c *Client) start(notifyConnected bool) {
 				}
 				c.wg.Done()
 			}()
+		} else {
+			// Reconnects also track resendRequests in connWG and
+			// remaining until before OnClientConnected.
+			remaining.Store(3)
+			c.wg.Add(3)
+			c.connWG.Add(3)
+			go c.resendRequests(sendChan, disconnect, &remaining)
 		}
 		go c.wsInHandler(wsConn, &remaining)
 		go c.wsOutHandler(wsConn, sendChan, disconnect, &remaining)

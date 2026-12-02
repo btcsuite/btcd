@@ -953,23 +953,14 @@ func (r FutureNotifySpentResult) Receive() error {
 	return err
 }
 
-// notifySpentInternal is the same as notifySpentAsync except it accepts
-// the converted outpoints as a parameter so the client can more efficiently
-// recreate the previous notification state on reconnect.
-func (c *Client) notifySpentInternal(outpoints []btcjson.OutPoint) FutureNotifySpentResult {
-	// Not supported in HTTP POST mode.
-	if c.config.HTTPPostMode {
-		return newFutureError(ErrWebsocketsRequired)
-	}
-
-	// Ignore the notification if the client is not interested in
-	// notifications.
-	if c.ntfnHandlers == nil {
-		return newNilFutureResult()
-	}
+// notifySpentInternal sends a reconnect notifyspent reregistration command for
+// already-converted outpoints on the active connection's channels so a
+// disconnect cancels and removes the request cleanly.
+func (c *Client) notifySpentInternal(outpoints []btcjson.OutPoint,
+	sendChan chan []byte, disconnect <-chan struct{}) error {
 
 	cmd := btcjson.NewNotifySpentCmd(outpoints)
-	return c.SendCmd(cmd)
+	return c.sendReconnectCmd(cmd, sendChan, disconnect)
 }
 
 // newOutPointFromWire constructs the btcjson representation of a transaction
@@ -1088,24 +1079,15 @@ func (r FutureNotifyReceivedResult) Receive() error {
 	return err
 }
 
-// notifyReceivedInternal is the same as notifyReceivedAsync except it accepts
-// the converted addresses as a parameter so the client can more efficiently
-// recreate the previous notification state on reconnect.
-func (c *Client) notifyReceivedInternal(addresses []string) FutureNotifyReceivedResult {
-	// Not supported in HTTP POST mode.
-	if c.config.HTTPPostMode {
-		return newFutureError(ErrWebsocketsRequired)
-	}
-
-	// Ignore the notification if the client is not interested in
-	// notifications.
-	if c.ntfnHandlers == nil {
-		return newNilFutureResult()
-	}
+// notifyReceivedInternal sends a reconnect notifyreceived reregistration
+// command for already-converted addresses on the active connection's channels
+// so a disconnect cancels and removes the request cleanly.
+func (c *Client) notifyReceivedInternal(addresses []string,
+	sendChan chan []byte, disconnect <-chan struct{}) error {
 
 	// Convert addresses to strings.
 	cmd := btcjson.NewNotifyReceivedCmd(addresses)
-	return c.SendCmd(cmd)
+	return c.sendReconnectCmd(cmd, sendChan, disconnect)
 }
 
 // NotifyReceivedAsync returns an instance of a type that can be used to get the
