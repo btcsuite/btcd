@@ -2074,3 +2074,325 @@ func TestWSReconnectInterruptedLoadTxFilterNotResent(t *testing.T) {
 	require.Empty(t, conn3OutPoints)
 	require.Equal(t, int32(3), connCount.Load())
 }
+
+// TestWSReconnectQueuedRequestWhileDisconnectedNotDuplicatedOrReordered
+// verifies that requests admitted while disconnected (whether sent immediately
+// or paused between admission and sendMessage across socket 2 activation)
+// arrive on socket 2 only after loadtxfilter and notifyblocks with no
+// duplicate request IDs, and that a fresh post-reconnect request admitted
+// during reregisterNtfns sends immediately without being resent a second time.
+func TestWSReconnectQueuedRequestWhileDisconnectedNotDuplicatedOrReordered(
+	t *testing.T) {
+
+	t.Parallel()
+
+	// Arrange: start a loopback server that gates socket 2's upgrade until
+	// offline requests are queued, holds socket 2's loadtxfilter reply so
+	// reregisterNtfns stays in flight while a paused offline send and a
+	// fresh post-reconnect RPC run, and holds the fresh RPC's reply past
+	// OnClientConnected so it remains in requestList during resendRequests.
+	upgrader := websocket.Upgrader{}
+	var connCount atomic.Int32
+	allowUpgrade2 := make(chan struct{})
+	releaseLoadTxFilter := make(chan struct{})
+	releaseFreshReply := make(chan struct{})
+	isClosed := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+	closeIfOpen := func(ch chan struct{}) {
+		if !isClosed(ch) {
+			close(ch)
+		}
+	}
+
+	conn2ReqCh := make(chan btcjson.Request, 64)
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			idx := connCount.Add(1)
+			if idx == 2 {
+				<-allowUpgrade2
+			}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			// Serialize websocket writes because held replies send
+			// from helper goroutines on socket 2.
+			var writeMu sync.Mutex
+			reply := func(id any, result any) error {
+				raw, err := btcjson.MarshalResponse(
+					btcjson.RpcVersion1, id, result, nil,
+				)
+				if err != nil {
+					return err
+				}
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				return conn.WriteMessage(
+					websocket.TextMessage, raw,
+				)
+			}
+
+			// replyAfter waits for gate to close before writing
+			// result so held replies are committed before
+			// publishing the request to the test goroutine.
+			replyAfter := func(gate <-chan struct{}, id any,
+				result any) {
+
+				go func() {
+					<-gate
+					_ = reply(id, result)
+				}()
+			}
+
+			for {
+				var req btcjson.Request
+				if err := conn.ReadJSON(&req); err != nil {
+					return
+				}
+
+				var result any
+				if req.Method == "getblockcount" {
+					result = int64(77)
+				}
+
+				if idx == 2 {
+					if req.Method == "loadtxfilter" {
+						replyAfter(
+							releaseLoadTxFilter,
+							req.ID, nil,
+						)
+						conn2ReqCh <- req
+						continue
+					}
+
+					// Commit to holding fresh socket 2
+					// requests before publishing on
+					// conn2ReqCh so the test cannot
+					// release loadtxfilter before the
+					// server decides to hold them.
+					isFresh := req.Method ==
+						"getblockcount" ||
+						req.Method == "rescan"
+					if isFresh && !isClosed(
+						releaseLoadTxFilter,
+					) {
+						replyAfter(
+							releaseFreshReply,
+							req.ID, result,
+						)
+						conn2ReqCh <- req
+						continue
+					}
+					conn2ReqCh <- req
+				}
+
+				if err := reply(req.ID, result); err != nil {
+					return
+				}
+			}
+		},
+	))
+	t.Cleanup(func() {
+		closeIfOpen(allowUpgrade2)
+		closeIfOpen(releaseLoadTxFilter)
+		closeIfOpen(releaseFreshReply)
+		srv.Close()
+	})
+
+	conn1Connected := make(chan struct{})
+	disconnected1 := make(chan struct{})
+	conn2Connected := make(chan struct{})
+	var disconnectCount, connectCount atomic.Int32
+	client, err := New(&ConnConfig{
+		Host:       strings.TrimPrefix(srv.URL, "http://"),
+		Endpoint:   "ws",
+		User:       "user",
+		Pass:       "pass",
+		DisableTLS: true,
+	}, &NotificationHandlers{
+		OnClientDisconnected: func() {
+			if disconnectCount.Add(1) == 1 {
+				close(disconnected1)
+			}
+		},
+		OnClientConnected: func() {
+			switch connectCount.Add(1) {
+			case 1:
+				close(conn1Connected)
+			case 2:
+				close(conn2Connected)
+			}
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		closeIfOpen(allowUpgrade2)
+		closeIfOpen(releaseLoadTxFilter)
+		closeIfOpen(releaseFreshReply)
+		client.Shutdown()
+		client.WaitForShutdown()
+	})
+
+	select {
+	case <-conn1Connected:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "timed out waiting for socket 1 connect")
+	}
+	require.NoError(t, client.LoadTxFilter(true, nil, nil))
+	require.NoError(t, client.NotifyBlocks())
+
+	// Act: disconnect socket 1, wait for its handlers to drain while
+	// socket 2's upgrade is held, queue 10 offline GetBlockCountAsync
+	// calls, and admit 1 additional offline request paused before
+	// sendMessage.
+	client.Disconnect()
+	select {
+	case <-disconnected1:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "timed out waiting for socket 1 disconnect")
+	}
+
+	const numOffline = 10
+	offlineFutures := make([]FutureGetBlockCountResult, numOffline)
+	for i := range offlineFutures {
+		offlineFutures[i] = client.GetBlockCountAsync()
+	}
+
+	pausedID := client.NextID()
+	pausedJSON, err := btcjson.MarshalCmd(
+		btcjson.RpcVersion1, pausedID, btcjson.NewGetBlockCountCmd(),
+	)
+	require.NoError(t, err)
+	pausedReq := &jsonRequest{
+		id:             pausedID,
+		method:         "getblockcount",
+		cmd:            btcjson.NewGetBlockCountCmd(),
+		marshalledJSON: pausedJSON,
+		responseChan:   make(chan *Response, 1),
+	}
+	pausedSendChan, pausedDisconnect, err := client.addRequest(pausedReq)
+	require.NoError(t, err)
+
+	// Allow socket 2 to connect, wait for loadtxfilter, resume the paused
+	// offline send, and submit fresh post-reconnect GetBlockCountAsync and
+	// RescanAsync calls while loadtxfilter is still awaiting its reply.
+	closeIfOpen(allowUpgrade2)
+	var got []btcjson.Request
+	readReq := func(label string) btcjson.Request {
+		t.Helper()
+		select {
+		case req := <-conn2ReqCh:
+			got = append(got, req)
+			return req
+		case <-time.After(2 * time.Second):
+			require.FailNowf(t, "timed out waiting for %s", label)
+			return btcjson.Request{}
+		}
+	}
+
+	require.Equal(t, "loadtxfilter", readReq("loadtxfilter").Method)
+	client.sendMessage(pausedSendChan, pausedDisconnect, pausedJSON)
+	freshFuture := client.GetBlockCountAsync()
+	freshReq := readReq("fresh getblockcount")
+	require.Equal(t, "getblockcount", freshReq.Method)
+	require.NotEqual(t, float64(pausedID), freshReq.ID)
+
+	freshRescan := client.RescanAsync(
+		chaincfg.RegressionNetParams.GenesisHash, nil, nil,
+	)
+	freshRescanReq := readReq("fresh rescan")
+	require.Equal(t, "rescan", freshRescanReq.Method)
+
+	// Release loadtxfilter so notifyblocks, pending resends, and
+	// OnClientConnected finish while both fresh RPCs stay pending on the
+	// server; confirm neither was resolved early, then release them and
+	// send a final barrier RPC.
+	closeIfOpen(releaseLoadTxFilter)
+	select {
+	case <-conn2Connected:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "timed out waiting for socket 2 connect")
+	}
+
+	select {
+	case <-freshFuture:
+		require.FailNow(t, "fresh RPC answered before resend scan end")
+	default:
+	}
+	select {
+	case <-freshRescan:
+		require.FailNow(t, "fresh rescan answered before scan end")
+	default:
+	}
+
+	for _, fut := range offlineFutures {
+		count, err := fut.Receive()
+		require.NoError(t, err)
+		require.Equal(t, int64(77), count)
+	}
+	pausedBytes, err := ReceiveFuture(pausedReq.responseChan)
+	require.NoError(t, err)
+	var pausedCount int64
+	require.NoError(t, json.Unmarshal(pausedBytes, &pausedCount))
+	require.Equal(t, int64(77), pausedCount)
+
+	closeIfOpen(releaseFreshReply)
+	freshCount, err := freshFuture.Receive()
+	require.NoError(t, err)
+	require.Equal(t, int64(77), freshCount)
+	require.NoError(t, freshRescan.Receive())
+
+	barrierCount, err := client.GetBlockCount()
+	require.NoError(t, err)
+	require.Equal(t, int64(77), barrierCount)
+
+	// The server sends every observed request on conn2ReqCh before writing
+	// its reply to the synchronous GetBlockCount barrier above, so once
+	// barrierCount returns every prior socket 2 request is already buffered
+	// and can be drained without blocking.
+	for {
+		select {
+		case req := <-conn2ReqCh:
+			got = append(got, req)
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	// Assert: socket 2 observed loadtxfilter, the single fresh
+	// getblockcount and rescan, notifyblocks, all 11 offline getblockcount
+	// requests (including pausedID), and the barrier RPC with zero
+	// duplicate IDs.
+	require.Len(t, got, 1+1+1+1+numOffline+1+1)
+	require.Equal(t, "loadtxfilter", got[0].Method)
+	require.Equal(t, freshReq.ID, got[1].ID)
+	require.Equal(t, freshRescanReq.ID, got[2].ID)
+	require.Equal(t, "notifyblocks", got[3].Method)
+
+	seenIDs := make(map[any]struct{}, len(got))
+	seenPaused := false
+	for i, req := range got {
+		_, dup := seenIDs[req.ID]
+		require.Falsef(
+			t, dup, "duplicate request ID %v at index %d",
+			req.ID, i,
+		)
+		seenIDs[req.ID] = struct{}{}
+		if i >= 4 {
+			require.Equal(t, "getblockcount", req.Method)
+			if req.ID == float64(pausedID) {
+				seenPaused = true
+			}
+		}
+	}
+	require.True(t, seenPaused)
+}
