@@ -1102,6 +1102,20 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 
 		// Store the loaded block for later.
 		attachBlocks = append(attachBlocks, block)
+		if b.chainParams.SignetChallenge != nil {
+			err = checkSignetBlockSolution(block,
+				b.chainParams.SignetChallenge)
+			if err != nil {
+				b.index.SetStatusFlags(n, statusValidateFailed)
+				b.index.UnsetStatusFlags(n, statusValid)
+				for de := e.Next(); de != nil; de = de.Next() {
+					dn := de.Value.(*blockNode)
+					b.index.SetStatusFlags(dn, statusInvalidAncestor)
+					b.index.UnsetStatusFlags(dn, statusValid)
+				}
+				return nil, nil, nil, err
+			}
+		}
 
 		// Skip checks if node has already been fully validated. Although
 		// checkConnectBlock gets skipped, we still need to update the UTXO
@@ -2345,6 +2359,9 @@ func New(config *Config) (*BlockChain, error) {
 	// does not yet contain any chain state, both it and the chain state
 	// will be initialized to contain only the genesis block.
 	if err := b.initChainState(); err != nil {
+		return nil, err
+	}
+	if err := b.verifyStoredSignetBlocks(config.Interrupt); err != nil {
 		return nil, err
 	}
 

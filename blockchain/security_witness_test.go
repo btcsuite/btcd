@@ -113,3 +113,21 @@ func TestFastAddChecksBlockWeight(t *testing.T) {
 	require.ErrorAs(t, err, &ruleErr)
 	require.Equal(t, ErrBlockWeightTooHigh, ruleErr.ErrorCode)
 }
+
+// TestSignetDeploymentsActiveFromHeightOne checks the deployment states used
+// by block connection for the first signet block.
+func TestSignetDeploymentsActiveFromHeightOne(t *testing.T) {
+	params := chaincfg.SigNetParams
+	chain := newFakeChain(&params)
+	for _, deployment := range []uint32{
+		chaincfg.DeploymentCSV,
+		chaincfg.DeploymentSegwit,
+		chaincfg.DeploymentTaproot,
+	} {
+		state, err := chain.deploymentState(
+			chain.bestChain.Tip(), deployment,
+		)
+		require.NoError(t, err)
+		require.Equal(t, ThresholdActive, state)
+	}
+}

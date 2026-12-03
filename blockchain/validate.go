@@ -957,6 +957,13 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		}
 	}
 
+	if b.chainParams.SignetChallenge != nil {
+		if err := checkSignetBlockSolution(block,
+			b.chainParams.SignetChallenge); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
