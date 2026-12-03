@@ -47,10 +47,10 @@ const (
 	// ScriptBuilder will allocate when validating the coinbase height.
 	coinbaseHeightAllocSize = 5
 
-	// maxTimeWarp is a maximum number of seconds that the timestamp of the first
-	// block of a difficulty adjustment period is allowed to
+	// maxTimeWarpBIP94 is a maximum number of seconds that the timestamp of
+	// the first block of a difficulty adjustment period is allowed to
 	// be earlier than the last block of the previous period (BIP94).
-	maxTimeWarp = 600 * time.Second
+	maxTimeWarpBIP94 = 600 * time.Second
 
 	// bip34ReenableBIP30Height is the height where BIP0030 is re-enabled even
 	// though BIP34 is active.  This mirrors Bitcoin Core's safeguard against
@@ -741,6 +741,10 @@ func compareScript(height int32, script []byte) error {
 // This function MUST be called with the chain state lock held (for writes).
 // NOTE: Ignore the above lock requirement if this function is not passed a
 // *Blockchain instance as the ChainCtx argument.
+//
+// NOTE: The ChainCtx doesn't give access to the version bits state, which is
+// why this function cannot enforce the block header rules of soft-forks that
+// are deployed through version bits, such as the timestamp rules of BIP54.
 func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 	flags BehaviorFlags, c ChainCtx, skipCheckpoint bool) error {
 
@@ -784,6 +788,7 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 				blockHeight, c.BlocksPerRetarget(),
 				header.Timestamp,
 				time.Unix(prevNode.Timestamp(), 0),
+				maxTimeWarpBIP94,
 			)
 			if err != nil {
 				return err
@@ -837,9 +842,12 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 
 // assertNoTimeWarp checks the timestamp of the block against the previous
 // block's timestamp for the first block of each difficulty adjustment interval
-// to prevent timewarp attacks. This is defined in BIP-0094.
+// to prevent timewarp attacks. The timestamp of such a block is allowed to be
+// at most maxTimeWarp earlier than the timestamp of the previous block. This is
+// defined in BIP-0094 and BIP-0054, which only differ in the value they use for
+// maxTimeWarp.
 func assertNoTimeWarp(blockHeight, blocksPerReTarget int32, headerTimestamp,
-	prevBlockTimestamp time.Time) error {
+	prevBlockTimestamp time.Time, maxTimeWarp time.Duration) error {
 
 	// If this isn't the first block of the difficulty adjustment interval,
 	// then we can exit early.
@@ -873,7 +881,7 @@ func assertNoTimeWarp(blockHeight, blocksPerReTarget int32, headerTimestamp,
 func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode, flags BehaviorFlags) error {
 	// Perform all block header related validation checks.
 	header := &block.MsgBlock().Header
-	err := CheckBlockHeaderContext(header, prevNode, flags, b, false)
+	err := b.checkBlockHeaderContext(header, prevNode, flags, false)
 	if err != nil {
 		return err
 	}
@@ -920,6 +928,32 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 
 			coinbaseTx := block.Transactions()[0]
 			err := CheckSerializedHeight(coinbaseTx, blockHeight)
+			if err != nil {
+				return err
+			}
+		}
+
+		// Once the consensus cleanup soft-fork (BIP54) is active, none
+		// of the transactions is allowed to have a size of exactly 64
+		// bytes when serialized without its witness data and the
+		// coinbase transaction must be time locked to the height of
+		// the block.
+		cleanupActive, err := b.isConsensusCleanupActive(prevNode)
+		if err != nil {
+			return err
+		}
+		if cleanupActive {
+			for _, tx := range block.Transactions() {
+				err := checkBIP54TxSize(tx)
+				if err != nil {
+					return err
+				}
+			}
+
+			coinbaseTx := block.Transactions()[0]
+			err := checkBIP54Coinbase(
+				coinbaseTx.MsgTx(), blockHeight,
+			)
 			if err != nil {
 				return err
 			}
@@ -1224,6 +1258,13 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		}
 	}
 
+	// Once the consensus cleanup soft-fork (BIP54) is active, the number of
+	// legacy signature operations of every transaction is limited.
+	enforceBIP54, err := b.isConsensusCleanupActive(node.parent)
+	if err != nil {
+		return err
+	}
+
 	// Perform several checks on the inputs for each transaction.  Also
 	// accumulate the total fees.  This could technically be combined with
 	// the loop above instead of running another loop over the transactions,
@@ -1237,6 +1278,15 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 			b.chainParams)
 		if err != nil {
 			return err
+		}
+
+		// This needs to be done after the inputs are known to exist
+		// and before they are marked as spent in the view below.
+		if enforceBIP54 {
+			err := CheckLegacySigOpsLimit(tx, view)
+			if err != nil {
+				return err
+			}
 		}
 
 		// Sum the total fees and ensure we don't overflow the

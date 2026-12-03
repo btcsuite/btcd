@@ -249,10 +249,17 @@ func standardCoinbaseScript(nextBlockHeight int32, extraNonce uint64) ([]byte, e
 // based on the passed block height to the provided address.  When the address
 // is nil, the coinbase transaction will instead be redeemable by anyone.
 //
+// If timeLocked is true, the coinbase transaction is time locked to the passed
+// block height as required by BIP54: its lock time is set to the block height
+// minus one, which is the last height at which the transaction is still
+// invalid, and its input uses a sequence number that doesn't disable the lock
+// time.
+//
 // See the comment for NewBlockTemplate for more information about why the nil
 // address handling is useful.
 func createCoinbaseTx(params *chaincfg.Params, coinbaseScript []byte,
-	nextBlockHeight int32, addr address.Address) (*btcutil.Tx, error) {
+	nextBlockHeight int32, addr address.Address,
+	timeLocked bool) (*btcutil.Tx, error) {
 
 	// Create the script to pay to the provided payment address if one was
 	// specified.  Otherwise create a script that allows the coinbase to be
@@ -286,6 +293,10 @@ func createCoinbaseTx(params *chaincfg.Params, coinbaseScript []byte,
 		Value:    blockchain.CalcBlockSubsidy(nextBlockHeight, params),
 		PkScript: pkScript,
 	})
+	if timeLocked {
+		tx.LockTime = uint32(nextBlockHeight - 1)
+		tx.TxIn[0].Sequence = wire.MaxTxInSequenceNum - 1
+	}
 	return btcutil.NewTx(tx), nil
 }
 
@@ -325,18 +336,18 @@ func MinimumMedianTime(chainState *blockchain.BestState) time.Time {
 	return chainState.MedianTime.Add(time.Second)
 }
 
-// medianAdjustedTime returns the current time adjusted to ensure it is at least
-// one second after the median timestamp of the last several blocks per the
-// chain consensus rules.
-func medianAdjustedTime(chainState *blockchain.BestState, timeSource blockchain.MedianTimeSource) time.Time {
-	// The timestamp for the block must not be before the median timestamp
-	// of the last several blocks.  Thus, choose the maximum between the
-	// current time and one second after the past median time.  The current
-	// timestamp is truncated to a second boundary before comparison since a
-	// block timestamp does not supported a precision greater than one
-	// second.
+// adjustedBlockTime returns the current time adjusted to ensure it is not
+// earlier than the passed minimum timestamp for a block per the chain consensus
+// rules.
+func adjustedBlockTime(minTimestamp time.Time,
+	timeSource blockchain.MedianTimeSource) time.Time {
+
+	// The timestamp for the block must not be before the minimum timestamp
+	// that is allowed for the block.  Thus, choose the maximum between the
+	// current time and the minimum timestamp.  The current timestamp is
+	// truncated to a second boundary before comparison since a block
+	// timestamp does not supported a precision greater than one second.
 	newTimestamp := timeSource.AdjustedTime()
-	minTimestamp := MinimumMedianTime(chainState)
 	if newTimestamp.Before(minTimestamp) {
 		newTimestamp = minTimestamp
 	}
@@ -463,8 +474,17 @@ func (g *BlkTmplGenerator) NewBlockTemplate(
 	if err != nil {
 		return nil, err
 	}
+
+	// Once the consensus cleanup soft-fork (BIP54) is active, the coinbase
+	// transaction must be time locked to the height of the block.
+	cleanupActive, err := g.chain.IsDeploymentActive(
+		chaincfg.DeploymentConsensusCleanup,
+	)
+	if err != nil {
+		return nil, err
+	}
 	coinbaseTx, err := createCoinbaseTx(g.chainParams, coinbaseScript,
-		nextBlockHeight, payToAddress)
+		nextBlockHeight, payToAddress, cleanupActive)
 	if err != nil {
 		return nil, err
 	}
@@ -810,8 +830,13 @@ mempoolLoop:
 
 	// Calculate the required difficulty for the block.  The timestamp
 	// is potentially adjusted to ensure it comes after the median time of
-	// the last several blocks per the chain consensus rules.
-	ts := medianAdjustedTime(best, g.timeSource)
+	// the last several blocks and, if they are active, to ensure it
+	// satisfies the timestamp rules of BIP54 per the chain consensus rules.
+	minTimestamp, err := g.chain.CalcNextBlockMinTime()
+	if err != nil {
+		return nil, err
+	}
+	ts := adjustedBlockTime(minTimestamp, g.timeSource)
 	reqDifficulty, err := g.chain.CalcNextRequiredDifficulty(ts)
 	if err != nil {
 		return nil, err
@@ -912,9 +937,14 @@ func AddWitnessCommitment(coinbaseTx *btcutil.Tx,
 // change based upon time.
 func (g *BlkTmplGenerator) UpdateBlockTime(msgBlock *wire.MsgBlock) error {
 	// The new timestamp is potentially adjusted to ensure it comes after
-	// the median time of the last several blocks per the chain consensus
-	// rules.
-	newTime := medianAdjustedTime(g.chain.BestSnapshot(), g.timeSource)
+	// the median time of the last several blocks and, if they are active,
+	// to ensure it satisfies the timestamp rules of BIP54 per the chain
+	// consensus rules.
+	minTimestamp, err := g.chain.CalcNextBlockMinTime()
+	if err != nil {
+		return err
+	}
+	newTime := adjustedBlockTime(minTimestamp, g.timeSource)
 	msgBlock.Header.Timestamp = newTime
 
 	// Recalculate the difficulty if running on a network that requires it.
