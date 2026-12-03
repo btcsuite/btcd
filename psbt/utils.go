@@ -11,6 +11,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -357,6 +358,7 @@ func SumUtxoInputValues(packet *Packet) (int64, error) {
 
 	inputSum := int64(0)
 	for idx, in := range packet.Inputs {
+		var inputValue int64
 		switch {
 		case in.NonWitnessUtxo != nil:
 			// Non-witness UTXOs reference to the whole transaction
@@ -381,16 +383,22 @@ func SumUtxoInputValues(packet *Packet) (int64, error) {
 				return 0, fmt.Errorf("input %d has "+
 					"conflicting UTXO information", idx)
 			}
-			inputSum += prevOut.Value
+			inputValue = prevOut.Value
 
 		case in.WitnessUtxo != nil:
 			// Witness UTXOs only need to reference the TxOut.
-			inputSum += in.WitnessUtxo.Value
+			inputValue = in.WitnessUtxo.Value
 
 		default:
 			return 0, fmt.Errorf("input %d has no UTXO information",
 				idx)
 		}
+		if inputValue < 0 || inputValue > btcutil.MaxSatoshi ||
+			inputSum > btcutil.MaxSatoshi-inputValue {
+
+			return 0, fmt.Errorf("input %d amount exceeds money range", idx)
+		}
+		inputSum += inputValue
 	}
 	return inputSum, nil
 }

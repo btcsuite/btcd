@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -546,7 +547,12 @@ func (p *Packet) GetTxFee() (btcutil.Amount, error) {
 	}
 
 	var sumOutputs int64
-	for _, txOut := range p.UnsignedTx.TxOut {
+	for idx, txOut := range p.UnsignedTx.TxOut {
+		if txOut.Value < 0 || txOut.Value > btcutil.MaxSatoshi ||
+			sumOutputs > btcutil.MaxSatoshi-txOut.Value {
+
+			return 0, fmt.Errorf("output %d amount exceeds money range", idx)
+		}
 		sumOutputs += txOut.Value
 	}
 
