@@ -259,8 +259,9 @@ func dbRemoveTxIndexEntry(dbTx database.Tx, txHash *chainhash.Hash) error {
 	txIndex := dbTx.Metadata().Bucket(txIndexKey)
 	serializedData := txIndex.Get(txHash[:])
 	if len(serializedData) == 0 {
-		return fmt.Errorf("can't remove non-existent transaction %s "+
-			"from the transaction index", txHash)
+		// A newer block with the same transaction hash overwrote this
+		// entry, and its disconnect already removed it.
+		return nil
 	}
 
 	return txIndex.Delete(txHash[:])
