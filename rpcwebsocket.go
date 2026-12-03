@@ -26,7 +26,6 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/gorilla/websocket"
@@ -2748,10 +2747,9 @@ fetchRange:
 		for i := range hashList {
 			blk, err := chain.BlockByHash(&hashList[i])
 			if err != nil {
-				// Only handle reorgs if a block could not be
-				// found for the hash.
-				if dbErr, ok := err.(database.Error); !ok ||
-					dbErr.ErrorCode != database.ErrBlockNotFound {
+				// A block that is still in the main chain may have been
+				// pruned. Retrying the same hash would never make progress.
+				if chain.MainChainHasBlock(&hashList[i]) {
 
 					rpcsLog.Errorf("Error looking up "+
 						"block: %v", err)
