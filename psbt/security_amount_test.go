@@ -50,3 +50,20 @@ func TestGetTxFeeRejectsInvalidAmounts(t *testing.T) {
 		})
 	}
 }
+
+// TestGetTxFeeAcceptsMaximumAmount keeps the valid money-range boundary
+// separate from the aggregate-overflow cases.
+func TestGetTxFeeAcceptsMaximumAmount(t *testing.T) {
+	unsignedTx := wire.NewMsgTx(2)
+	unsignedTx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	unsignedTx.AddTxOut(wire.NewTxOut(btcutil.MaxSatoshi, []byte{0x51}))
+	packet, err := NewFromUnsignedTx(unsignedTx)
+	require.NoError(t, err)
+	packet.Inputs[0].WitnessUtxo = wire.NewTxOut(
+		btcutil.MaxSatoshi, []byte{0x51},
+	)
+
+	fee, err := packet.GetTxFee()
+	require.NoError(t, err)
+	require.Zero(t, fee)
+}

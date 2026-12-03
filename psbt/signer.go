@@ -50,20 +50,8 @@ func (u *Updater) Sign(inIndex int, sig []byte, pubKey []byte,
 		return SignFinalized, nil
 	}
 
-	input := u.Upsbt.Inputs[inIndex]
-	if input.NonWitnessUtxo != nil {
-		if inIndex >= len(u.Upsbt.UnsignedTx.TxIn) {
-			return SignInvalid, ErrInvalidSignatureForInput
-		}
-		outIndex := u.Upsbt.UnsignedTx.TxIn[inIndex].PreviousOutPoint.Index
-		if outIndex >= uint32(len(input.NonWitnessUtxo.TxOut)) {
-			return SignInvalid, ErrInvalidSignatureForInput
-		}
-		if input.WitnessUtxo != nil && !TxOutsEqual(
-			input.WitnessUtxo, input.NonWitnessUtxo.TxOut[outIndex],
-		) {
-			return SignInvalid, ErrInvalidSignatureForInput
-		}
+	if !inputUTXOsAgree(u.Upsbt, inIndex) {
+		return SignInvalid, ErrInvalidSignatureForInput
 	}
 
 	// Add the witnessScript to the PSBT in preparation.  If it already
