@@ -1829,7 +1829,9 @@ out:
 		// are sent.
 		case msg := <-c.ntfnChan:
 			if !waiting {
-				c.SendMessage(msg, ntfnSentChan)
+				if !c.sendNotification(msg, ntfnSentChan) {
+					break out
+				}
 			} else {
 				pendingNtfns.PushBack(msg)
 			}
@@ -1849,7 +1851,9 @@ out:
 			// Notify the outHandler about the next item to
 			// asynchronously send.
 			msg := pendingNtfns.Remove(next).([]byte)
-			c.SendMessage(msg, ntfnSentChan)
+			if !c.sendNotification(msg, ntfnSentChan) {
+				break out
+			}
 
 		case <-c.quit:
 			break out
@@ -1870,6 +1874,20 @@ cleanup:
 	c.wg.Done()
 	rpcsLog.Tracef("Websocket client notification queue handler done "+
 		"for %s", c.addr)
+}
+
+// sendNotification disconnects a client whose reply backlog leaves no room
+// for notifications. A slow client must not stall the notification manager.
+func (c *wsClient) sendNotification(msg []byte, doneChan chan bool) bool {
+	select {
+	case c.sendChan <- wsResponse{msg: msg, doneChan: doneChan}:
+		return true
+	case <-c.quit:
+		return false
+	default:
+		c.Disconnect()
+		return false
+	}
 }
 
 // outHandler handles all outgoing messages for the websocket connection.  It
@@ -1956,8 +1974,12 @@ func (c *wsClient) QueueNotification(marshalledJSON []byte) error {
 		return ErrClientQuit
 	}
 
-	c.ntfnChan <- marshalledJSON
-	return nil
+	select {
+	case c.ntfnChan <- marshalledJSON:
+		return nil
+	case <-c.quit:
+		return ErrClientQuit
+	}
 }
 
 // Disconnected returns whether or not the websocket client is disconnected.
