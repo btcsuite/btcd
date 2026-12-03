@@ -2263,6 +2263,10 @@ type Config struct {
 	// will target for with block files.  Prune at 0 specifies that no
 	// blocks will be deleted.
 	Prune uint64
+
+	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
+	// from retained best-chain blocks before optional indexes initialize.
+	RebuildUtxoSet bool
 }
 
 // New returns a BlockChain instance using the provided configuration details.
@@ -2347,6 +2351,11 @@ func New(config *Config) (*BlockChain, error) {
 	// Perform any upgrades to the various chain-specific buckets as needed.
 	if err := b.maybeUpgradeDbBuckets(config.Interrupt); err != nil {
 		return nil, err
+	}
+	if config.RebuildUtxoSet {
+		if err := b.rebuildUtxoSet(config.Interrupt); err != nil {
+			return nil, err
+		}
 	}
 
 	// Initialize and catch up all of the currently active optional indexes

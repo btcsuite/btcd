@@ -3142,6 +3142,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		HashCache:        s.hashCache,
 		Prune:            cfg.Prune * 1024 * 1024,
 		UtxoCacheMaxSize: uint64(cfg.UtxoCacheMaxSizeMiB) * 1024 * 1024,
+		RebuildUtxoSet:   cfg.RebuildUtxoSet,
 	})
 	if err != nil {
 		return nil, err

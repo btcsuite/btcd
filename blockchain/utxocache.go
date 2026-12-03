@@ -597,6 +597,63 @@ func (b *BlockChain) FlushUtxoCache(mode FlushMode) error {
 	})
 }
 
+// rebuildUtxoSet resets the persisted UTXO set to genesis and replays the
+// retained best chain. The bucket reset and consistency marker are atomic, so
+// an interrupted rebuild resumes through InitConsistentState on next startup.
+func (b *BlockChain) rebuildUtxoSet(interrupt <-chan struct{}) error {
+	tip := b.bestChain.Tip()
+	genesis := b.bestChain.Genesis()
+
+	// Read every required block before changing the existing UTXO set.
+	// A pruned or corrupt database cannot reconstruct its state from genesis.
+	err := b.db.View(func(dbTx database.Tx) error {
+		pruned, err := dbTx.BeenPruned()
+		if err != nil {
+			return err
+		}
+		if pruned {
+			return fmt.Errorf("cannot rebuild UTXO set from a pruned " +
+				"database; resync from genesis")
+		}
+		for height := int32(1); height <= tip.height; height++ {
+			if interruptRequested(interrupt) {
+				return errInterruptRequested
+			}
+			node := b.bestChain.NodeByHeight(height)
+			if _, err := dbTx.FetchBlock(&node.hash); err != nil {
+				return fmt.Errorf("cannot rebuild UTXO set: block %s "+
+					"at height %d is unreadable: %w; resync from "+
+					"genesis", node.hash, height, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	err = b.db.Update(func(dbTx database.Tx) error {
+		meta := dbTx.Metadata()
+		if meta.Bucket(utxoSetBucketName) == nil {
+			return AssertError("UTXO set bucket is missing")
+		}
+		if err := meta.DeleteBucket(utxoSetBucketName); err != nil {
+			return err
+		}
+		if _, err := meta.CreateBucket(utxoSetBucketName); err != nil {
+			return err
+		}
+		return dbPutUtxoStateConsistency(dbTx, &genesis.hash)
+	})
+	if err != nil {
+		return err
+	}
+
+	log.Infof("Rebuilding UTXO set from genesis to height %d", tip.height)
+	b.utxoCache = newUtxoCache(b.db, b.utxoCache.maxTotalMemoryUsage)
+	return b.InitConsistentState(tip, interrupt)
+}
+
 // InitConsistentState checks the consistency status of the utxo state and
 // replays blocks if it lags behind the best state of the blockchain.
 //
@@ -607,10 +664,13 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 
 	// Load the consistency status from the database.
 	var statusBytes []byte
-	s.db.View(func(dbTx database.Tx) error {
+	err := s.db.View(func(dbTx database.Tx) error {
 		statusBytes = dbFetchUtxoStateConsistency(dbTx)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
 
 	// If no status was found, the database is old and didn't have a cached utxo
 	// state yet. In that case, we set the status to the best state and write
@@ -713,12 +773,17 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 			return errInterruptRequested
 		}
 	}
+	// Persist the final cache entries and consistency hash before startup can
+	// enable pruning or serve requests.
+	err = s.db.Update(func(dbTx database.Tx) error {
+		return s.flush(dbTx, FlushRequired, &BestState{
+			Hash: tip.hash, Height: tip.height,
+		})
+	})
+	if err != nil {
+		return err
+	}
 	log.Debug("UTXO state reconstruction done")
-
-	// Set the last flush hash as it's the default value of 0s.
-	s.lastFlushHash = tip.hash
-	s.lastFlushTime = time.Now()
-
 	return nil
 }
 
