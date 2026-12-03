@@ -89,6 +89,14 @@ jobs:
           format: 'golang'
           parallel: true
 
+      - name: Send shrincs coverage
+        uses: coverallsapp/github-action@v2
+        with:
+          file: shrincs/coverage.txt
+          flag-name: shrincs
+          format: 'golang'
+          parallel: true
+
       - name: Send btcutil coverage
         uses: coverallsapp/github-action@v2
         continue-on-error: true
