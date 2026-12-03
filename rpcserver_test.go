@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -17,6 +18,36 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+// TestLimitedUserCannotControlBlockValidity keeps block invalidation and
+// reconsideration behind administrator credentials.
+func TestLimitedUserCannotControlBlockValidity(t *testing.T) {
+	server := &rpcServer{}
+	for _, method := range []string{"invalidateblock", "reconsiderblock"} {
+		t.Run(method, func(t *testing.T) {
+			request, err := btcjson.NewRequest(
+				btcjson.RpcVersion1, 1, method,
+				[]interface{}{"invalid hash"},
+			)
+			require.NoError(t, err)
+
+			var limited btcjson.Response
+			err = json.Unmarshal(server.processRequest(request, false, nil),
+				&limited)
+			require.NoError(t, err)
+			require.NotNil(t, limited.Error)
+			require.Contains(t, limited.Error.Message, "not authorized")
+
+			var admin btcjson.Response
+			err = json.Unmarshal(server.processRequest(request, true, nil),
+				&admin)
+			require.NoError(t, err)
+			require.NotNil(t, admin.Error)
+			require.Equal(t, btcjson.ErrRPCDeserialization,
+				admin.Error.Code)
+		})
+	}
+}
 
 // TestHandleTestMempoolAcceptFailDecode checks that when invalid hex string is
 // used as the raw txns, the corresponding error is returned.
