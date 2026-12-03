@@ -217,7 +217,7 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 	if err != nil {
 		return nil, err
 	}
-	if GlobalType(keyCode) != UnsignedTxType || keyData != nil {
+	if keyCode != int(UnsignedTxType) || keyData != nil {
 		return nil, ErrInvalidPsbtFormat
 	}
 
@@ -261,8 +261,8 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			return nil, err
 		}
 
-		switch GlobalType(keyint) {
-		case XPubType:
+		switch keyint {
+		case int(XPubType):
 			xPub, err := ReadXPub(keydata, value)
 			if err != nil {
 				return nil, err
@@ -278,8 +278,7 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			xPubSlice = append(xPubSlice, *xPub)
 
 		default:
-			keyintanddata := []byte{byte(keyint)}
-			keyintanddata = append(keyintanddata, keydata...)
+			keyintanddata := serializeUnknownKey(keyint, keydata)
 
 			newUnknown := &Unknown{
 				Key:   keyintanddata,
