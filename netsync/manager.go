@@ -1000,6 +1000,17 @@ func (sm *SyncManager) buildBlockRequest(peer *peerpkg.Peer) *wire.MsgGetData {
 	}
 
 	_, bestHeaderHeight := sm.chain.BestHeader()
+	// Download through a checkpoint only after the best header chain proves
+	// it. Do not queue blocks beyond that checkpoint in the same batch.
+	checkpoint := sm.findNextHeaderCheckpoint(sm.chain.BestSnapshot().Height)
+	if checkpoint != nil {
+		hash, err := sm.chain.HeaderHashByHeight(checkpoint.Height)
+		if err != nil || !hash.IsEqual(checkpoint.Hash) {
+			return wire.NewMsgGetDataSizeHint(0)
+		}
+		bestHeaderHeight = min(bestHeaderHeight, checkpoint.Height)
+	}
+
 	forkHeight := sm.chain.BestChainHeaderForkHeight()
 	if bestHeaderHeight < forkHeight {
 		// Should never happen but we're guarding against the uint cast
@@ -1134,6 +1145,19 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 			return
 		}
 		if !bestAdvanced {
+			return
+		}
+	}
+	// Continue a full header batch even when the peer's advertised height
+	// is stale. Use the received branch so a lower-work fork can advance.
+	// Block requests still wait for the next checkpoint.
+	if numHeaders == wire.MaxBlockHeadersPerMsg {
+		checkpoint := sm.findNextHeaderCheckpoint(
+			sm.chain.BestSnapshot().Height)
+		if checkpoint != nil && bestHeight < checkpoint.Height {
+			lastHash := msg.Headers[numHeaders-1].BlockHash()
+			locator := sm.chain.BlockLocatorFromHash(&lastHash)
+			peer.PushGetHeadersMsg(locator, &zeroHash)
 			return
 		}
 	}
@@ -1276,6 +1300,23 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	if sm.syncPeer != nil && peer != sm.syncPeer && !sm.current() {
 		return
 	}
+	checkpointPending := sm.findNextHeaderCheckpoint(
+		sm.chain.BestSnapshot().Height) != nil
+	if checkpointPending && !sm.ibdMode {
+		for _, iv := range invVects {
+			if iv.Type != wire.InvTypeBlock &&
+				iv.Type != wire.InvTypeWitnessBlock {
+
+				continue
+			}
+
+			locator, err := sm.chain.LatestBlockLocatorByHeader()
+			if err == nil {
+				peer.PushGetHeadersMsg(locator, &zeroHash)
+			}
+			break
+		}
+	}
 
 	// If our chain is current and a peer announces a block we already
 	// know of, then update their current block height.
@@ -1305,8 +1346,12 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 		// for the peer.
 		peer.AddKnownInventory(iv)
 
-		// Ignore inventory when we're in the initial block download mode.
-		if sm.ibdMode {
+		// Do not fetch block inventory before the final checkpoint is
+		// connected, even if the selected peer ended IBD at an earlier one.
+		if sm.ibdMode || checkpointPending &&
+			(iv.Type == wire.InvTypeBlock ||
+				iv.Type == wire.InvTypeWitnessBlock) {
+
 			continue
 		}
 
