@@ -264,4 +264,15 @@ func TestStoredUnreachedCheckpointPrunedHistory(t *testing.T) {
 		TimeSource: NewMedianTime(),
 	})
 	require.ErrorContains(t, err, "missing retained block")
+	reachedCheckpoints := []chaincfg.Checkpoint{
+		{Height: 1, Hash: first.Hash()}, checkpoints[0],
+	}
+	_, err = New(&Config{
+		DB: &prunedSignetDB{
+			DB: db, missing: *second.Hash(), genesis: *params.GenesisHash,
+		},
+		ChainParams: params, Checkpoints: reachedCheckpoints,
+		TimeSource: NewMedianTime(),
+	})
+	require.ErrorContains(t, err, "missing retained block")
 }

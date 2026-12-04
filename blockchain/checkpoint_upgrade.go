@@ -32,16 +32,23 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 	if checkpoint != nil {
 		firstHeight = checkpoint.height + 1
 	}
-	var pruned bool
+	var pruned, sawRetainedBlock bool
 	err = b.db.View(func(tx database.Tx) error {
 		var err error
 		pruned, err = tx.BeenPruned()
-		if err != nil || pruned {
+		if err != nil {
 			return err
 		}
-		genesisPresent, err := tx.HasBlock(b.chainParams.GenesisHash)
-		if err == nil {
+		if !pruned {
+			var genesisPresent bool
+			genesisPresent, err = tx.HasBlock(b.chainParams.GenesisHash)
+			if err != nil {
+				return err
+			}
 			pruned = !genesisPresent
+		}
+		if checkpoint != nil {
+			sawRetainedBlock, err = tx.HasBlock(&checkpoint.hash)
 		}
 		return err
 	})
@@ -49,7 +56,6 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 		return err
 	}
 	var skipped, firstSkipped, partial int32
-	var sawRetainedBlock bool
 	for height := firstHeight; height <= tip.height; height++ {
 		if interruptRequested(interrupt) {
 			return errInterruptRequested
