@@ -194,8 +194,9 @@ func thresholdStateTransition(state ThresholdState, prevNode *blockNode,
 		}
 
 	case ThresholdStarted:
-		// Count the final window's votes before checking its timeout.
-		// A deployment can still lock in on the boundary where it ends.
+		// Bitcoin Core counts the final window before its timeout, even for
+		// ordinary deployments. BIP 9's pseudocode gives the timeout
+		// precedence instead; match Core's implemented behavior here.
 		var count uint32
 		countNode := prevNode
 		for i := int32(0); i < confirmationWindow; i++ {
