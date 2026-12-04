@@ -729,25 +729,17 @@ func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 	sm.peerNotifier.AnnounceNewTransactions(acceptedTxs)
 }
 
-// current returns true if we believe we are synced with our peers, false if we
-// still have blocks to check
+// current returns true when the validated chain is recent and the best header
+// chain has no unconnected or divergent blocks.
 func (sm *SyncManager) current() bool {
 	if !sm.chain.IsCurrent() {
 		return false
 	}
 
-	// if blockChain thinks we are current and we have no syncPeer it
-	// is probably right.
-	if sm.syncPeer == nil {
-		return true
-	}
-
-	// No matter what chain thinks, if we are below the block we are syncing
-	// to we are not current.
-	if sm.chain.BestSnapshot().Height < sm.syncPeer.LastBlock() {
-		return false
-	}
-	return true
+	// A peer's unverified version height cannot make the validated tip
+	// non-current. A known header branch can, even after its peer leaves.
+	_, headerHeight := sm.chain.BestHeader()
+	return sm.chain.BestChainHeaderForkHeight() == headerHeight
 }
 
 // checkHeadersList checks if the sync manager is in the initial block download
@@ -1251,6 +1243,7 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	if !sm.peerAvailable(peer) {
 		return
 	}
+	current := sm.current()
 
 	// Attempt to find the final block in the inventory list.  There may
 	// not be one.
@@ -1268,14 +1261,14 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	// announced block for this peer. We'll use this information later to
 	// update the heights of peers based on blocks we've accepted that they
 	// previously announced.
-	if lastBlock != -1 && (peer != sm.syncPeer || sm.current()) {
+	if lastBlock != -1 && (peer != sm.syncPeer || current) {
 		peer.UpdateLastAnnouncedBlock(&invVects[lastBlock].Hash)
 	}
 
 	// Ignore invs from peers that aren't the sync peer if we are not
 	// current. Helps prevent fetching a mass of orphans. When syncPeer
 	// is nil, accept invs from any peer.
-	if sm.syncPeer != nil && peer != sm.syncPeer && !sm.current() {
+	if sm.syncPeer != nil && peer != sm.syncPeer && !current {
 		return
 	}
 	checkpointPending := sm.findNextHeaderCheckpoint(
@@ -1298,7 +1291,7 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 	// If our chain is current and a peer announces a block we already
 	// know of, then update their current block height.
-	if lastBlock != -1 && sm.current() {
+	if lastBlock != -1 && current {
 		blkHeight, err := sm.chain.BlockHeightByHash(&invVects[lastBlock].Hash)
 		if err == nil {
 			peer.UpdateLastBlockHeight(blkHeight)
@@ -1335,7 +1328,7 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 		// Do not fetch block inventory before the final checkpoint is
 		// connected, even if the selected peer ended IBD at an earlier one.
-		if sm.ibdMode || checkpointPending &&
+		if sm.ibdMode && !current || checkpointPending &&
 			(iv.Type == wire.InvTypeBlock ||
 				iv.Type == wire.InvTypeWitnessBlock) {
 
