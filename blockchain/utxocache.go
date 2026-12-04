@@ -224,6 +224,8 @@ type utxoCache struct {
 	// Below fields are used to indicate when the last flush happened.
 	lastFlushHash chainhash.Hash
 	lastFlushTime time.Time
+	flushPending  bool
+	flushHash     chainhash.Hash
 }
 
 // newUtxoCache initiates a new utxo cache instance with its memory usage limited
@@ -525,11 +527,8 @@ func (s *utxoCache) writeCache(dbTx database.Tx, bestState *BestState) error {
 				}
 			}
 
-			delete(s.cachedEntries.maps[i], outpoint)
 		}
 	}
-	s.cachedEntries.deleteMaps()
-	s.totalEntryMemory = 0
 
 	// When done, store the best state hash in the database to indicate the state
 	// is consistent until that hash.
@@ -538,16 +537,43 @@ func (s *utxoCache) writeCache(dbTx database.Tx, bestState *BestState) error {
 		return err
 	}
 
-	// The best state is the new last flush hash.
-	s.lastFlushHash = bestState.Hash
-	s.lastFlushTime = time.Now()
+	// Keep the cache intact until the surrounding transaction commits.
+	s.flushPending = true
+	s.flushHash = bestState.Hash
 
 	return nil
+}
+
+// finishFlush evicts entries only after the database committed their writes.
+// The chain lock prevents cache mutations between flush and this call.
+func (s *utxoCache) finishFlush(err error) {
+	if !s.flushPending {
+		return
+	}
+	s.flushPending = false
+	if err != nil {
+		return
+	}
+	for _, entries := range s.cachedEntries.maps {
+		clear(entries)
+	}
+	s.cachedEntries.deleteMaps()
+	s.totalEntryMemory = 0
+	s.lastFlushHash = s.flushHash
+	s.lastFlushTime = time.Now()
+}
+
+// updateWithUtxoFlush completes cache eviction after the database commits.
+func (b *BlockChain) updateWithUtxoFlush(fn func(database.Tx) error) error {
+	err := b.db.Update(fn)
+	b.utxoCache.finishFlush(err)
+	return err
 }
 
 // flush flushes the UTXO state to the database if a flush is needed with the given flush mode.
 //
 // This function MUST be called with the chain state lock held (for writes).
+// Its transaction must use updateWithUtxoFlush so cache eviction follows commit.
 func (s *utxoCache) flush(dbTx database.Tx, mode FlushMode, bestState *BestState) error {
 	var threshold uint64
 	switch mode {
@@ -592,7 +618,7 @@ func (b *BlockChain) FlushUtxoCache(mode FlushMode) error {
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
-	return b.db.Update(func(dbTx database.Tx) error {
+	return b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return b.utxoCache.flush(dbTx, mode, b.BestSnapshot())
 	})
 }
@@ -760,7 +786,7 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 
 		// Flush the utxo cache if needed.  This will in turn update the
 		// consistent state to this block.
-		err = s.db.Update(func(dbTx database.Tx) error {
+		err = b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 			return s.flush(dbTx, FlushIfNeeded, &BestState{Hash: node.hash, Height: node.height})
 		})
 		if err != nil {
@@ -775,7 +801,7 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 	}
 	// Persist the final cache entries and consistency hash before startup can
 	// enable pruning or serve requests.
-	err = s.db.Update(func(dbTx database.Tx) error {
+	err = b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return s.flush(dbTx, FlushRequired, &BestState{
 			Hash: tip.hash, Height: tip.height,
 		})
