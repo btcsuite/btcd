@@ -1309,6 +1309,7 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	// request parent blocks of orphans if we receive one we already have.
 	// Finally, attempt to detect potential stalls due to long side chains
 	// we already have and request more blocks to prevent them.
+	seen := make(map[wire.InvVect]struct{})
 	for i, iv := range invVects {
 		// Ignore unsupported inventory types.
 		switch iv.Type {
@@ -1318,6 +1319,14 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 		case wire.InvTypeWitnessTx:
 		default:
 			continue
+		}
+		if iv.Type == wire.InvTypeTx ||
+			iv.Type == wire.InvTypeWitnessTx {
+
+			if _, duplicate := seen[*iv]; duplicate {
+				continue
+			}
+			seen[*iv] = struct{}{}
 		}
 
 		// Add the inventory to the cache of known inventory

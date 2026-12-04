@@ -149,17 +149,36 @@ func (ms *mapSlice) delete(op wire.OutPoint) {
 // lock held.
 func (ms *mapSlice) makeNewMap(totalEntryMemory uint64) map[wire.OutPoint]*UtxoEntry {
 	// Get the size of the leftover memory.
-	memSize := ms.maxTotalMemoryUsage - totalEntryMemory
+	memSize := ms.maxTotalMemoryUsage
+	if totalEntryMemory >= memSize {
+		memSize = 0
+	} else {
+		memSize -= totalEntryMemory
+	}
 	for _, maxNum := range ms.maxEntries {
-		memSize -= uint64(calculateRoughMapSize(maxNum, bucketSize))
+		mapSize := uint64(calculateRoughMapSize(maxNum, bucketSize))
+		if mapSize >= memSize {
+			memSize = 0
+			break
+		}
+		memSize -= mapSize
 	}
 
 	// Get a new map that's sized to house inside the leftover memory.
-	// -1 on the returned value will make the map allocate half as much total
-	// bytes.  This is done to make sure there's still room left for utxo
-	// entries to take up.
-	numMaxElements := calculateMinEntries(int(memSize), bucketSize+avgEntrySize)
-	numMaxElements -= 1
+	// Once the budget is exhausted, use a bounded chunk so a large block
+	// cannot create one map per output before the next cache flush.
+	const overflowMapEntries = 1024
+	numMaxElements := overflowMapEntries
+	if memSize > 0 {
+		maxInt := uint64(^uint(0) >> 1)
+		if memSize > maxInt {
+			memSize = maxInt
+		}
+		num := calculateMinEntries(int(memSize), bucketSize+avgEntrySize) - 1
+		if num > 0 {
+			numMaxElements = num
+		}
+	}
 	ms.maxEntries = append(ms.maxEntries, numMaxElements)
 	ms.maps = append(ms.maps, make(map[wire.OutPoint]*UtxoEntry, numMaxElements))
 
@@ -216,8 +235,8 @@ type utxoCache struct {
 
 	// cachedEntries keeps the internal cache of the utxo state.  The tfModified
 	// flag indicates that the state of the entry (potentially) deviates from the
-	// state in the database.  Explicit nil values in the map are used to
-	// indicate that the database does not contain the entry.
+	// state in the database. Explicit nil values represent spent entries that
+	// must be deleted from the database on flush.
 	cachedEntries    mapSlice
 	totalEntryMemory uint64 // Total memory usage in bytes.
 
@@ -316,13 +335,12 @@ func (s *utxoCache) fetchEntries(outpoints []wire.OutPoint) ([]*UtxoEntry, error
 		return nil, err
 	}
 
-	// Add each of the entries to the UTXO cache and update their memory
-	// usage.
-	//
-	// NOTE: When the fetched entry is nil, it is still added to the cache
-	// as a miss; this prevents future lookups to perform the same database
-	// fetch.
+	// Cache only existing outputs. Untrusted inventory can supply arbitrary
+	// missing outpoints, so caching database misses would fill the UTXO cache.
 	for i := range dbEntries {
+		if dbEntries[i] == nil {
+			continue
+		}
 		s.cachedEntries.put(missingOps[i], dbEntries[i], s.totalEntryMemory)
 		s.totalEntryMemory += dbEntries[i].memoryUsage()
 	}
