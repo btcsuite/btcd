@@ -23,6 +23,10 @@ const (
 	// maxOrphanBlocks is the maximum number of orphan blocks that can be
 	// queued.
 	maxOrphanBlocks = 100
+
+	// minPruneBlocksToKeep is the minimum number of recent best-chain blocks
+	// whose block files remain available to support reorganizations.
+	minPruneBlocksToKeep = 288
 )
 
 // BlockLocator is used to help locate a specific block.  The algorithm for
@@ -623,7 +627,13 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 		if b.pruneTarget != 0 {
 			// When the total block size is under the prune target, prune blocks is
 			// a no-op and the deleted hashes are nil.
-			deletedHashes, err := dbTx.PruneBlocks(b.pruneTarget)
+			retainHeight := node.height - (minPruneBlocksToKeep - 1)
+			if retainHeight < 0 {
+				retainHeight = 0
+			}
+			retainNode := node.Ancestor(retainHeight)
+			deletedHashes, err := dbTx.PruneBlocks(
+				b.pruneTarget, &retainNode.hash)
 			if err != nil {
 				return err
 			}

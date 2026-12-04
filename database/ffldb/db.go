@@ -1688,12 +1688,13 @@ func (tx *transaction) writePendingAndCommit() error {
 	return tx.db.cache.commitTx(tx)
 }
 
-// PruneBlocks deletes the block files until it reaches the target size
-// (specified in bytes).  Throws an error if the target size is below
-// the maximum size of a single block file.
+// PruneBlocks deletes the oldest block files until it reaches the target size
+// (specified in bytes), without deleting the file containing retainFrom or
+// newer files. Throws an error if the target is below one block file's size.
 //
 // This function is part of the database.Tx interface implementation.
-func (tx *transaction) PruneBlocks(targetSize uint64) ([]chainhash.Hash, error) {
+func (tx *transaction) PruneBlocks(targetSize uint64,
+	retainFrom *chainhash.Hash) ([]chainhash.Hash, error) {
 	// Ensure transaction state is valid.
 	if err := tx.checkClosed(); err != nil {
 		return nil, err
@@ -1734,6 +1735,16 @@ func (tx *transaction) PruneBlocks(targetSize uint64) ([]chainhash.Hash, error) 
 	if totalSize <= targetSize {
 		return nil, nil
 	}
+	retainFileNum := uint32(last)
+	if retainFrom != nil {
+		serialized := tx.blockIdxBucket.Get(retainFrom[:])
+		if serialized == nil {
+			log.Warnf("Retained block %s is unavailable; skipping prune",
+				retainFrom)
+			return nil, nil
+		}
+		retainFileNum = deserializeBlockLoc(serialized).blockFileNum
+	}
 
 	log.Tracef("Using %d more bytes than the target of %d MiB. Pruning files...",
 		totalSize-targetSize,
@@ -1743,7 +1754,7 @@ func (tx *transaction) PruneBlocks(targetSize uint64) ([]chainhash.Hash, error) 
 
 	// We use < not <= so that the last file is never deleted.  There are other checks in place
 	// but setting it to < here doesn't hurt.
-	for i := uint32(first); i < uint32(last); i++ {
+	for i := uint32(first); i < uint32(last) && i < retainFileNum; i++ {
 		// Add the block file to be deleted to the list of files pending deletion to
 		// delete when the transaction is committed.
 		if tx.pendingDelFileNums == nil {
@@ -1761,6 +1772,10 @@ func (tx *transaction) PruneBlocks(targetSize uint64) ([]chainhash.Hash, error) 
 		if totalSize <= targetSize {
 			break
 		}
+	}
+	if totalSize > targetSize && retainFrom != nil {
+		log.Warnf("Block storage exceeds prune target by %d bytes to "+
+			"retain recent best-chain blocks", totalSize-targetSize)
 	}
 
 	// Delete the indexed block locations for the files that we've just deleted.
