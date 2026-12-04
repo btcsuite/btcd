@@ -1768,14 +1768,13 @@ out:
 }
 
 // markAuthenticated records that the client authenticated with the
-// authenticate command: it lifts the read limit for unauthenticated clients
+// authenticate command: it raises the read limit for unauthenticated clients
 // and stops the authentication timer.  It must only be called from inHandler.
 func (c *wsClient) markAuthenticated(isAdmin bool) {
 	c.authenticated = true
 	c.isAdmin = isAdmin
 
-	// A read limit of 0 is no limit, the default of a connection.
-	c.conn.SetReadLimit(0)
+	c.conn.SetReadLimit(maxRPCRequestSize)
 	if c.authTimer != nil {
 		c.authTimer.Stop()
 	}
@@ -2070,7 +2069,9 @@ func newWebsocketClient(server *rpcServer, conn *websocket.Conn,
 	}
 
 	// Until a client authenticates, it may only send small messages.
-	if !authenticated {
+	if authenticated {
+		conn.SetReadLimit(maxRPCRequestSize)
+	} else {
 		conn.SetReadLimit(websocketReadLimitUnauthenticated)
 	}
 

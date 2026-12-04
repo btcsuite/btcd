@@ -494,6 +494,39 @@ func TestWebsocketHTTPAuthenticated(t *testing.T) {
 	})
 }
 
+// TestWebsocketAuthenticatedReadLimit checks both authentication paths after
+// the client has gained access to ordinary RPC requests.
+func TestWebsocketAuthenticatedReadLimit(t *testing.T) {
+	for _, basicAuth := range []bool{false, true} {
+		name := "in-band"
+		if basicAuth {
+			name = "basic"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, basicAuth)
+				conn := s.dial(t)
+				if !basicAuth {
+					send(t, conn, authenticateRequest("1.0"))
+					require.NotContains(t, readReply(t, conn), `"code"`)
+				}
+
+				// An authenticated client can still send ordinary messages.
+				send(t, conn, malformedRequest(1<<20))
+				require.Contains(t, readReply(t, conn),
+					"Invalid request: malformed")
+
+				oversize := `{"jsonrpc":"1.0","id":1,"params":[],` +
+					`"padding":"` +
+					strings.Repeat("a", maxRPCRequestSize) + `"}`
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(oversize))
+				requireClosed(t, s, conn)
+				require.Contains(t, rpcLogFor(conn), "read limit exceeded")
+			})
+		})
+	}
+}
+
 // TestWebsocketWriteTimeout checks that an authenticated client that stops
 // reading is disconnected once a write to it times out.
 func TestWebsocketWriteTimeout(t *testing.T) {
