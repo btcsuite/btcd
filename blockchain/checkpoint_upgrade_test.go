@@ -233,11 +233,15 @@ func TestStoredUnreachedCheckpointPrunedHistory(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = chain.ProcessBlock(second, BFNone)
 	require.NoError(t, err)
+	third, _, err := newBlock(chain, second, nil)
+	require.NoError(t, err)
+	_, _, err = chain.ProcessBlock(third, BFNone)
+	require.NoError(t, err)
 	require.NoError(t, chain.FlushUtxoCache(FlushRequired))
 
 	checkpointHash := chainhash.Hash{0x42}
 	checkpoints := []chaincfg.Checkpoint{{
-		Height: 3, Hash: &checkpointHash,
+		Height: 4, Hash: &checkpointHash,
 	}}
 	db := chain.db
 	for _, singleFile := range []bool{false, true} {
@@ -250,6 +254,14 @@ func TestStoredUnreachedCheckpointPrunedHistory(t *testing.T) {
 			TimeSource: NewMedianTime(),
 		})
 		require.NoError(t, err)
-		require.Equal(t, *second.Hash(), verified.BestSnapshot().Hash)
+		require.Equal(t, *third.Hash(), verified.BestSnapshot().Hash)
 	}
+	_, err = New(&Config{
+		DB: &prunedSignetDB{
+			DB: db, missing: *second.Hash(), genesis: *params.GenesisHash,
+		},
+		ChainParams: params, Checkpoints: checkpoints,
+		TimeSource: NewMedianTime(),
+	})
+	require.ErrorContains(t, err, "missing retained block")
 }

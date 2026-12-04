@@ -49,6 +49,7 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 		return err
 	}
 	var skipped, firstSkipped, partial int32
+	var sawRetainedBlock bool
 	for height := firstHeight; height <= tip.height; height++ {
 		if interruptRequested(interrupt) {
 			return errInterruptRequested
@@ -80,12 +81,18 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 				node.hash, height, b.nextCheckpoint.Height, err)
 		}
 		if missing {
+			if sawRetainedBlock {
+				return fmt.Errorf("missing retained block %s at height %d "+
+					"below unreached checkpoint %d; resync from genesis",
+					node.hash, height, b.nextCheckpoint.Height)
+			}
 			if skipped == 0 {
 				firstSkipped = height
 			}
 			skipped++
 			continue
 		}
+		sawRetainedBlock = true
 		if err := checkBlockSanity(block, b.chainParams.PowLimit,
 			b.timeSource, BFNone); err != nil {
 

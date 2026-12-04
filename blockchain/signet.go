@@ -27,6 +27,7 @@ func (b *BlockChain) verifyStoredSignetBlocks(interrupt <-chan struct{}) error {
 	}
 
 	var skipped, firstSkipped int32
+	var sawRetainedBlock bool
 	err := b.db.View(func(dbTx database.Tx) error {
 		pruned, err := dbTx.BeenPruned()
 		if err != nil {
@@ -50,12 +51,17 @@ func (b *BlockChain) verifyStoredSignetBlocks(interrupt <-chan struct{}) error {
 				return err
 			}
 			if !haveBlock && pruned {
+				if sawRetainedBlock {
+					return fmt.Errorf("missing retained signet block %s "+
+						"at height %d", node.hash, height)
+				}
 				if skipped == 0 {
 					firstSkipped = height
 				}
 				skipped++
 				continue
 			}
+			sawRetainedBlock = true
 			block, err := dbFetchBlockByNode(dbTx, node)
 			if err != nil {
 				return fmt.Errorf("stored signet block %s: %w",

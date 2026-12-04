@@ -303,6 +303,15 @@ func TestStoredSignetPrunedHistory(t *testing.T) {
 		second.MsgBlock().Transactions[0].TxHash()
 	_, _, err = oldChain.ProcessBlock(second, BFNoPoWCheck)
 	require.NoError(t, err)
+	third := signetTestBlock(*second.Hash(),
+		time.Unix(tip.timestamp, 0).Add(30*time.Minute), nil)
+	third.MsgBlock().Transactions[0].TxIn[0].SignatureScript = []byte{
+		txscript.OP_3, txscript.OP_1,
+	}
+	third.MsgBlock().Header.MerkleRoot =
+		third.MsgBlock().Transactions[0].TxHash()
+	_, _, err = oldChain.ProcessBlock(third, BFNoPoWCheck)
+	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
 	db, err = database.Open("ffldb", path, params.Net)
@@ -317,6 +326,13 @@ func TestStoredSignetPrunedHistory(t *testing.T) {
 			ChainParams: &params, TimeSource: NewMedianTime(),
 		})
 		require.NoError(t, err)
-		require.Equal(t, *second.Hash(), chain.BestSnapshot().Hash)
+		require.Equal(t, *third.Hash(), chain.BestSnapshot().Hash)
 	}
+	_, err = New(&Config{
+		DB: &prunedSignetDB{
+			DB: db, missing: *second.Hash(), genesis: *params.GenesisHash,
+		},
+		ChainParams: &params, TimeSource: NewMedianTime(),
+	})
+	require.ErrorContains(t, err, "missing retained signet block")
 }
