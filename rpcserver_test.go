@@ -5,13 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcjson"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
+	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/mempool"
 	"github.com/btcsuite/btcd/mempool/mempooltest"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -47,6 +50,38 @@ func TestLimitedUserCannotControlBlockValidity(t *testing.T) {
 				admin.Error.Code)
 		})
 	}
+}
+
+// TestLimitedUserCannotScanNetworkHashrate keeps whole-chain scans behind
+// administrator credentials while preserving the administrator RPC.
+func TestLimitedUserCannotScanNetworkHashrate(t *testing.T) {
+	params := &chaincfg.RegressionNetParams
+	db, err := database.Create("ffldb", filepath.Join(t.TempDir(), "ffldb"),
+		params.Net)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	chain, err := blockchain.New(&blockchain.Config{
+		DB: db, ChainParams: params, TimeSource: blockchain.NewMedianTime(),
+	})
+	require.NoError(t, err)
+	server := &rpcServer{cfg: rpcserverConfig{
+		Chain: chain, ChainParams: params,
+	}}
+	request, err := btcjson.NewRequest(btcjson.RpcVersion1, 1,
+		"getnetworkhashps", []interface{}{120, 0})
+	require.NoError(t, err)
+
+	var limited btcjson.Response
+	require.NoError(t, json.Unmarshal(server.processRequest(request, false, nil),
+		&limited))
+	require.NotNil(t, limited.Error)
+	require.Contains(t, limited.Error.Message, "not authorized")
+
+	var admin btcjson.Response
+	require.NoError(t, json.Unmarshal(server.processRequest(request, true, nil),
+		&admin))
+	require.Nil(t, admin.Error)
+	require.Equal(t, "0", string(admin.Result))
 }
 
 // TestHandleTestMempoolAcceptFailDecode checks that when invalid hex string is
