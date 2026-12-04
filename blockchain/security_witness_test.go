@@ -49,6 +49,46 @@ func TestPreSegwitBlockRejectsUnexpectedWitness(t *testing.T) {
 	require.Equal(t, ErrUnexpectedWitness, ruleErr.ErrorCode)
 }
 
+// TestPreSegwitProcessBlockRejectsWitness checks the full block path and
+// confirms that rejecting witness data does not poison the header hash.
+func TestPreSegwitProcessBlockRejectsWitness(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	segwit := params.Deployments[chaincfg.DeploymentSegwit]
+	segwit.AlwaysActiveHeight = 0
+	segwit.DeploymentStarter = chaincfg.NewMedianTimeDeploymentStarter(
+		time.Unix(4102444800, 0),
+	)
+	params.Deployments[chaincfg.DeploymentSegwit] = segwit
+	chain, tearDown, err := chainSetup(t.Name(), &params)
+	require.NoError(t, err)
+	t.Cleanup(tearDown)
+	genesis := btcutil.NewBlock(params.GenesisBlock)
+	genesis.SetHeight(0)
+	segwitState, err := chain.deploymentState(
+		chain.bestChain.Tip(), chaincfg.DeploymentSegwit,
+	)
+	require.NoError(t, err)
+	require.Equal(t, ThresholdDefined, segwitState)
+	clean, _, err := newBlock(chain, genesis, nil)
+	require.NoError(t, err)
+
+	witnessedMsg := clean.MsgBlock().Copy()
+	witnessedMsg.Transactions[0].TxIn[0].Witness = wire.TxWitness{{0x01}}
+	witnessed := btcutil.NewBlock(witnessedMsg)
+	require.Equal(t, *clean.Hash(), *witnessed.Hash())
+
+	_, orphan, err := chain.ProcessBlock(witnessed, BFNone)
+	var ruleErr RuleError
+	require.ErrorAs(t, err, &ruleErr)
+	require.Equal(t, ErrUnexpectedWitness, ruleErr.ErrorCode)
+	require.False(t, orphan)
+
+	mainChain, orphan, err := chain.ProcessBlock(clean, BFNone)
+	require.NoError(t, err)
+	require.True(t, mainChain)
+	require.False(t, orphan)
+}
+
 // TestFastAddChecksBlockWeight checks the weight bound even when the header
 // chain reaches a checkpoint and other transaction checks are skipped.
 func TestFastAddChecksBlockWeight(t *testing.T) {
