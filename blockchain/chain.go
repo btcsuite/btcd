@@ -2369,6 +2369,9 @@ func New(config *Config) (*BlockChain, error) {
 	if err := b.maybeUpgradeDbBuckets(config.Interrupt); err != nil {
 		return nil, err
 	}
+	if err := b.verifyUnreachedCheckpointScripts(config.Interrupt); err != nil {
+		return nil, err
+	}
 	if config.RebuildUtxoSet {
 		if err := b.rebuildUtxoSet(config.Interrupt); err != nil {
 			return nil, err
