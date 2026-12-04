@@ -954,11 +954,21 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 		}
 		return
 	}
-	if sm.findNextHeaderCheckpoint(sm.chain.BestSnapshot().Height) == nil &&
+	bestHeight := sm.chain.BestSnapshot().Height
+	if sm.syncPeer != nil &&
+		sm.findNextHeaderCheckpoint(bestHeight) == nil &&
 		sm.headerSource != sm.syncPeer && !state.invDrivenSync {
 
-		sm.startInvDrivenSync(sm.syncPeer)
-		return
+		// Ask for the replacement peer's branch only when it claims more
+		// blocks or the best header still diverges from the validated tip.
+		// A fully connected tip can finish IBD without another inventory.
+		_, bestHeaderHeight := sm.chain.BestHeader()
+		if bestHeight < sm.syncPeer.LastBlock() ||
+			sm.chain.BestChainHeaderForkHeight() != bestHeaderHeight {
+
+			sm.startInvDrivenSync(sm.syncPeer)
+			return
+		}
 	}
 	if state.invDrivenSync {
 		best := sm.chain.BestSnapshot()
@@ -1009,7 +1019,15 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 		return
 	}
 
-	if bmsg.block.Height() >= lastHeight {
+	// With no selected peer past the final checkpoint, an equal-height
+	// divergent header cannot make progress in IBD: its old source is gone
+	// and later inventory would be ignored. Let ordinary inventory heal it.
+	unsourcedTip := sm.syncPeer == nil &&
+		sm.findNextHeaderCheckpoint(bestHeight) == nil &&
+		bestHeight >= lastHeight
+	if bmsg.block.Height() >= lastHeight &&
+		(sm.chain.BestChainHeaderForkHeight() == lastHeight ||
+			unsourcedTip) {
 		log.Infof("Finished the initial block download and "+
 			"caught up to block %v(%v) -- now listening to blocks.",
 			bmsg.block.Hash(), bmsg.block.Height())

@@ -86,6 +86,95 @@ func TestSyncPeerLossKeepsIBDForMissingHeaderBlocks(t *testing.T) {
 	require.NotContains(t, sm.peerStates[withholder].requestedBlocks, hash)
 }
 
+// TestBankedCheckpointBlocksCompleteAfterPeerLoss verifies that an honest
+// replacement can finish a checkpoint batch supplied by a disconnected peer.
+func TestBankedCheckpointBlocksCompleteAfterPeerLoss(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	blocks := generateTestBlocks(t, &params, 3)
+	params.Checkpoints = []chaincfg.Checkpoint{{
+		Height: 3,
+		Hash:   blocks[2].Hash(),
+	}}
+	sm, tearDown := makeMockSyncManager(t, &params)
+	t.Cleanup(tearDown)
+
+	withholder := startIBD(t, sm, 3)
+	honest := newSyncCandidate(t, sm, 3)
+	headers := wire.NewMsgHeaders()
+	for _, block := range blocks {
+		require.NoError(t, headers.AddBlockHeader(
+			&block.MsgBlock().Header,
+		))
+	}
+	sm.handleHeadersMsg(&headersMsg{headers: headers, peer: withholder})
+	require.Equal(t, int32(0), sm.chain.BestSnapshot().Height)
+	require.Len(t, sm.requestedBlocks, 3)
+
+	sm.handleDonePeerMsg(withholder)
+	require.Same(t, honest, sm.syncPeer)
+	require.Len(t, sm.requestedBlocks, 3)
+	for _, block := range blocks {
+		require.Contains(t, sm.peerStates[honest].requestedBlocks,
+			*block.Hash())
+		sm.handleBlockMsg(&blockMsg{block: block, peer: honest})
+	}
+	require.Equal(t, int32(3), sm.chain.BestSnapshot().Height)
+	require.False(t, sm.peerStates[honest].invDrivenSync)
+	require.False(t, sm.ibdMode)
+}
+
+// TestPreviouslyRequestedBlockAfterSyncPeerLoss verifies that an outstanding
+// request from another peer can complete after no replacement is selected.
+func TestPreviouslyRequestedBlockAfterSyncPeerLoss(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	blocks := generateTestBlocks(t, &params, 2)
+	block := blocks[0]
+	sm, tearDown := makeMockSyncManager(t, &params)
+	t.Cleanup(tearDown)
+
+	other := newSyncCandidate(t, sm, 0)
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+		wire.InvTypeWitnessBlock, block.Hash(),
+	)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: other})
+	require.Contains(t, sm.peerStates[other].requestedBlocks,
+		*block.Hash())
+
+	withholder := newSyncCandidate(t, sm, 1)
+	sm.startSync()
+	require.Same(t, withholder, sm.syncPeer)
+	forkedHeader := block.MsgBlock().Header
+	forkedHeader.MerkleRoot[0] ^= 1
+	require.True(t, solveTestBlock(&forkedHeader, &params))
+	headers := wire.NewMsgHeaders()
+	require.NoError(t, headers.AddBlockHeader(&forkedHeader))
+	sm.handleHeadersMsg(&headersMsg{headers: headers, peer: withholder})
+	sm.handleDonePeerMsg(withholder)
+	require.Nil(t, sm.syncPeer)
+	require.True(t, sm.ibdMode)
+
+	sm.handleBlockMsg(&blockMsg{block: block, peer: other})
+	require.Equal(t, int32(1), sm.chain.BestSnapshot().Height)
+	_, headerHeight := sm.chain.BestHeader()
+	require.Equal(t, int32(1), headerHeight)
+	require.Equal(t, int32(0), sm.chain.BestChainHeaderForkHeight())
+	require.False(t, sm.ibdMode)
+	require.Nil(t, sm.syncPeer)
+
+	nextInv := wire.NewMsgInv()
+	require.NoError(t, nextInv.AddInvVect(wire.NewInvVect(
+		wire.InvTypeWitnessBlock, blocks[1].Hash(),
+	)))
+	sm.handleInvMsg(&invMsg{inv: nextInv, peer: other})
+	require.Contains(t, sm.peerStates[other].requestedBlocks,
+		*blocks[1].Hash())
+	sm.handleBlockMsg(&blockMsg{block: blocks[1], peer: other})
+	require.Equal(t, int32(2), sm.chain.BestSnapshot().Height)
+	require.False(t, sm.ibdMode)
+}
+
 // TestExpiredIBDBlockRequestRotatesSyncPeer checks that a peer which stops
 // serving a requested header block cannot retain the sync slot indefinitely.
 func TestExpiredIBDBlockRequestRotatesSyncPeer(t *testing.T) {
