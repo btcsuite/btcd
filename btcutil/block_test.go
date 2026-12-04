@@ -248,6 +248,26 @@ func TestNewBlockFromBlockAndBytes(t *testing.T) {
 	}
 }
 
+// TestTransactionsAfterTx makes sure Transactions hands out the right cached
+// tx bytes when some of the txs were already wrapped through Tx.
+func TestTransactionsAfterTx(t *testing.T) {
+	b := btcutil.NewBlock(&Block100000)
+	if _, err := b.Bytes(); err != nil {
+		t.Fatalf("Bytes: %v", err)
+	}
+	if _, err := b.Tx(0); err != nil {
+		t.Fatalf("Tx: %v", err)
+	}
+
+	for i, tx := range b.Transactions() {
+		want := Block100000.Transactions[i].TxHash()
+		if !tx.Hash().IsEqual(&want) {
+			t.Fatalf("tx %d hash: got %v, want %v", i,
+				tx.Hash(), want)
+		}
+	}
+}
+
 // TestBlockErrors tests the error paths for the Block API.
 func TestBlockErrors(t *testing.T) {
 	// Ensure out of range errors are as expected.
