@@ -150,6 +150,9 @@ type headerNode struct {
 // about a peer.
 type peerSyncState struct {
 	syncCandidate   bool
+	invDrivenSync   bool
+	lastInvBlock    *chainhash.Hash
+	lastInvFull     bool
 	requestQueue    []*wire.InvVect
 	requestedTxns   map[chainhash.Hash]struct{}
 	requestedBlocks map[chainhash.Hash]struct{}
@@ -204,6 +207,7 @@ type SyncManager struct {
 	requestedTxns    map[chainhash.Hash]inFlightRequest
 	requestedBlocks  map[chainhash.Hash]inFlightRequest
 	syncPeer         *peerpkg.Peer
+	headerSource     *peerpkg.Peer
 	peerStates       map[*peerpkg.Peer]*peerSyncState
 	lastProgressTime time.Time
 
@@ -371,6 +375,10 @@ func (sm *SyncManager) startSync() {
 
 	sm.syncPeer = bestPeer
 	sm.ibdMode = true
+	state := sm.peerStates[bestPeer]
+	state.invDrivenSync = false
+	state.lastInvBlock = nil
+	state.lastInvFull = false
 
 	// Reset the last progress time now that we have a non-nil
 	// syncPeer to avoid instantly detecting it as stalled in the
@@ -379,7 +387,35 @@ func (sm *SyncManager) startSync() {
 
 	log.Infof("Syncing to block height %d from peer %v",
 		sm.syncPeer.LastBlock(), sm.syncPeer.Addr())
+	// The best header branch belongs to another peer or survived a restart.
+	// Ask this peer for inventory from the validated tip instead of asking
+	// it for blocks it never announced. Checkpointed sync still requires
+	// proof from the checkpoint header.
+	if sm.findNextHeaderCheckpoint(best.Height) == nil &&
+		sm.headerSource != bestPeer {
+
+		sm.startInvDrivenSync(bestPeer)
+		return
+	}
 	sm.fetchHeaderBlocks(sm.syncPeer)
+}
+
+// startInvDrivenSync requests the selected peer's own branch from the
+// validated tip after the last checkpoint.
+func (sm *SyncManager) startInvDrivenSync(peer *peerpkg.Peer) {
+	state := sm.peerStates[peer]
+	if state == nil || state.invDrivenSync {
+		return
+	}
+	locator, err := sm.chain.LatestBlockLocator()
+	if err != nil {
+		log.Errorf("Failed to get block locator for the latest block: %v", err)
+		return
+	}
+	state.invDrivenSync = true
+	state.lastInvBlock = nil
+	state.lastInvFull = false
+	peer.PushGetBlocksMsg(locator, &zeroHash)
 }
 
 // isSyncCandidate returns whether or not the peer is a candidate to consider
@@ -826,6 +862,7 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 
 	// Process the block to include validation, best chain selection, orphan
 	// handling, etc.
+	prevHeaderHash, prevHeaderHeight := sm.chain.BestHeader()
 	_, isOrphan, err := sm.chain.ProcessBlock(bmsg.block, behaviorFlags)
 	if err != nil {
 		// When the error is a rule error, it means the block was simply
@@ -849,6 +886,12 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 		code, reason := mempool.ErrToRejectErr(err)
 		peer.PushRejectMsg(wire.CmdBlock, code, reason, blockHash, false)
 		return
+	}
+	headerHash, headerHeight := sm.chain.BestHeader()
+	if headerHeight != prevHeaderHeight ||
+		!headerHash.IsEqual(&prevHeaderHash) {
+
+		sm.headerSource = peer
 	}
 
 	// Meta-data about the new block this peer is reporting. We use this
@@ -908,6 +951,39 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 	if !sm.ibdMode {
 		if err := sm.chain.FlushUtxoCache(blockchain.FlushPeriodic); err != nil {
 			log.Errorf("Error while flushing the blockchain cache: %v", err)
+		}
+		return
+	}
+	if sm.findNextHeaderCheckpoint(sm.chain.BestSnapshot().Height) == nil &&
+		sm.headerSource != sm.syncPeer && !state.invDrivenSync {
+
+		sm.startInvDrivenSync(sm.syncPeer)
+		return
+	}
+	if state.invDrivenSync {
+		best := sm.chain.BestSnapshot()
+		if len(state.requestedBlocks) != 0 {
+			return
+		}
+		if state.lastInvBlock != nil &&
+			(state.lastInvFull || best.Height < peer.LastBlock()) {
+
+			locator := sm.chain.BlockLocatorFromHash(state.lastInvBlock)
+			peer.PushGetBlocksMsg(locator, &zeroHash)
+			state.lastInvBlock = nil
+			state.lastInvFull = false
+			if best.Height >= peer.LastBlock() {
+				sm.ibdMode = false
+				sm.syncPeer = nil
+			}
+			return
+		}
+		if best.Height >= peer.LastBlock() {
+			sm.ibdMode = false
+			sm.syncPeer = nil
+			state.invDrivenSync = false
+			state.lastInvBlock = nil
+			state.lastInvFull = false
 		}
 		return
 	}
@@ -1041,12 +1117,11 @@ func (sm *SyncManager) buildBlockRequest(peer *peerpkg.Peer) *wire.MsgGetData {
 	return gdmsg
 }
 
-// handleHeadersMsg handles block header messages from all peers.  Headers are
-// requested when performing the ibd and are propagated by peers once the ibd
-// is complete.
+// handleHeadersMsg handles block header messages from all peers. Headers are
+// requested when performing IBD and after inventory before a checkpoint.
 func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	peer := hmsg.peer
-	_, exists := sm.peerStates[peer]
+	state, exists := sm.peerStates[peer]
 	if !exists {
 		log.Warnf("Received headers message from unknown peer %s", peer)
 		return
@@ -1054,11 +1129,20 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	if sm.ibdMode && peer != sm.syncPeer {
 		return
 	}
+	if sm.ibdMode && state.invDrivenSync {
+		return
+	}
 
 	// Nothing to do for an empty headers message.
 	msg := hmsg.headers
 	numHeaders := len(msg.Headers)
 	if numHeaders == 0 {
+		if sm.ibdMode && sm.headerSource != peer &&
+			sm.findNextHeaderCheckpoint(
+				sm.chain.BestSnapshot().Height) == nil {
+
+			sm.startInvDrivenSync(peer)
+		}
 		return
 	}
 
@@ -1068,6 +1152,12 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 			blockHeader, blockchain.BFNone, false,
 		)
 		if err != nil {
+			bestHash, bestHeight := sm.chain.BestHeader()
+			if bestHeight != prevBestHeight ||
+				!bestHash.IsEqual(&prevBestHash) {
+
+				sm.headerSource = peer
+			}
 			log.Warnf("Received block header from peer %v "+
 				"failed header verification -- disconnecting",
 				peer.Addr())
@@ -1079,9 +1169,19 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	}
 
 	bestHash, bestHeight := sm.chain.BestHeader()
+	bestAdvanced := bestHeight != prevBestHeight ||
+		!bestHash.IsEqual(&prevBestHash)
+	if bestAdvanced {
+		sm.headerSource = peer
+	}
 	if sm.ibdMode {
-		bestAdvanced := bestHeight != prevBestHeight ||
-			!bestHash.IsEqual(&prevBestHash)
+		if !bestAdvanced && sm.headerSource != peer &&
+			sm.findNextHeaderCheckpoint(
+				sm.chain.BestSnapshot().Height) == nil {
+
+			sm.startInvDrivenSync(peer)
+			return
+		}
 
 		// Update the last progress time to prevent the stall handler
 		// from disconnecting the sync peer during header download.
@@ -1133,6 +1233,18 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	}
 
 	bestHeaderHash, bestHeaderHeight := sm.chain.BestHeader()
+	if sm.headerSource != peer &&
+		sm.findNextHeaderCheckpoint(
+			sm.chain.BestSnapshot().Height) == nil {
+
+		if sm.syncPeer == nil || sm.syncPeer == peer {
+			sm.syncPeer = peer
+			sm.ibdMode = true
+			sm.lastProgressTime = time.Now()
+			sm.startInvDrivenSync(peer)
+		}
+		return
+	}
 	log.Infof("downloaded headers to %v(%v) from peer %v "+
 		"-- now fetching blocks",
 		bestHeaderHash, bestHeaderHeight, hmsg.peer.String())
@@ -1250,10 +1362,21 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	lastBlock := -1
 	invVects := imsg.inv.InvList
 	for i := len(invVects) - 1; i >= 0; i-- {
-		if invVects[i].Type == wire.InvTypeBlock {
+		if invVects[i].Type == wire.InvTypeBlock ||
+			invVects[i].Type == wire.InvTypeWitnessBlock {
 			lastBlock = i
 			break
 		}
+	}
+	if state.invDrivenSync && lastBlock >= 0 {
+		if !sm.ibdMode && sm.syncPeer == nil {
+			sm.syncPeer = peer
+			sm.ibdMode = true
+			sm.lastProgressTime = time.Now()
+		}
+		hash := invVects[lastBlock].Hash
+		state.lastInvBlock = &hash
+		state.lastInvFull = len(invVects) >= wire.MaxBlocksPerMsg
 	}
 
 	// If this inv contains a block announcement, and this isn't coming from
@@ -1328,9 +1451,11 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 		// Do not fetch block inventory before the final checkpoint is
 		// connected, even if the selected peer ended IBD at an earlier one.
-		if sm.ibdMode && !current || checkpointPending &&
-			(iv.Type == wire.InvTypeBlock ||
-				iv.Type == wire.InvTypeWitnessBlock) {
+		blockInv := iv.Type == wire.InvTypeBlock ||
+			iv.Type == wire.InvTypeWitnessBlock
+		if sm.ibdMode && !current &&
+			(!state.invDrivenSync || !blockInv) ||
+			checkpointPending && blockInv {
 
 			continue
 		}

@@ -55,12 +55,12 @@ func TestSyncPeerLossKeepsIBDForMissingHeaderBlocks(t *testing.T) {
 		Bits:       params.PowLimitBits,
 	}
 	require.True(t, solveTestBlock(&header, &params))
-	_, err := sm.chain.ProcessBlockHeader(&header, blockchain.BFNone, false)
-	require.NoError(t, err)
 	hash := header.BlockHash()
 
-	stalled := newSyncCandidate(t, sm, 2)
-	sm.startSync()
+	stalled := startIBD(t, sm, 2)
+	headers := wire.NewMsgHeaders()
+	require.NoError(t, headers.AddBlockHeader(&header))
+	sm.handleHeadersMsg(&headersMsg{headers: headers, peer: stalled})
 	require.Same(t, stalled, sm.syncPeer)
 	require.Contains(t, sm.peerStates[stalled].requestedBlocks, hash)
 	sm.handleDonePeerMsg(stalled)
@@ -79,6 +79,9 @@ func TestSyncPeerLossKeepsIBDForMissingHeaderBlocks(t *testing.T) {
 	honest := newSyncCandidate(t, sm, 2)
 	sm.startSync()
 	require.Same(t, honest, sm.syncPeer)
+	require.True(t, sm.peerStates[honest].invDrivenSync)
+	require.NotContains(t, sm.peerStates[honest].requestedBlocks, hash)
+	sm.handleInvMsg(&invMsg{inv: inv, peer: honest})
 	require.Contains(t, sm.peerStates[honest].requestedBlocks, hash)
 	require.NotContains(t, sm.peerStates[withholder].requestedBlocks, hash)
 }
@@ -101,12 +104,12 @@ func TestExpiredIBDBlockRequestRotatesSyncPeer(t *testing.T) {
 		Bits:       params.PowLimitBits,
 	}
 	require.True(t, solveTestBlock(&header, &params))
-	_, err := sm.chain.ProcessBlockHeader(&header, blockchain.BFNone, false)
-	require.NoError(t, err)
 	hash := header.BlockHash()
 
-	withholder := newSyncCandidate(t, sm, 2)
-	sm.startSync()
+	withholder := startIBD(t, sm, 2)
+	headers := wire.NewMsgHeaders()
+	require.NoError(t, headers.AddBlockHeader(&header))
+	sm.handleHeadersMsg(&headersMsg{headers: headers, peer: withholder})
 	require.Same(t, withholder, sm.syncPeer)
 	require.Contains(t, sm.peerStates[withholder].requestedBlocks, hash)
 	honest := newSyncCandidate(t, sm, 2)
@@ -123,6 +126,13 @@ func TestExpiredIBDBlockRequestRotatesSyncPeer(t *testing.T) {
 	}
 	sm.handleDonePeerMsg(withholder)
 	require.Same(t, honest, sm.syncPeer)
+	require.True(t, sm.peerStates[honest].invDrivenSync)
+	require.NotContains(t, sm.peerStates[honest].requestedBlocks, hash)
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(
+		wire.NewInvVect(wire.InvTypeWitnessBlock, &hash),
+	))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: honest})
 	require.Contains(t, sm.peerStates[honest].requestedBlocks, hash)
 }
 

@@ -679,8 +679,7 @@ func generateTestBlocks(
 //
 // The "stalled sync peer recovery" case tests recovery mid-block-download: a
 // sync peer stops responding after some blocks, handleStallSample detects the
-// inactivity, the stalled peer is disconnected, and a replacement peer
-// finishes IBD.
+// inactivity, and a replacement peer advertises and serves its own branch.
 //
 // The "stall mid headers then stall on blocks" case combines both failure
 // modes: one peer stalls during headers (peer 2 takes over and finishes
@@ -997,6 +996,15 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	// Verify that the replacement peer re-requested the exact same
 	// blocks that were outstanding from the stalled peer.
 	replacementState := sm.peerStates[replacementPeer]
+	require.True(t, replacementState.invDrivenSync)
+	require.Empty(t, replacementState.requestedBlocks)
+	inv := wire.NewMsgInv()
+	for _, block := range blocks[stallAfter:] {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: replacementPeer})
 	require.Equal(t, len(stalledRequested),
 		len(replacementState.requestedBlocks),
 		"replacement peer should request same number of blocks")
@@ -1112,9 +1120,8 @@ func syncStalledHeaderRecovery(t *testing.T, sm *SyncManager,
 	require.Equal(t, wantRequested, replacementState.requestedBlocks)
 }
 
-// TestStartSyncBlockFallback verifies the startSync fallback path where
-// headers are already caught up but the block chain lags behind.  In this
-// case startSync should skip header download and directly request blocks.
+// TestStartSyncBlockFallback verifies that a peer can supply blocks when
+// stored headers are ahead of the validated chain, with no known source.
 func TestStartSyncBlockFallback(t *testing.T) {
 	t.Parallel()
 
@@ -1150,8 +1157,17 @@ func TestStartSyncBlockFallback(t *testing.T) {
 
 	require.NotNil(t, sm.syncPeer,
 		"sync peer should be set for block download")
-	require.NotEmpty(t, sm.requestedBlocks,
-		"blocks should be requested via fetchHeaderBlocks")
+	require.True(t, sm.peerStates[syncPeer].invDrivenSync)
+	require.Empty(t, sm.requestedBlocks,
+		"stored headers should not be attributed to the new peer")
+	inv := wire.NewMsgInv()
+	for _, block := range blocks {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: syncPeer})
+	require.Len(t, sm.requestedBlocks, numBlocks)
 }
 
 // TestStallNoDisconnectAtSameHeight verifies that handleStallSample does
