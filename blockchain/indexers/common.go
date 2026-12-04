@@ -34,7 +34,10 @@ type NeedsInputser interface {
 
 // FastBuilder builds an index after the manager catches up earlier indexes.
 // It persists the tip of anything it builds and returns without changing the
-// index when a fast build is not needed.
+// index when a fast build is not needed.  An index whose NeedsFastBuild
+// returns true has no initialized tip to roll back block by block, so
+// Manager.Init skips tip rollback for it; NeedsFastBuild may be called more
+// than once during Manager.Init.
 type FastBuilder interface {
 	NeedsFastBuild(chain *blockchain.BlockChain) (bool, error)
 	FastBuild(chain *blockchain.BlockChain, interrupt <-chan struct{}) error

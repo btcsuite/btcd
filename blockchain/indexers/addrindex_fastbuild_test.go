@@ -53,6 +53,11 @@ func (db *failAddrViewDB) View(func(database.Tx) error) error {
 	return db.err
 }
 
+// Flush satisfies addrBuildDBFlusher so NeedsFastBuild reaches db.View.
+func (db *failAddrViewDB) Flush() error {
+	return nil
+}
+
 // TestAddrIndexFastBuildFailureLog ensures a failed fast build directs the
 // user to drop and retry the index while an expected interrupt remains quiet.
 func TestAddrIndexFastBuildFailureLog(t *testing.T) {
@@ -92,13 +97,14 @@ func TestAddrIndexFastBuildFailureLog(t *testing.T) {
 			err := idx.FastBuild(nil, nil)
 			require.ErrorIs(t, err, test.err, "FastBuild")
 
-			// 2. Check that only failures log an error and advice.
+			// 2. Check that only failures log an error and advice
+			// suggesting a restart first before dropping the index.
 			logged := logBuf.String()
 			gotFailure := strings.Contains(logged,
 				"Address index fast build failed")
 			gotAdvice := strings.Contains(logged,
-				"--dropaddrindex") &&
-				strings.Contains(logged, "--addrindex")
+				"Restart btcd with --addrindex to resume") &&
+				strings.Contains(logged, "--dropaddrindex")
 			require.Equal(t, test.wantAdvice, gotFailure,
 				"failure logged: %q", logged)
 			require.Equal(t, test.wantAdvice, gotAdvice,

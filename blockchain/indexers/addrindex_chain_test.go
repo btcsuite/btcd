@@ -191,18 +191,20 @@ func (db *interruptAddrWriteDB) Flush() error {
 }
 
 // interruptBuild runs a fast build and interrupts its write pass after it
-// commits the number of database transactions given by updates.  It requires
-// the build to return errInterruptRequested after exactly that many database
-// transactions and to leave its staging in place.
+// writes the unfinished marker plus the number of shard write database
+// transactions given by updates.  It requires the build to return
+// errInterruptRequested after exactly that many database transactions and to
+// leave both its unfinished marker and staging in place.
 func (c *addrIndexTestChain) interruptBuild(t *testing.T, updates int) {
 	t.Helper()
 	db := &interruptAddrWriteDB{
-		DB: c.db, interrupt: make(chan struct{}), remaining: updates,
+		DB: c.db, interrupt: make(chan struct{}), remaining: updates + 1,
 	}
 	idx := NewAddrIndexWithDataDir(db, &chaincfg.MainNetParams, c.rootDir)
 	require.ErrorIs(t, idx.FastBuild(c.chain, db.interrupt),
 		errInterruptRequested)
 	require.Zero(t, db.remaining)
+	requireAddrFastBuildMarker(t, c.db, true)
 	stagingDir := filepath.Join(
 		c.rootDir, addrIndexBuildDirName, "staging",
 	)
@@ -345,9 +347,10 @@ func TestAddrIndexFastBuildResumeAfterChainGrowth(t *testing.T) {
 	require.NoError(t, manager.createIndexes())
 	c.connect(t, txIdx, 0, firstTarget)
 
-	// 2. Build, but cut it off after the first DB write.
+	// 2. Build, but cut it off after the unfinished marker and the first
+	// shard write transaction.
 	db := &interruptAddrWriteDB{
-		DB: c.db, interrupt: make(chan struct{}), remaining: 1,
+		DB: c.db, interrupt: make(chan struct{}), remaining: 2,
 	}
 	interrupted := NewAddrIndexWithDataDir(
 		db, &chaincfg.MainNetParams, c.rootDir,
@@ -356,6 +359,8 @@ func TestAddrIndexFastBuildResumeAfterChainGrowth(t *testing.T) {
 		c.chain, chunkSize, db.interrupt,
 	)
 	require.ErrorIs(t, err, errInterruptRequested)
+	requireAddrFastBuildMarker(t, c.db, true)
+	require.NotEmpty(t, readAddrIndexTestBucket(t, c.db))
 
 	// Check that staging says all 500 blocks were scanned.
 	stagingDir := filepath.Join(

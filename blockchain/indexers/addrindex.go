@@ -645,25 +645,11 @@ func (idx *AddrIndex) NeedsInputs() bool {
 	return true
 }
 
-// Init removes staging after a completed build is durable.
+// Init removes leftover staging once an initialized address index is durable.
 //
 // This is part of the Indexer interface.
 func (idx *AddrIndex) Init() error {
-	state, err := idx.loadAddrBuildState()
-	if err != nil || state == nil {
-		return err
-	}
-	completed := state.tipHeight == state.manifest.TargetHeight &&
-		state.tipHash.IsEqual(&state.manifest.TargetHash)
-	if !completed {
-		return nil
-	}
-
-	if err := flushAddrIndexDB(idx.db); err != nil {
-		return err
-	}
-	log.Infof("Removing completed address index build staging")
-	return removeAddrIndexBuildDir(idx.dataDir)
+	return idx.cleanLeftoverBuildStaging()
 }
 
 // Key returns the database key to use for the index as a byte slice.
@@ -987,8 +973,9 @@ func (idx *AddrIndex) UnconfirmedTxnsForAddress(addr address.Address) []*btcutil
 }
 
 // NewAddrIndex returns a new address index that uses incremental catchup.  It
-// does not look for fast build staging, so it must not open a database whose
-// address index has an unfinished fast build.
+// does not resume fast builds or manage fast-build staging; initializing it
+// against a database with an unfinished fast-build write pass returns an error
+// from dbFetchIndexerTip.
 //
 // It implements the Indexer interface which plugs into the IndexManager that in
 // turn is used by the blockchain package.  This allows the index to be

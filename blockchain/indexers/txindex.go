@@ -487,24 +487,10 @@ func DropTxIndex(db database.DB, interrupt <-chan struct{}) error {
 func DropTxIndexWithDataDir(db database.DB, dataDir string,
 	interrupt <-chan struct{}) error {
 
-	_, buildExists, err := addrIndexBuildDirExists(dataDir)
-	if err != nil {
+	if err := DropAddrIndexWithDataDir(db, dataDir, interrupt); err != nil {
 		return err
 	}
-	// Fail before changing the index when the database cannot flush, since
-	// staging is only removed after the drop is flushed.
-	if buildExists {
-		if _, err := addrBuildFlusher(db); err != nil {
-			return err
-		}
-	}
-	if err := DropTxIndex(db, interrupt); err != nil {
-		return err
-	}
-	if !buildExists {
-		return removeAddrIndexBuildDeleteDir(dataDir)
-	}
-	return removeAddrIndexBuildStaging(db, dataDir)
+	return dropIndex(db, txIndexKey, txIndexName, interrupt)
 }
 
 // TxIndexInitialized returns true if the tx index has been created previously.

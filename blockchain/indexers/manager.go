@@ -302,6 +302,19 @@ func (m *Manager) Init(chain *blockchain.BlockChain, interrupt <-chan struct{}) 
 			}
 		}
 
+		// A FastBuilder that needs a fast build has no initialized tip
+		// to roll back block by block, and dropStaleBuild already
+		// checked any unfinished build against the main chain.
+		if builder, ok := indexer.(FastBuilder); ok {
+			needed, err := builder.NeedsFastBuild(chain)
+			if err != nil {
+				return err
+			}
+			if needed {
+				continue
+			}
+		}
+
 		// Fetch the current tip for the index.
 		var height int32
 		var hash *chainhash.Hash

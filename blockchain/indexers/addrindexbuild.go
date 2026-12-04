@@ -5,6 +5,7 @@
 package indexers
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -42,12 +43,20 @@ import (
 // puts every level of its layout, so repeating the write pass after a crash
 // gives the same result.
 //
-// Until the build sets the index tip, the index can hold entries from an
-// unfinished write pass, and only the staging shows that the build is
-// unfinished.  So staging is removed only after the database is flushed, both
-// after a build sets the tip and after an index drop.  When the target is no
-// longer in the main chain, Manager.Init drops the index and its staging and
-// the build starts over.
+// Before the write pass writes any entries into the address index bucket, it
+// writes addrFastBuildMarker to the index tips bucket under addrIndexKey and
+// flushes the database.  Because the marker is shorter than a serialized index
+// tip, older btcd versions and NewAddrIndex callers fail in dbFetchIndexerTip
+// instead of silently building on top of partial entries, while dropIndex still
+// removes the index because it only checks that the tip key exists.  Because
+// the database itself durably marks any unfinished write pass, index drops can
+// safely remove staging before dropping the database index without requiring a
+// database flush.  Once the write pass completes, the build overwrites the
+// marker with the real index tip, flushes the database, and removes the
+// staging.  If an older binary dropped and rebuilt the index, Init removes the
+// leftover staging once it flushes the initialized index.  When the target of
+// an unfinished build is no longer in the main chain, Manager.Init drops the
+// index and its staging and the build starts over.
 // -----------------------------------------------------------------------------
 
 const addrIndexBuildDirName = "addrindexbuild"
@@ -55,6 +64,14 @@ const addrIndexBuildDirName = "addrindexbuild"
 // addrBuildScanChunkSize is the number of blocks the scan stages between
 // checkpoints.
 const addrBuildScanChunkSize = 50000
+
+// addrFastBuildMarker is stored in the index tips bucket under addrIndexKey
+// before a fast build writes any entries into the address index bucket, and
+// overwritten with the real index tip once the write pass completes.  It is
+// intentionally shorter than a serialized index tip (chainhash.HashSize+4
+// bytes) so older btcd versions and incremental NewAddrIndex callers fail in
+// dbFetchIndexerTip instead of silently corrupting a partial index.
+var addrFastBuildMarker = []byte("fastbuild")
 
 var _ FastBuilder = (*AddrIndex)(nil)
 var _ staleBuildDropper = (*AddrIndex)(nil)
@@ -103,8 +120,12 @@ func createAddrBuildStager(dataDir string,
 
 // removeAddrIndexBuildDeleteDir removes addrindexbuild.delete, which an
 // interrupted removeAddrIndexBuildDir can leave behind, and syncs the data
-// directory.  It does nothing when addrindexbuild.delete does not exist.
+// directory.  It does nothing when dataDir is empty or addrindexbuild.delete
+// does not exist.
 func removeAddrIndexBuildDeleteDir(dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
 	deleteDir := filepath.Join(dataDir, addrIndexBuildDirName) + ".delete"
 	if _, err := os.Stat(deleteDir); err != nil {
 		if os.IsNotExist(err) {
@@ -121,18 +142,23 @@ func removeAddrIndexBuildDeleteDir(dataDir string) error {
 // removeAddrIndexBuildDir removes the build directory.  It first renames the
 // directory to addrindexbuild.delete, which the next start removes, so a crash
 // during the removal cannot leave a staging directory with some of its files
-// gone.
+// gone.  It does nothing when dataDir is empty or neither directory exists.
 func removeAddrIndexBuildDir(dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
 	buildDir := filepath.Join(dataDir, addrIndexBuildDirName)
 	deleteDir := buildDir + ".delete"
 	if err := removeAddrIndexBuildDeleteDir(dataDir); err != nil {
 		return err
 	}
 	if err := os.Rename(buildDir, deleteDir); err != nil {
-		if !os.IsNotExist(err) {
-			return err
+		if os.IsNotExist(err) {
+			return nil
 		}
-	} else if err := syncAddrBuildDir(dataDir); err != nil {
+		return err
+	}
+	if err := syncAddrBuildDir(dataDir); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(deleteDir); err != nil {
@@ -176,76 +202,169 @@ func flushAddrIndexDB(db database.DB) error {
 	return flusher.Flush()
 }
 
-// addrBuildState holds the manifest in the staging directory and the index
-// tip.
-type addrBuildState struct {
-	manifest  addrBuildManifest
-	tipHash   *chainhash.Hash
-	tipHeight int32
+// dbHasAddrFastBuildMarker reports whether the index tips bucket holds
+// addrFastBuildMarker under addrIndexKey.
+func dbHasAddrFastBuildMarker(dbTx database.Tx) bool {
+	indexesBucket := dbTx.Metadata().Bucket(indexTipsBucketName)
+	if indexesBucket == nil {
+		return false
+	}
+	return bytes.Equal(indexesBucket.Get(addrIndexKey), addrFastBuildMarker)
 }
 
-// loadAddrBuildState returns the manifest in the staging directory and the
-// index tip, or nil when there is no data directory or no staging.  It first
-// finishes an interrupted removal of the build directory, and it removes a
-// build directory that has no staging directory.  An invalid manifest is an
-// error.
-func (idx *AddrIndex) loadAddrBuildState() (*addrBuildState, error) {
+// dbPutAddrFastBuildMarker stores addrFastBuildMarker under addrIndexKey in the
+// index tips bucket.
+func dbPutAddrFastBuildMarker(dbTx database.Tx) error {
+	indexesBucket := dbTx.Metadata().Bucket(indexTipsBucketName)
+	return indexesBucket.Put(addrIndexKey, addrFastBuildMarker)
+}
+
+// dbAddrIndexInitialized reports whether the address index has an initialized
+// tip (neither uninitialized at height -1 nor marked with
+// addrFastBuildMarker).
+func dbAddrIndexInitialized(dbTx database.Tx) (bool, error) {
+	if dbHasAddrFastBuildMarker(dbTx) {
+		return false, nil
+	}
+	_, height, err := dbFetchIndexerTip(dbTx, addrIndexKey)
+	if err != nil {
+		return false, err
+	}
+	return height >= 0, nil
+}
+
+// markAddrBuildUnfinished durably marks the address index tip as an unfinished
+// fast build before any entries are written to the address index bucket.
+func markAddrBuildUnfinished(db database.DB) error {
+	err := db.Update(func(dbTx database.Tx) error {
+		return dbPutAddrFastBuildMarker(dbTx)
+	})
+	if err != nil {
+		return err
+	}
+	return flushAddrIndexDB(db)
+}
+
+// hasUnfinishedFastBuild reports whether the database holds
+// addrFastBuildMarker for the address index.
+func (idx *AddrIndex) hasUnfinishedFastBuild() (bool, error) {
+	var unfinished bool
+	err := idx.db.View(func(dbTx database.Tx) error {
+		unfinished = dbHasAddrFastBuildMarker(dbTx)
+		return nil
+	})
+	return unfinished, err
+}
+
+// fastBuildEnabled reports whether the address index has a staging data
+// directory and a database that supports flushing pending writes.
+func (idx *AddrIndex) fastBuildEnabled() bool {
 	if idx.dataDir == "" {
-		return nil, nil
+		return false
+	}
+	_, err := addrBuildFlusher(idx.db)
+	return err == nil
+}
+
+// cleanLeftoverBuildStaging finishes any interrupted staging removal, removes
+// an unpublished build directory that has no staging subdirectory, and removes
+// leftover staging once an initialized address index is durable.
+func (idx *AddrIndex) cleanLeftoverBuildStaging() error {
+	if idx.dataDir == "" {
+		return nil
 	}
 	if err := removeAddrIndexBuildDeleteDir(idx.dataDir); err != nil {
-		return nil, err
+		return err
 	}
 	buildDir, exists, err := addrIndexBuildDirExists(idx.dataDir)
 	if err != nil || !exists {
-		return nil, err
+		return err
 	}
 
 	stagingDir := filepath.Join(buildDir, "staging")
 	if _, err := os.Stat(stagingDir); err != nil {
 		if os.IsNotExist(err) {
-			return nil, removeAddrIndexBuildDir(idx.dataDir)
+			return removeAddrIndexBuildDir(idx.dataDir)
 		}
-		return nil, err
-	}
-	manifest, ok := readAddrBuildManifest(stagingDir)
-	if !ok {
-		return nil, fmt.Errorf("address index build checkpoint is " +
-			"invalid, drop the address index before restarting " +
-			"the build")
+		return err
 	}
 
-	state := &addrBuildState{manifest: manifest}
+	var initialized bool
 	err = idx.db.View(func(dbTx database.Tx) error {
-		var err error
-		state.tipHash, state.tipHeight, err = dbFetchIndexerTip(
-			dbTx, addrIndexKey,
-		)
-		return err
+		var fetchErr error
+		initialized, fetchErr = dbAddrIndexInitialized(dbTx)
+		return fetchErr
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || !initialized {
+		return err
 	}
-	return state, nil
+
+	flusher, err := addrBuildFlusher(idx.db)
+	if err != nil {
+		log.Warnf("Skipping removal of leftover address index build "+
+			"staging: %v", err)
+		return nil
+	}
+	if err := flusher.Flush(); err != nil {
+		return err
+	}
+	log.Infof("Removing address index build staging")
+	return removeAddrIndexBuildDir(idx.dataDir)
 }
 
 // dropStaleBuild drops the address index and its staging when the build target
-// is no longer in the main chain, and reports whether it dropped them.
-// Manager.Init calls Init first, which removes the staging of a build that set
-// the index tip, so staging for an initialized index is an error.
+// is no longer in the main chain, and reports whether it dropped them.  It
+// returns an error when the database holds an unfinished fast-build marker
+// without staging on disk.  Databases that do not implement Flush skip stale
+// build drops so scan-only staging falls back cleanly to incremental catchup
+// while an unfinished write-pass marker still fails in dbFetchIndexerTip.
 func (idx *AddrIndex) dropStaleBuild(chain *blockchain.BlockChain,
 	interrupt <-chan struct{}) (bool, error) {
 
-	state, err := idx.loadAddrBuildState()
-	if err != nil || state == nil {
+	if !idx.fastBuildEnabled() {
+		return false, nil
+	}
+
+	var (
+		initialized bool
+		unfinished  bool
+	)
+	err := idx.db.View(func(dbTx database.Tx) error {
+		unfinished = dbHasAddrFastBuildMarker(dbTx)
+		if unfinished {
+			return nil
+		}
+		var fetchErr error
+		initialized, fetchErr = dbAddrIndexInitialized(dbTx)
+		return fetchErr
+	})
+	if err != nil || initialized {
 		return false, err
 	}
-	if state.tipHeight != -1 {
-		return false, fmt.Errorf("address index build staging exists " +
-			"for an initialized address index, drop the address " +
-			"index before restarting the build")
+
+	stagingDir := filepath.Join(
+		idx.dataDir, addrIndexBuildDirName, "staging",
+	)
+	_, err = os.Stat(stagingDir)
+	if os.IsNotExist(err) {
+		if unfinished {
+			return false, fmt.Errorf("address index has an " +
+				"unfinished fast build without staging, drop " +
+				"the address index before restarting the build")
+		}
+		return false, nil
 	}
-	if addrBuildOnMainChain(chain, &state.manifest) {
+	if err != nil {
+		return false, err
+	}
+
+	manifest, ok := readAddrBuildManifest(stagingDir)
+	if !ok {
+		return false, fmt.Errorf("address index build checkpoint is " +
+			"invalid, drop the address index before restarting " +
+			"the build")
+	}
+	if addrBuildOnMainChain(chain, &manifest) {
 		return false, nil
 	}
 
@@ -296,6 +415,15 @@ func (idx *AddrIndex) buildAddrIndexRecords(
 	_, err := os.Stat(stagingDir)
 	switch {
 	case os.IsNotExist(err):
+		unfinished, err := idx.hasUnfinishedFastBuild()
+		if err != nil {
+			return nil, addrBuildManifest{}, err
+		}
+		if unfinished {
+			return nil, addrBuildManifest{}, fmt.Errorf(
+				"address index has an unfinished fast build " +
+					"without staging")
+		}
 		manifest = addrBuildManifest{
 			Completed:    -1,
 			TargetHeight: targetHeight,
@@ -383,6 +511,13 @@ func (idx *AddrIndex) buildAddrIndexFromChain(
 		return chainhash.Hash{}, 0, err
 	}
 
+	if interruptRequested(interrupt) {
+		return chainhash.Hash{}, 0, errInterruptRequested
+	}
+	if err := markAddrBuildUnfinished(idx.db); err != nil {
+		return chainhash.Hash{}, 0, err
+	}
+
 	log.Infof("Writing address index into the database")
 	err = idx.writeAddrIndexToDB(
 		stager, blockIDs, addrBuildWriteBatchBytes, interrupt,
@@ -422,22 +557,23 @@ func (idx *AddrIndex) fetchAddrBlockIDs(chain *blockchain.BlockChain,
 }
 
 // NeedsFastBuild reports whether the address index has a data directory to
-// stage a fast build in and is uninitialized, which holds for a new index and
-// for an index with an unfinished fast build.
+// stage a fast build in, a database that can flush pending writes, and an
+// uninitialized or unfinished address index.  Databases that do not implement
+// Flush fall back to normal incremental catchup.
 func (idx *AddrIndex) NeedsFastBuild(
 	chain *blockchain.BlockChain) (bool, error) {
 
-	if idx.dataDir == "" {
+	if !idx.fastBuildEnabled() {
 		return false, nil
 	}
 
-	var tipHeight int32
+	var initialized bool
 	err := idx.db.View(func(dbTx database.Tx) error {
-		var err error
-		_, tipHeight, err = dbFetchIndexerTip(dbTx, addrIndexKey)
-		return err
+		var fetchErr error
+		initialized, fetchErr = dbAddrIndexInitialized(dbTx)
+		return fetchErr
 	})
-	return err == nil && tipHeight == -1, err
+	return err == nil && !initialized, err
 }
 
 // FastBuild builds an uninitialized address index from the main chain, as
@@ -452,9 +588,10 @@ func (idx *AddrIndex) FastBuild(chain *blockchain.BlockChain,
 		}
 
 		log.Errorf("Address index fast build failed: %v", err)
-		log.Errorf("Run btcd with --dropaddrindex to remove the " +
-			"failed address index, then restart with --addrindex " +
-			"to try again")
+		log.Errorf("Restart btcd with --addrindex to resume from " +
+			"the last checkpoint. If restarting still fails, " +
+			"run btcd with --dropaddrindex and then restart " +
+			"with --addrindex to rebuild")
 	}()
 
 	needed, err := idx.NeedsFastBuild(chain)
@@ -462,16 +599,9 @@ func (idx *AddrIndex) FastBuild(chain *blockchain.BlockChain,
 		return err
 	}
 
-	// Fail before staging exists when the database cannot flush, since
-	// staging is only removed after the tip is flushed.
-	if _, err := addrBuildFlusher(idx.db); err != nil {
-		return err
-	}
-
-	log.Warnf("Older btcd versions cannot detect a partially built " +
-		"address index and will silently corrupt it. If this build " +
-		"is interrupted, drop the index with --dropaddrindex before " +
-		"downgrading btcd")
+	log.Warnf("Older btcd versions cannot resume an interrupted " +
+		"address index fast build and will fail to start until the " +
+		"index is dropped with --dropaddrindex")
 
 	builtHash, builtHeight, err := idx.buildAddrIndexFromChain(
 		chain, addrBuildScanChunkSize, interrupt,
@@ -489,7 +619,7 @@ func (idx *AddrIndex) FastBuild(chain *blockchain.BlockChain,
 		return err
 	}
 
-	// Staging shows the build is unfinished until the tip is durable.
+	// Keep staging until the completed index tip is durable on disk.
 	if err := flushAddrIndexDB(idx.db); err != nil {
 		return err
 	}
@@ -497,8 +627,11 @@ func (idx *AddrIndex) FastBuild(chain *blockchain.BlockChain,
 }
 
 // addrIndexBuildDirExists returns the path of the build directory under
-// dataDir and whether it exists.
+// dataDir and whether it exists.  An empty dataDir disables staging.
 func addrIndexBuildDirExists(dataDir string) (string, bool, error) {
+	if dataDir == "" {
+		return "", false, nil
+	}
 	dir := filepath.Join(dataDir, addrIndexBuildDirName)
 	_, err := os.Stat(dir)
 	if err == nil {
@@ -516,36 +649,21 @@ func AddrIndexFastBuildDir(dataDir string) (string, bool) {
 	return dir, exists
 }
 
-// DropAddrIndexWithDataDir drops the address index and removes fast-build
-// staging from dataDir.
+// DropAddrIndexWithDataDir removes fast-build staging from dataDir (when
+// configured) and drops the address index.  Because addrFastBuildMarker is
+// flushed before any fast-build entries are written to the address index,
+// removing staging before the database drop is crash-safe and requires no
+// database Flush.  An empty dataDir drops only the database index.
 func DropAddrIndexWithDataDir(db database.DB, dataDir string,
 	interrupt <-chan struct{}) error {
 
-	_, buildExists, err := addrIndexBuildDirExists(dataDir)
-	if err != nil {
-		return err
+	if interruptRequested(interrupt) {
+		return errInterruptRequested
 	}
-	// Fail before changing the index when the database cannot flush, since
-	// staging is only removed after the drop is flushed.
-	if buildExists {
-		if _, err := addrBuildFlusher(db); err != nil {
+	if dataDir != "" {
+		if err := removeAddrIndexBuildDir(dataDir); err != nil {
 			return err
 		}
 	}
-	if err := DropAddrIndex(db, interrupt); err != nil {
-		return err
-	}
-	if !buildExists {
-		return removeAddrIndexBuildDeleteDir(dataDir)
-	}
-	return removeAddrIndexBuildStaging(db, dataDir)
-}
-
-// removeAddrIndexBuildStaging flushes the database and then removes the build
-// directory, so staging is removed only after an index drop is durable.
-func removeAddrIndexBuildStaging(db database.DB, dataDir string) error {
-	if err := flushAddrIndexDB(db); err != nil {
-		return err
-	}
-	return removeAddrIndexBuildDir(dataDir)
+	return DropAddrIndex(db, interrupt)
 }
