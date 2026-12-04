@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/stretchr/testify/require"
 )
 
 // TestThresholdStateStringer tests the stringized output for the
@@ -229,14 +230,15 @@ func TestThresholdStateTransition(t *testing.T) {
 			},
 		},
 
-		// From started, we go to failed if this isn't speed, and the
-		// deployment has ended.
+		// From started, we go to failed if the deployment has
+		// ended without enough votes.
 		{
 			currentState: ThresholdStarted,
 			nextState:    ThresholdFailed,
 
 			checker: &customDeploymentChecker{
-				ended: true,
+				ended:               true,
+				activationThreshold: 1815,
 			},
 		},
 
@@ -318,5 +320,34 @@ func TestThresholdStateTransition(t *testing.T) {
 				"expected %v got %v", i, testCase.nextState,
 				nextState)
 		}
+	}
+}
+
+// TestBIP9TimeoutCountsFinalWindow checks that a deployment can lock in on
+// the same boundary where its timeout is first reached.
+func TestBIP9TimeoutCountsFinalWindow(t *testing.T) {
+	t.Parallel()
+
+	prev := &blockNode{}
+	prev.parent = prev
+	for _, speedy := range []bool{false, true} {
+		checker := &customDeploymentChecker{
+			ended:               true,
+			isSpeedy:            speedy,
+			conditionTrue:       true,
+			activationThreshold: 2,
+		}
+		state, err := thresholdStateTransition(
+			ThresholdStarted, prev, checker, 2,
+		)
+		require.NoError(t, err)
+		require.Equal(t, ThresholdLockedIn, state)
+
+		checker.conditionTrue = false
+		state, err = thresholdStateTransition(
+			ThresholdStarted, prev, checker, 2,
+		)
+		require.NoError(t, err)
+		require.Equal(t, ThresholdFailed, state)
 	}
 }

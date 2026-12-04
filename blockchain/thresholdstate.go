@@ -194,20 +194,8 @@ func thresholdStateTransition(state ThresholdState, prevNode *blockNode,
 		}
 
 	case ThresholdStarted:
-		// The deployment of the rule change fails if it
-		// expires before it is accepted and locked in, but
-		// only if this deployment isn't speedy.
-		if !checker.IsSpeedy() && checker.HasEnded(prevNode) {
-			log.Debugf("Moving from state=%v, to state=%v", state,
-				ThresholdFailed)
-
-			state = ThresholdFailed
-			break
-		}
-
-		// At this point, the rule change is still being voted
-		// on by the miners, so iterate backwards through the
-		// confirmation window to count all of the votes in it.
+		// Count the final window's votes before checking its timeout.
+		// A deployment can still lock in on the boundary where it ends.
 		var count uint32
 		countNode := prevNode
 		for i := int32(0); i < confirmationWindow; i++ {
@@ -233,10 +221,9 @@ func thresholdStateTransition(state ThresholdState, prevNode *blockNode,
 
 			state = ThresholdLockedIn
 
-		// If this is a speedy deployment, we didn't meet the
-		// threshold above, and the deployment has expired, then
-		// we transition to failed.
-		case checker.IsSpeedy() && checker.HasEnded(prevNode):
+		// The deployment fails only if the final window did not
+		// lock it in before the timeout.
+		case checker.HasEnded(prevNode):
 			log.Debugf("Moving from state=%v, to state=%v", state,
 				ThresholdFailed)
 
