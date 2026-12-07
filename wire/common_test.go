@@ -708,12 +708,27 @@ func TestVarBytesOverflowErrors(t *testing.T) {
 
 }
 
-// TestRandomUint64 checks that the OS random source can produce a nonce.
+// TestRandomUint64 checks that the OS random source can produce nonces
+// and catches a source stuck returning a single value.
 func TestRandomUint64(t *testing.T) {
-	// The OS random source may return any uint64, including zero.
-	if _, err := RandomUint64(); err != nil {
+	first, err := RandomUint64()
+	if err != nil {
 		t.Fatalf("RandomUint64: %v", err)
 	}
+
+	// Individual values and repeats are valid. Only reject a run in
+	// which every draw returns the same value.
+	const draws = 8
+	for i := 1; i < draws; i++ {
+		nonce, err := RandomUint64()
+		if err != nil {
+			t.Fatalf("RandomUint64: %v", err)
+		}
+		if nonce != first {
+			return
+		}
+	}
+	t.Fatalf("RandomUint64 returned the same nonce in all %d draws", draws)
 }
 
 // TestRandomUint64Reader checks that every input byte contributes to the nonce
