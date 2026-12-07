@@ -12,15 +12,15 @@ import (
 )
 
 // The CSV files in testdata are produced by gen_test_vectors.py in
-// https://github.com/SHRINCS/shrincs-bip (commit ab78e53e0973). That
+// https://github.com/SHRINCS/shrincs-bip (commit d1c8fdcb6afe). That
 // repository commits only the SHA-256 fingerprint of each file, so the tests
 // first check that the files here hash to those fingerprints.
 const (
 	keygenVectorsFingerprint = "bb95274a3fdcca72c7743fe0f4336827e62bab92f8" +
 		"a048320edacfc0548f672a"
 
-	signatureVectorsFingerprint = "25e48a0ead2232b13102fb3f91c4fc75ca3400" +
-		"160dc05c94cb48ffbdffa548c4"
+	signatureVectorsFingerprint = "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d4" +
+		"5f1b2f77c2d37f49a9e21c364a"
 
 	// extraVectorsFingerprint guards testdata/reference_extra.csv, which
 	// is generated here rather than taken from the BIP repository.
