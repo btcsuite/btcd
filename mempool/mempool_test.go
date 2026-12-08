@@ -1422,7 +1422,7 @@ func TestAncestorsDescendants(t *testing.T) {
 		*a.Hash(): {}, *b.Hash(): {},
 		*c.Hash(): {}, *d.Hash(): {},
 	}
-	ancestors := ctx.harness.txPool.txAncestors(e, nil)
+	ancestors := ctx.harness.txPool.txAncestors(e)
 	if len(ancestors) != len(expectedAncestors) {
 		ctx.t.Fatalf("expected %d ancestors, got %d",
 			len(expectedAncestors), len(ancestors))
@@ -1440,7 +1440,7 @@ func TestAncestorsDescendants(t *testing.T) {
 		*b.Hash(): {}, *c.Hash(): {},
 		*d.Hash(): {}, *e.Hash(): {},
 	}
-	descendants := ctx.harness.txPool.txDescendants(a, nil)
+	descendants := ctx.harness.txPool.txDescendants(a, nil, 0)
 	if len(descendants) != len(expectedDescendants) {
 		ctx.t.Fatalf("expected %d descendants, got %d",
 			len(expectedDescendants), len(descendants))
