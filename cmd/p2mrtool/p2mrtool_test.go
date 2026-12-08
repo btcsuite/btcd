@@ -285,3 +285,48 @@ func TestSpendSign(t *testing.T) {
 	_, _, err = runTool(args, mainWIF.String()+"\n")
 	require.ErrorContains(t, err, "not for regtest")
 }
+
+// FuzzTreeJSON checks that the tree command never panics on any --tree
+// argument, and that whatever it accepts is a tree whose every printed
+// control block proves its leaf against the printed root.
+func FuzzTreeJSON(f *testing.F) {
+	f.Add(`null`)
+	f.Add(`{"script":"51"}`)
+	f.Add(`[{"script":"51"},{"script":"52","leafVersion":250}]`)
+	f.Add(`[{"script":"51"},[{"script":"52"},{"script":"53"}]]`)
+	f.Add(`[{"script":"51"},{"script":"52"},{"script":"53"}]`)
+	f.Add(`[{"script":""},{"script":"52","leafVersion":193}]`)
+	f.Add(strings.Repeat(`[{"script":"51"},`, 130) + `{"script":"52"}` +
+		strings.Repeat(`]`, 130))
+
+	f.Fuzz(func(t *testing.T, treeJSON string) {
+		stdout, _, err := runTool([]string{
+			"--mainnet", "tree", "--allow-depth-zero",
+			"--tree=" + treeJSON,
+		}, "")
+		if err != nil {
+			return
+		}
+
+		var out treeOutput
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("bad output %q: %v", stdout, err)
+		}
+		root, err := hex.DecodeString(out.MerkleRoot)
+		if err != nil || len(out.Leaves) == 0 {
+			t.Fatalf("bad output %q", stdout)
+		}
+		for _, leaf := range out.Leaves {
+			script, _ := hex.DecodeString(leaf.Script)
+			rawCB, _ := hex.DecodeString(leaf.ControlBlock)
+			cb, err := txscript.ParseP2MRControlBlock(rawCB)
+			if err != nil {
+				t.Fatalf("leaf %+v: %v", leaf, err)
+			}
+			err = txscript.VerifyP2MRLeafCommitment(cb, root, script)
+			if err != nil {
+				t.Fatalf("leaf %+v: %v", leaf, err)
+			}
+		}
+	})
+}
