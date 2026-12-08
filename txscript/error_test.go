@@ -100,6 +100,9 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrCodeSeparator, "ErrCodeSeparator"},
 		{ErrInvalidSigHashSingleIndex, "ErrInvalidSigHashSingleIndex"},
 		{ErrInvalidMerkleRootLen, "ErrInvalidMerkleRootLen"},
+		{ErrP2MRWitnessTooSmall, "ErrP2MRWitnessTooSmall"},
+		{ErrP2MRControlBlockParity, "ErrP2MRControlBlockParity"},
+		{ErrDiscourageP2MRDepthZero, "ErrDiscourageP2MRDepthZero"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 

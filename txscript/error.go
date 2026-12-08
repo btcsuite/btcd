@@ -435,6 +435,23 @@ const (
 	// requested for a Merkle root that is not 32 bytes.
 	ErrInvalidMerkleRootLen
 
+	// ErrP2MRWitnessTooSmall is returned when a P2MR witness, after
+	// removing the annex, has fewer than two elements (a leaf script and a
+	// control block). BIP-360 also fails a two-element witness whose last
+	// element starts with the annex tag.
+	ErrP2MRWitnessTooSmall
+
+	// ErrP2MRControlBlockParity is returned when the low bit of a P2MR
+	// control block's first byte is not 1. BIP-360 requires it to be 1
+	// for every leaf version.
+	ErrP2MRControlBlockParity
+
+	// ErrDiscourageP2MRDepthZero is returned when the
+	// ScriptVerifyDiscourageP2MRDepthZero policy flag is set and a P2MR
+	// output is spent through a depth-zero script tree, whose spends
+	// BIP-360 makes valid without executing the leaf script.
+	ErrDiscourageP2MRDepthZero
+
 	// numErrorCodes is the maximum error code number used in tests.  This
 	// entry MUST be the last entry in the enum.
 	numErrorCodes
@@ -525,6 +542,9 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrCodeSeparator:                       "ErrCodeSeparator",
 	ErrInvalidSigHashSingleIndex:           "ErrInvalidSigHashSingleIndex",
 	ErrInvalidMerkleRootLen:                "ErrInvalidMerkleRootLen",
+	ErrP2MRWitnessTooSmall:                 "ErrP2MRWitnessTooSmall",
+	ErrP2MRControlBlockParity:              "ErrP2MRControlBlockParity",
+	ErrDiscourageP2MRDepthZero:             "ErrDiscourageP2MRDepthZero",
 }
 
 // String returns the ErrorCode as a human-readable name.

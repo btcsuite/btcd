@@ -269,4 +269,21 @@ func checkP2MRConstructionVector(t *testing.T, v p2mrConstructionVector) {
 		controlBlocks[i] = hex.EncodeToString(p2mrTestControlBlock(l))
 	}
 	require.Equal(t, v.Expected.ScriptPathControlBlocks, controlBlocks)
+
+	// Each expected control block parses, re-serializes to the same bytes
+	// and proves that its leaf is committed to by the root.
+	for i, cbHex := range v.Expected.ScriptPathControlBlocks {
+		raw, err := hex.DecodeString(cbHex)
+		require.NoError(t, err)
+
+		cb, err := ParseP2MRControlBlock(raw)
+		require.NoError(t, err)
+		require.Equal(t, raw, cb.ToBytes())
+		require.Equal(t, len(leaves[i].siblings), cb.Depth())
+		require.Equal(t, leaves[i].leaf.LeafVersion, cb.LeafVersion)
+
+		require.NoError(t, VerifyP2MRLeafCommitment(
+			cb, rootHash[:], leaves[i].leaf.Script,
+		))
+	}
 }
