@@ -52,3 +52,27 @@ func TestHandleDecodeScriptP2MR(t *testing.T) {
 			"9a73e4d06082adc8bf2b", reply.Asm)
 	}
 }
+
+// TestDeploymentForkName checks that getblockchaininfo has a name for every
+// defined deployment, P2MR included: an unnamed one fails the whole call.
+func TestDeploymentForkName(t *testing.T) {
+	t.Parallel()
+
+	seen := make(map[string]int)
+	for id := 0; id < chaincfg.DefinedDeployments; id++ {
+		name, ok := deploymentForkName(id)
+		require.True(t, ok, "deployment %d", id)
+		require.NotEmpty(t, name)
+
+		prev, dup := seen[name]
+		require.False(t, dup, "%q: deployments %d and %d", name, prev, id)
+		seen[name] = id
+	}
+
+	name, ok := deploymentForkName(chaincfg.DeploymentP2MR)
+	require.True(t, ok)
+	require.Equal(t, "p2mr", name)
+
+	_, ok = deploymentForkName(chaincfg.DefinedDeployments)
+	require.False(t, ok)
+}
