@@ -5,6 +5,8 @@
 package txscript
 
 import (
+	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/btcsuite/btcd/wire/v2"
@@ -248,4 +250,123 @@ func TestP2MRLeafProofWitness(t *testing.T) {
 	require.NoError(t, p2mrTestSpend(
 		tree.PkScript(), proof.Witness(), StandardVerifyFlags,
 	))
+}
+
+// p2mrFuzzTree decodes fuzz input into a script tree. Each node takes one
+// byte: an even byte is a leaf, followed by its leaf version (any byte, odd
+// ones included) and a script of up to 7 bytes; an odd byte is a branch,
+// followed by its left and right children. Missing input ends the tree with
+// a leaf. It returns the root, the leaves in depth-first order with their
+// depths, and the input it did not use.
+func p2mrFuzzTree(data []byte, depth int) (TapNode, []TapLeaf, []int,
+	[]byte) {
+
+	next := func() byte {
+		if len(data) == 0 {
+			return 0
+		}
+		b := data[0]
+		data = data[1:]
+
+		return b
+	}
+
+	if len(data) == 0 || data[0]&1 == 0 {
+		next()
+		version := TapscriptLeafVersion(next())
+		script := make([]byte, int(next()%8))
+		for i := range script {
+			script[i] = next()
+		}
+		leaf := NewTapLeaf(version, script)
+
+		return leaf, []TapLeaf{leaf}, []int{depth}, data
+	}
+
+	next()
+	left, leftLeaves, leftDepths, data := p2mrFuzzTree(data, depth+1)
+	right, rightLeaves, rightDepths, data := p2mrFuzzTree(data, depth+1)
+
+	return NewTapBranch(left, right),
+		append(leftLeaves, rightLeaves...),
+		append(leftDepths, rightDepths...), data
+}
+
+// FuzzP2MRScriptTree checks the tree builder on arbitrary trees: it accepts
+// exactly the trees BIP-360 can spend (no empty script, no odd leaf version,
+// no leaf deeper than 128, a single leaf only when asked), and every proof it
+// returns is for the leaf at that position and proves it against the root
+// that the tapscript code computes on its own.
+func FuzzP2MRScriptTree(f *testing.F) {
+	f.Add([]byte{}, false)
+	f.Add([]byte{0x00, 0xc0, 0x01, 0x51}, true)
+	f.Add([]byte{0x01, 0x00, 0xc0, 0x01, 0x51, 0x00, 0xc0, 0x01, 0x52},
+		false)
+	f.Add([]byte{0x01, 0x00, 0xc0, 0x00, 0x00, 0xc1, 0x01, 0x52}, false)
+	f.Add([]byte{
+		0x01, 0x00, 0xc0, 0x01, 0x51,
+		0x01, 0x00, 0xfa, 0x01, 0x52, 0x00, 0xc0, 0x01, 0x51,
+	}, false)
+	// Chains with leaves at depths 128 and 129.
+	for _, depth := range []int{128, 129} {
+		chain := bytes.Repeat(
+			[]byte{0x01, 0x00, 0xc0, 0x01, 0x51}, depth,
+		)
+		f.Add(append(chain, 0x00, 0xc0, 0x01, 0x52), false)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte, allowDepthZero bool) {
+		root, leaves, depths, _ := p2mrFuzzTree(data, 0)
+
+		wantOK := len(leaves) > 1 || allowDepthZero
+		for i, leaf := range leaves {
+			if len(leaf.Script) == 0 || leaf.LeafVersion&1 != 0 ||
+				depths[i] > ControlBlockMaxNodeCount {
+
+				wantOK = false
+			}
+		}
+
+		var opts []P2MRTreeOption
+		if allowDepthZero {
+			opts = append(opts, WithP2MRDepthZero())
+		}
+		tree, err := NewP2MRScriptTree(root, opts...)
+		if wantOK != (err == nil) {
+			t.Fatalf("want ok %v, got err %v", wantOK, err)
+		}
+		if err != nil {
+			return
+		}
+
+		rootHash := root.TapHash()
+		if tree.MerkleRoot() != rootHash {
+			t.Fatalf("root %v, want %v", tree.MerkleRoot(), rootHash)
+		}
+		if len(tree.LeafProofs) != len(leaves) {
+			t.Fatalf("%d proofs for %d leaves", len(tree.LeafProofs),
+				len(leaves))
+		}
+		for i, proof := range tree.LeafProofs {
+			if !reflect.DeepEqual(proof.TapLeaf, leaves[i]) ||
+				proof.ControlBlock.Depth() != depths[i] {
+
+				t.Fatalf("proof %d is for %v at depth %d", i,
+					proof.TapLeaf, proof.ControlBlock.Depth())
+			}
+
+			cb, err := ParseP2MRControlBlock(
+				proof.ControlBlock.ToBytes(),
+			)
+			if err != nil {
+				t.Fatalf("proof %d: %v", i, err)
+			}
+			err = VerifyP2MRLeafCommitment(
+				cb, rootHash[:], leaves[i].Script,
+			)
+			if err != nil {
+				t.Fatalf("proof %d: %v", i, err)
+			}
+		}
+	})
 }
