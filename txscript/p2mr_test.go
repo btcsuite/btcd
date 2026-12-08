@@ -11,6 +11,7 @@ import (
 
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -126,4 +127,91 @@ func TestP2MRScriptNotSpendableByKey(t *testing.T) {
 	p2tr := append([]byte{OP_1, OP_DATA_32}, key...)
 	require.Equal(t, WitnessV1TaprootTy, GetScriptClass(p2tr))
 	require.False(t, IsPayToMerkleRoot(p2tr))
+}
+
+// p2mrTestSpend runs the input of a one-input transaction spending the
+// given P2MR output script with the given witness.
+func p2mrTestSpend(pkScript []byte, witness wire.TxWitness,
+	flags ScriptFlags) error {
+
+	tx := wire.NewMsgTx(2)
+	tx.AddTxIn(&wire.TxIn{Witness: witness})
+	tx.AddTxOut(&wire.TxOut{Value: 1, PkScript: pkScript})
+
+	const amt = 1000
+	prevOuts := NewCannedPrevOutputFetcher(pkScript, amt)
+	vm, err := NewEngine(
+		pkScript, tx, 0, flags, nil, NewTxSigHashes(tx, prevOuts), amt,
+		prevOuts,
+	)
+	if err != nil {
+		return err
+	}
+
+	return vm.Execute()
+}
+
+// p2mrTestConsensusFlags are the consensus script flags of a block after the
+// taproot activation, without any P2MR rules.
+const p2mrTestConsensusFlags = ScriptBip16 | ScriptVerifyDERSignatures |
+	ScriptVerifyCheckLockTimeVerify | ScriptVerifyCheckSequenceVerify |
+	ScriptVerifyWitness | ScriptStrictMultiSig | ScriptVerifyTaproot
+
+// TestP2MRSpendWithoutP2MRRules pins how a P2MR output is spent before any
+// P2MR validation rules are enforced: like every other unknown witness
+// program, it is valid by consensus whatever the witness, and the standard
+// verify flags reject it as an upgradeable witness program.
+func TestP2MRSpendWithoutP2MRRules(t *testing.T) {
+	t.Parallel()
+
+	// The Merkle root of BIP-360 vector p2mr_single_leaf_script_tree.
+	pkScript, err := PayToMerkleRootScript(hexToBytes(
+		"c525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+	))
+	require.NoError(t, err)
+
+	for _, witness := range []wire.TxWitness{
+		{},
+		{{0x01}},
+		// A leaf script and a control block that do not commit to
+		// the witness program.
+		{{OP_TRUE}, {0xc1}},
+	} {
+		err := p2mrTestSpend(pkScript, witness, p2mrTestConsensusFlags)
+		require.NoError(t, err, "witness %x", witness)
+
+		err = p2mrTestSpend(pkScript, witness, StandardVerifyFlags)
+		require.True(t, IsErrorCode(
+			err, ErrDiscourageUpgradableWitnessProgram,
+		), "witness %x: %v", witness, err)
+	}
+}
+
+// TestP2MRFalseMerkleRoot pins an edge case that BIP-360 does not mention.
+// The output script's pushes are evaluated before the witness program is
+// looked at, and the top push must be true, as in Bitcoin Core's
+// VerifyScript. A P2MR output whose 32-byte Merkle root is false as a stack
+// item (all zero bytes, or zero bytes ending in 0x80, negative zero) is
+// therefore unspendable, whatever the witness. A hash output takes one of
+// these two values with probability 2^-255.
+func TestP2MRFalseMerkleRoot(t *testing.T) {
+	t.Parallel()
+
+	negativeZero := make([]byte, 32)
+	negativeZero[31] = 0x80
+
+	for _, root := range [][]byte{make([]byte, 32), negativeZero} {
+		pkScript, err := PayToMerkleRootScript(root)
+		require.NoError(t, err)
+
+		witness := wire.TxWitness{{OP_TRUE}, {0xc1}}
+		err = p2mrTestSpend(pkScript, witness, p2mrTestConsensusFlags)
+		require.True(t, IsErrorCode(err, ErrEvalFalse),
+			"root %x: %v", root, err)
+
+		// Policy rejects the spend too, earlier, as an upgradeable
+		// witness program.
+		err = p2mrTestSpend(pkScript, witness, StandardVerifyFlags)
+		require.Error(t, err, "root %x", root)
+	}
 }
