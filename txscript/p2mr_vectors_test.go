@@ -210,9 +210,18 @@ func checkP2MRConstructionVector(t *testing.T, v p2mrConstructionVector) {
 		require.Empty(t, v.Expected.ScriptPathControlBlocks)
 		require.Nil(t, v.Expected.BIP350Address)
 
+		// Both error vectors have a null script tree. The tree
+		// builder takes no internal key at all, so the internal key
+		// vector can only be expressed as its (null) tree, which the
+		// builder refuses.
+		require.Equal(t, "null",
+			string(bytes.TrimSpace(v.Given.ScriptTree)))
+
+		_, err := NewP2MRScriptTree(nil)
+		require.True(t, IsErrorCode(err, ErrP2MRInvalidScriptTree),
+			"%v", err)
 		if v.Given.InternalPubkey == nil {
-			require.Equal(t, "null",
-				string(bytes.TrimSpace(v.Given.ScriptTree)))
+			require.ErrorContains(t, err, *v.Expected.Error)
 		}
 
 		return
@@ -285,5 +294,26 @@ func checkP2MRConstructionVector(t *testing.T, v p2mrConstructionVector) {
 		require.NoError(t, VerifyP2MRLeafCommitment(
 			cb, rootHash[:], leaves[i].leaf.Script,
 		))
+	}
+
+	// The P2MR tree builder computes the same root, output script and
+	// control blocks. It refuses a single-leaf tree unless asked.
+	var opts []P2MRTreeOption
+	if len(leaves) == 1 {
+		_, err := NewP2MRScriptTree(root)
+		require.True(t, IsErrorCode(err, ErrDiscourageP2MRDepthZero),
+			"%v", err)
+
+		opts = append(opts, WithP2MRDepthZero())
+	}
+	tree, err := NewP2MRScriptTree(root, opts...)
+	require.NoError(t, err)
+	require.Equal(t, rootHash, tree.MerkleRoot())
+	require.Equal(t, pkScript, tree.PkScript())
+	require.Len(t, tree.LeafProofs, len(leaves))
+	for i, proof := range tree.LeafProofs {
+		require.Equal(t, leaves[i].leaf, proof.TapLeaf)
+		require.Equal(t, v.Expected.ScriptPathControlBlocks[i],
+			hex.EncodeToString(proof.ControlBlock.ToBytes()))
 	}
 }

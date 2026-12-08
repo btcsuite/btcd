@@ -452,6 +452,12 @@ const (
 	// BIP-360 makes valid without executing the leaf script.
 	ErrDiscourageP2MRDepthZero
 
+	// ErrP2MRInvalidScriptTree is returned when a P2MR script tree cannot
+	// be built: it has no leaves, a leaf with an empty script or an odd
+	// leaf version, a branch without two children, or a leaf deeper than
+	// the 128 levels a control block can prove.
+	ErrP2MRInvalidScriptTree
+
 	// numErrorCodes is the maximum error code number used in tests.  This
 	// entry MUST be the last entry in the enum.
 	numErrorCodes
@@ -545,6 +551,7 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrP2MRWitnessTooSmall:                 "ErrP2MRWitnessTooSmall",
 	ErrP2MRControlBlockParity:              "ErrP2MRControlBlockParity",
 	ErrDiscourageP2MRDepthZero:             "ErrDiscourageP2MRDepthZero",
+	ErrP2MRInvalidScriptTree:               "ErrP2MRInvalidScriptTree",
 }
 
 // String returns the ErrorCode as a human-readable name.

@@ -103,6 +103,7 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrP2MRWitnessTooSmall, "ErrP2MRWitnessTooSmall"},
 		{ErrP2MRControlBlockParity, "ErrP2MRControlBlockParity"},
 		{ErrDiscourageP2MRDepthZero, "ErrDiscourageP2MRDepthZero"},
+		{ErrP2MRInvalidScriptTree, "ErrP2MRInvalidScriptTree"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 
