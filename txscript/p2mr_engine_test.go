@@ -316,3 +316,16 @@ func TestP2MRSigOpBudget(t *testing.T) {
 	err = runP2MRVectorInput(tx, 0, prevOuts, p2mrVectorConsensusFlags)
 	require.True(t, IsErrorCode(err, ErrTaprootMaxSigOps), "%v", err)
 }
+
+// TestP2MRWitnessSigOps checks that P2MR spends add nothing to the legacy sig
+// op count: like taproot, their tapscript leaves are limited by the
+// per-input sig op budget instead.
+func TestP2MRWitnessSigOps(t *testing.T) {
+	t.Parallel()
+
+	// A leaf full of OP_CHECKSIG would count 3 sig ops under witness v0.
+	tr := newP2MRTestTree(t, NewBaseTapLeaf([]byte{
+		OP_CHECKSIG, OP_CHECKSIG, OP_CHECKSIG,
+	}))
+	require.Equal(t, 0, GetWitnessSigOpCount(nil, tr.pkScript, tr.witness()))
+}

@@ -522,6 +522,10 @@ func getWitnessSigOps(pkScript []byte, witness wire.TxWitness) int {
 	// op limit, instead a distinct weight-based accounting method is used.
 	case TaprootWitnessVersion:
 		return 0
+
+	// The same holds for the tapscript leaves of BIP-360 P2MR outputs.
+	case P2MRWitnessVersion:
+		return 0
 	}
 
 	return 0
