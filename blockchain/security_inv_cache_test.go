@@ -58,20 +58,26 @@ func TestKnownInventoryDoesNotFillUtxoCache(t *testing.T) {
 	require.Zero(t, chain.utxoCache.cachedEntries.length())
 }
 
-// TestMapSliceBudgetExhaustion checks that the next map remains usable after
-// the estimated cache budget has been exhausted.
+// TestMapSliceBudgetExhaustion checks that entries beyond the estimated
+// budget share one overflow map instead of making lookup cost grow per entry.
 func TestMapSliceBudgetExhaustion(t *testing.T) {
 	ms := mapSlice{
 		maps:                []map[wire.OutPoint]*UtxoEntry{make(map[wire.OutPoint]*UtxoEntry, 1)},
 		maxEntries:          []int{1},
 		maxTotalMemoryUsage: 1,
 	}
-	for i := uint32(0); i < 256; i++ {
+	const count = 10_000
+	for i := uint32(0); i < count; i++ {
 		ms.put(wire.OutPoint{Index: i}, nil, 0)
 	}
-	require.Less(t, len(ms.maps), 4)
-	for _, maxEntries := range ms.maxEntries {
-		require.Positive(t, maxEntries)
+	if got := len(ms.maps); got != 2 {
+		t.Fatalf("map count after %d entries: got %d, want 2", count, got)
+	}
+	require.Equal(t, 0, ms.maxEntries[1])
+	require.Equal(t, count, ms.length())
+	for i := uint32(0); i < count; i++ {
+		_, ok := ms.get(wire.OutPoint{Index: i})
+		require.True(t, ok, "entry %d is missing", i)
 	}
 }
 
