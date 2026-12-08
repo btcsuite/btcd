@@ -153,11 +153,22 @@ type PrivateKey struct {
 	skPRF     node
 	pub       PublicKey
 	structure Structure
+
+	// cache, if set, holds the FXMSS nodes stateful signing reads its
+	// authentication paths from. It is never serialized.
+	cache *nodeCache
 }
 
 // GenerateKey derives a key pair from a 48-byte seed, which must come from a
 // cryptographically secure random source, and an FXMSS structure.
-func GenerateKey(seed []byte, s Structure) (*PrivateKey, error) {
+func GenerateKey(seed []byte, s Structure, opts ...KeyOption) (*PrivateKey,
+	error) {
+
+	var o keyOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	if len(seed) != SeedSize {
 		return nil, ErrInvalidSeedSize
 	}
@@ -174,6 +185,22 @@ func GenerateKey(seed []byte, s Structure) (*PrivateKey, error) {
 	sk.pub.slRoot = t.xmssNode(
 		&sk.skSeed, 0, sphxXMSSHeight, sphxLayerCount-1, 0,
 	)
+
+	// Building the node cache computes the stateful root on the way, so
+	// a cached key never computes the tree twice.
+	if o.nodeCache && s.cacheable() {
+		c, err := newNodeCache(
+			&sk.pub.pkSeed, &sk.skSeed, s, cacheBottomLevels,
+		)
+		if err != nil {
+			return nil, err
+		}
+		sk.pub.sfRoot = c.root()
+		sk.cache = c
+
+		return &sk, nil
+	}
+
 	sk.pub.sfRoot = t.fxmssNode(&sk.skSeed, 0, FXMSSHeight, s)
 
 	return &sk, nil
@@ -381,7 +408,21 @@ func (sk *PrivateKey) signStateful(msg, ctx []byte, index uint64,
 
 	t := newHasher(pkSeed)
 
-	return t.fxmssSign(sig, &digest, &sk.skSeed, index, height, sk.structure)
+	sig, err := t.wotsCSign(
+		sig, &digest, &sk.skSeed, height, index, sk.structure,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if sk.cache != nil {
+		return sk.cache.authPath(
+			sig, t, &sk.skSeed, index, sk.structure,
+		), nil
+	}
+
+	return t.fxmssAuthPath(sig, &sk.skSeed, index, height, sk.structure),
+		nil
 }
 
 // Verify reports whether sig is a valid SHRINCS signature on msg under
