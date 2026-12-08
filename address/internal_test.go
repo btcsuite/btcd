@@ -81,6 +81,17 @@ func TstAddressTaproot(version byte, program [32]byte,
 	}
 }
 
+// TstAddressP2MR creates an AddressP2MR, initiating the fields as given.
+func TstAddressP2MR(version byte, program [32]byte, hrp string) *AddressP2MR {
+	return &AddressP2MR{
+		AddressSegWit{
+			hrp:            hrp,
+			witnessVersion: version,
+			witnessProgram: program[:],
+		},
+	}
+}
+
 // TstAddressPubKey makes an AddressPubKey, setting the unexported fields with
 // the parameters.
 func TstAddressPubKey(serializedPubKey []byte, pubKeyFormat PubKeyFormat,
@@ -118,7 +129,7 @@ func TstAddressSegwitSAddr(addr string) []byte {
 }
 
 // TstAddressTaprootSAddr returns the expected witness program bytes for a
-// bech32m encoded P2TR bitcoin address.
+// bech32m encoded P2TR or P2MR bitcoin address.
 func TstAddressTaprootSAddr(addr string) []byte {
 	_, data, err := bech32.Decode(addr)
 	if err != nil {

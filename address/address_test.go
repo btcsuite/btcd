@@ -570,6 +570,113 @@ func TestAddresses(t *testing.T) {
 			net: &chaincfg.MainNetParams,
 		},
 
+		// P2MR address tests. The Merkle root is that of the BIP-360
+		// vector p2mr_single_leaf_script_tree.
+		{
+			name:    "segwit v2 mainnet p2mr",
+			addr:    "bc1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4ssr0v9k",
+			encoded: "bc1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4ssr0v9k",
+			valid:   true,
+			result: address.TstAddressP2MR(
+				2, [32]byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}, chaincfg.MainNetParams.Bech32HRPSegwit,
+			),
+			f: func() (address.Address, error) {
+				merkleRoot := []byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}
+				return address.NewAddressP2MR(
+					merkleRoot, &chaincfg.MainNetParams,
+				)
+			},
+			net: &chaincfg.MainNetParams,
+		},
+		{
+			name:    "segwit v2 mainnet p2mr upper case",
+			addr:    "BC1ZC5JHZJNLF8PG4MDMHFUVQPVNR2QUYD9J7MYE5ULY6PSG9TWGHU4SSR0V9K",
+			encoded: "bc1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4ssr0v9k",
+			valid:   true,
+			result: address.TstAddressP2MR(
+				2, [32]byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}, chaincfg.MainNetParams.Bech32HRPSegwit,
+			),
+			f: func() (address.Address, error) {
+				merkleRoot := []byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}
+				return address.NewAddressP2MR(
+					merkleRoot, &chaincfg.MainNetParams,
+				)
+			},
+			net: &chaincfg.MainNetParams,
+		},
+		{
+			name:    "segwit v2 testnet p2mr",
+			addr:    "tb1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4s8terle",
+			encoded: "tb1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4s8terle",
+			valid:   true,
+			result: address.TstAddressP2MR(
+				2, [32]byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}, chaincfg.TestNet3Params.Bech32HRPSegwit,
+			),
+			f: func() (address.Address, error) {
+				merkleRoot := []byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}
+				return address.NewAddressP2MR(
+					merkleRoot, &chaincfg.TestNet3Params,
+				)
+			},
+			net: &chaincfg.TestNet3Params,
+		},
+		{
+			name:    "segwit v2 regtest p2mr",
+			addr:    "bcrt1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4s2jn92r",
+			encoded: "bcrt1zc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4s2jn92r",
+			valid:   true,
+			result: address.TstAddressP2MR(
+				2, [32]byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}, chaincfg.RegressionNetParams.Bech32HRPSegwit,
+			),
+			f: func() (address.Address, error) {
+				merkleRoot := []byte{
+					0xc5, 0x25, 0x71, 0x4a, 0x7f, 0x49, 0xc2, 0x8a,
+					0xed, 0xbb, 0xba, 0x78, 0xc0, 0x05, 0x93, 0x1a,
+					0x81, 0xc2, 0x34, 0xb2, 0xf6, 0xc9, 0x9a, 0x73,
+					0xe4, 0xd0, 0x60, 0x82, 0xad, 0xc8, 0xbf, 0x2b,
+				}
+				return address.NewAddressP2MR(
+					merkleRoot, &chaincfg.RegressionNetParams,
+				)
+			},
+			net: &chaincfg.RegressionNetParams,
+		},
+
 		// Invalid bech32m tests. Source:
 		// https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki
 		{
@@ -657,7 +764,8 @@ func TestAddresses(t *testing.T) {
 			net:   &chaincfg.MainNetParams,
 		},
 
-		// Unsupported witness versions (version 0 and 1 only supported at this point)
+		// Unsupported witness versions and programs (versions 0, 1 and the
+		// 32-byte version 2 program only supported at this point).
 		{
 			name:  "segwit mainnet witness v16",
 			addr:  "BC1SW50QA3JX3S",
@@ -667,6 +775,24 @@ func TestAddresses(t *testing.T) {
 		{
 			name:  "segwit mainnet witness v2",
 			addr:  "bc1zw508d6qejxtdg4y5r3zarvaryvg6kdaj",
+			valid: false,
+			net:   &chaincfg.MainNetParams,
+		},
+		{
+			name:  "segwit mainnet witness v2 20-byte program",
+			addr:  "bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnk9ct2q",
+			valid: false,
+			net:   &chaincfg.MainNetParams,
+		},
+		{
+			name:  "segwit mainnet witness v2 40-byte program",
+			addr:  "bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0jqgfzyvjz2f38lkwr3n",
+			valid: false,
+			net:   &chaincfg.MainNetParams,
+		},
+		{
+			name:  "segwit mainnet witness v3 32-byte program",
+			addr:  "bc1rc5jhzjnlf8pg4mdmhfuvqpvnr2quyd9j7mye5uly6psg9twghu4s0glfcg",
 			valid: false,
 			net:   &chaincfg.MainNetParams,
 		},
@@ -785,6 +911,8 @@ func TestAddresses(t *testing.T) {
 			case *address.AddressWitnessScriptHash:
 				saddr = address.TstAddressSegwitSAddr(encoded)
 			case *address.AddressTaproot:
+				saddr = address.TstAddressTaprootSAddr(encoded)
+			case *address.AddressP2MR:
 				saddr = address.TstAddressTaprootSAddr(encoded)
 			}
 
