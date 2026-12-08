@@ -118,6 +118,20 @@ const (
 	// ScriptVerifyConstScriptCode fails non-segwit scripts if a signature
 	// match is found in the script code or if OP_CODESEPARATOR is used.
 	ScriptVerifyConstScriptCode
+
+	// ScriptVerifyP2MR defines whether to verify spends of BIP-360
+	// pay-to-merkle-root (P2MR) outputs, native witness version 2 outputs
+	// with a 32-byte program. Without it, such a spend is treated like
+	// any other unknown witness program.
+	ScriptVerifyP2MR
+
+	// ScriptVerifyDiscourageP2MRDepthZero defines whether to reject spends
+	// of P2MR outputs through a depth-zero script tree (a control block
+	// with an empty Merkle path). BIP-360 makes those spends valid
+	// without executing the leaf script, which leaves them free for a
+	// future soft fork to give a meaning. This flag is only for policy and
+	// must not be used for consensus.
+	ScriptVerifyDiscourageP2MRDepthZero
 )
 
 const (
@@ -581,6 +595,157 @@ func (vm *Engine) witnessProgramAcceptStack() error {
 	return nil
 }
 
+// executeTapscriptLeaf runs a leaf script whose commitment to the output has
+// already been verified, under the tapscript rules of BIP 342. It is shared by
+// taproot script path spends and BIP-360 P2MR spends, and expects
+// vm.taprootCtx to be set. stack is the witness without the leaf script, the
+// control block and any annex.
+//
+// A base (0xc0) leaf that contains an OP_SUCCESS op code, and a leaf with an
+// unknown version, succeed without execution: vm.taprootCtx.mustSucceed is set
+// and the caller must end validation. Otherwise the leaf script is queued for
+// execution with stack as its initial stack.
+func (vm *Engine) executeTapscriptLeaf(leafVersion TapscriptLeafVersion,
+	witnessScript []byte, stack wire.TxWitness) error {
+
+	// Check for OP_SUCCESS only in a base tapscript leaf. Future leaves
+	// have unknown execution rules, so their bytes must remain opaque to
+	// preserve leaf-version policy below.
+	if leafVersion == BaseLeafVersion && ScriptHasOpSuccess(witnessScript) {
+		// An op success op code has been found, however if the policy
+		// flag forbidding them is active, then we'll return an error.
+		if vm.hasFlag(ScriptVerifyDiscourageOpSuccess) {
+			errStr := fmt.Sprintf("script contains " +
+				"OP_SUCCESS op code")
+			return scriptError(ErrDiscourageOpSuccess, errStr)
+		}
+
+		// Otherwise, the script passes scott free.
+		vm.taprootCtx.mustSucceed = true
+		return nil
+	}
+
+	// Before we proceed with normal execution, check the leaf version of
+	// the script, as if the policy flag is active, then we should only
+	// allow the base leaf version.
+	if leafVersion != BaseLeafVersion {
+		switch {
+		case vm.hasFlag(ScriptVerifyDiscourageUpgradeableTaprootVersion):
+			errStr := fmt.Sprintf("tapscript is attempting "+
+				"to use version: %v", leafVersion)
+			return scriptError(
+				ErrDiscourageUpgradeableTaprootVersion, errStr,
+			)
+		default:
+			// If the policy flag isn't active, then execution
+			// succeeds here as we don't know the rules of the
+			// future leaf versions.
+			vm.taprootCtx.mustSucceed = true
+			return nil
+		}
+	}
+
+	// Now that we know we don't have any op success fields, ensure that
+	// the script parses properly.
+	err := checkScriptParses(vm.version, witnessScript)
+	if err != nil {
+		return err
+	}
+
+	// Now that we know the script parses, and we have a valid leaf
+	// version, we'll save the tapscript hash of the leaf, as we need that
+	// for signature validation later.
+	vm.taprootCtx.tapLeafHash = NewBaseTapLeaf(witnessScript).TapHash()
+
+	// Otherwise, we'll now "recurse" one level deeper, and set the
+	// remaining witness as the execution stack, and enter further
+	// execution.
+	vm.scripts = append(vm.scripts, witnessScript)
+	vm.SetStack(stack)
+
+	return nil
+}
+
+// verifyP2MRSpend validates the witness of a BIP-360 pay-to-merkle-root
+// (P2MR) spend, following the Script Validation section of BIP-360 (version
+// 0.12.1). On success, either vm.taprootCtx.mustSucceed is set and the spend
+// is valid without further execution, or the leaf script has been queued for
+// execution under the BIP 342 tapscript rules.
+func (vm *Engine) verifyP2MRSpend(witness wire.TxWitness) error {
+	// The witness program is the last push of the output script, and as
+	// for every witness program it must be true as a stack item: Bitcoin
+	// Core checks this before looking at the witness. btcd's other
+	// witness program paths check it in witnessProgramAcceptStack.
+	if !asBool(vm.witnessProgram) {
+		return scriptError(ErrEvalFalse,
+			"witness program produced false result")
+	}
+
+	// Fail if the witness stack does not have two or more elements, or if
+	// it has exactly two and the last one is an annex.
+	switch {
+	case len(witness) == 0:
+		return scriptError(ErrWitnessProgramEmpty, "witness "+
+			"program empty passed empty witness")
+
+	case len(witness) == 1:
+		return scriptError(ErrP2MRWitnessTooSmall, "P2MR witness "+
+			"needs a leaf script and a control block")
+
+	case len(witness) == 2 && isAnnexedWitness(witness):
+		return scriptError(ErrP2MRWitnessTooSmall, "P2MR witness "+
+			"has an annex but no leaf script and control block")
+	}
+
+	// The tapscript sig op budget is based on the size of the whole
+	// witness, annex included.
+	vm.taprootCtx = newTaprootExecutionCtx(
+		int32(witness.SerializeSize()),
+	)
+
+	// With at least three elements, a last element that starts with the
+	// annex tag is the annex. It is covered by signatures, and otherwise
+	// ignored.
+	if isAnnexedWitness(witness) {
+		vm.taprootCtx.annex, _ = extractAnnex(witness)
+		witness = witness[:len(witness)-1]
+	}
+
+	// The last element is the control block, and the one before it the
+	// leaf script.
+	controlBlock, err := ParseP2MRControlBlock(witness[len(witness)-1])
+	if err != nil {
+		return err
+	}
+	witnessScript := witness[len(witness)-2]
+
+	// The Merkle root computed from the leaf script and the control block
+	// must equal the witness program.
+	err = VerifyP2MRLeafCommitment(
+		controlBlock, vm.witnessProgram, witnessScript,
+	)
+	if err != nil {
+		return err
+	}
+
+	// A depth-zero script tree (a single leaf) is valid without executing
+	// its leaf script.
+	if controlBlock.Depth() == 0 {
+		if vm.hasFlag(ScriptVerifyDiscourageP2MRDepthZero) {
+			return scriptError(ErrDiscourageP2MRDepthZero, "P2MR "+
+				"spend through a depth-zero script tree")
+		}
+
+		vm.taprootCtx.mustSucceed = true
+		return nil
+	}
+
+	return vm.executeTapscriptLeaf(
+		controlBlock.LeafVersion, witnessScript,
+		witness[:len(witness)-2],
+	)
+}
+
 // verifyWitnessProgram validates the stored witness program using the passed
 // witness as input.
 func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
@@ -754,71 +919,40 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			}
 
 			// Now that we know the commitment is valid, we'll
-			// check for OP_SUCCESS only in a base tapscript leaf.
-			// Future leaves have unknown execution rules, so their bytes
-			// must remain opaque to preserve leaf-version policy below.
-			if controlBlock.LeafVersion == BaseLeafVersion &&
-				ScriptHasOpSuccess(witnessScript) {
-
-				// An op success op code has been found, however if
-				// the policy flag forbidding them is active, then
-				// we'll return an error.
-				if vm.hasFlag(ScriptVerifyDiscourageOpSuccess) {
-					errStr := fmt.Sprintf("script contains " +
-						"OP_SUCCESS op code")
-					return scriptError(ErrDiscourageOpSuccess, errStr)
-				}
-
-				// Otherwise, the script passes scott free.
-				vm.taprootCtx.mustSucceed = true
-				return nil
-			}
-
-			// Before we proceed with normal execution, check the
-			// leaf version of the script, as if the policy flag is
-			// active, then we should only allow the base leaf
-			// version.
-			if controlBlock.LeafVersion != BaseLeafVersion {
-				switch {
-				case vm.hasFlag(ScriptVerifyDiscourageUpgradeableTaprootVersion):
-					errStr := fmt.Sprintf("tapscript is attempting "+
-						"to use version: %v", controlBlock.LeafVersion)
-					return scriptError(
-						ErrDiscourageUpgradeableTaprootVersion, errStr,
-					)
-				default:
-					// If the policy flag isn't active,
-					// then execution succeeds here as we
-					// don't know the rules of the future
-					// leaf versions.
-					vm.taprootCtx.mustSucceed = true
-					return nil
-				}
-			}
-
-			// Now that we know we don't have any op success
-			// fields, ensure that the script parses properly.
-			//
-			// TODO(roasbeef): combine w/ the above?
-			err = checkScriptParses(vm.version, witnessScript)
+			// run the leaf script under the tapscript rules of
+			// BIP 342.
+			err = vm.executeTapscriptLeaf(
+				controlBlock.LeafVersion, witnessScript,
+				witness[:len(witness)-2],
+			)
 			if err != nil {
 				return err
 			}
 
-			// Now that we know the script parses, and we have a
-			// valid leaf version, we'll save the tapscript hash of
-			// the leaf, as we need that for signature validation
-			// later.
-			vm.taprootCtx.tapLeafHash = NewBaseTapLeaf(
-				witnessScript,
-			).TapHash()
+			// A leaf that must succeed without execution
+			// (OP_SUCCESS or an unknown leaf version) ends
+			// validation here.
+			if vm.taprootCtx.mustSucceed {
+				return nil
+			}
+		}
 
-			// Otherwise, we'll now "recurse" one level deeper, and
-			// set the remaining witness (leaving off the annex and
-			// the witness script) as the execution stack, and
-			// enter further execution.
-			vm.scripts = append(vm.scripts, witnessScript)
-			vm.SetStack(witness[:len(witness)-2])
+	// We're attempting to verify a BIP-360 pay-to-merkle-root (P2MR)
+	// input: a native witness version 2 output with a 32-byte program,
+	// once the P2MR rules are enforced. P2MR has no key path, so every
+	// spend reveals a leaf script and a control block.
+	case vm.isWitnessVersionActive(P2MRWitnessVersion) &&
+		len(vm.witnessProgram) == payToMerkleRootDataSize &&
+		!vm.bip16 && vm.hasFlag(ScriptVerifyP2MR):
+
+		if err := vm.verifyP2MRSpend(witness); err != nil {
+			return err
+		}
+
+		// A spend that must succeed without execution (depth zero,
+		// OP_SUCCESS or an unknown leaf version) ends validation here.
+		if vm.taprootCtx.mustSucceed {
+			return nil
 		}
 
 	// Pay-to-anchor (P2A) outputs are special anyone-can-spend outputs.

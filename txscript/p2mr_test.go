@@ -158,10 +158,12 @@ const p2mrTestConsensusFlags = ScriptBip16 | ScriptVerifyDERSignatures |
 	ScriptVerifyCheckLockTimeVerify | ScriptVerifyCheckSequenceVerify |
 	ScriptVerifyWitness | ScriptStrictMultiSig | ScriptVerifyTaproot
 
-// TestP2MRSpendWithoutP2MRRules pins how a P2MR output is spent before any
-// P2MR validation rules are enforced: like every other unknown witness
-// program, it is valid by consensus whatever the witness, and the standard
-// verify flags reject it as an upgradeable witness program.
+// TestP2MRSpendWithoutP2MRRules pins how a P2MR output is spent while
+// ScriptVerifyP2MR is not set, before the P2MR deployment is active: like
+// every other unknown witness program, it is valid by consensus whatever the
+// witness, and the standard verify flags without ScriptVerifyP2MR (what the
+// mempool uses before activation) reject it as an upgradeable witness
+// program.
 func TestP2MRSpendWithoutP2MRRules(t *testing.T) {
 	t.Parallel()
 
@@ -181,7 +183,9 @@ func TestP2MRSpendWithoutP2MRRules(t *testing.T) {
 		err := p2mrTestSpend(pkScript, witness, p2mrTestConsensusFlags)
 		require.NoError(t, err, "witness %x", witness)
 
-		err = p2mrTestSpend(pkScript, witness, StandardVerifyFlags)
+		err = p2mrTestSpend(
+			pkScript, witness, StandardVerifyFlags&^ScriptVerifyP2MR,
+		)
 		require.True(t, IsErrorCode(
 			err, ErrDiscourageUpgradableWitnessProgram,
 		), "witness %x: %v", witness, err)
@@ -205,10 +209,17 @@ func TestP2MRFalseMerkleRoot(t *testing.T) {
 		pkScript, err := PayToMerkleRootScript(root)
 		require.NoError(t, err)
 
+		// Before and after the P2MR rules are enforced. With them,
+		// the false program is reported before any witness check.
 		witness := wire.TxWitness{{OP_TRUE}, {0xc1}}
-		err = p2mrTestSpend(pkScript, witness, p2mrTestConsensusFlags)
-		require.True(t, IsErrorCode(err, ErrEvalFalse),
-			"root %x: %v", root, err)
+		for _, flags := range []ScriptFlags{
+			p2mrTestConsensusFlags,
+			p2mrTestConsensusFlags | ScriptVerifyP2MR,
+		} {
+			err = p2mrTestSpend(pkScript, witness, flags)
+			require.True(t, IsErrorCode(err, ErrEvalFalse),
+				"root %x: %v", root, err)
+		}
 
 		// Policy rejects the spend too, earlier, as an upgradeable
 		// witness program.

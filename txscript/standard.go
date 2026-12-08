@@ -48,7 +48,9 @@ const (
 		ScriptVerifyDiscourageUpgradeableTaprootVersion |
 		ScriptVerifyDiscourageOpSuccess |
 		ScriptVerifyDiscourageUpgradeablePubkeyType |
-		ScriptVerifyConstScriptCode
+		ScriptVerifyConstScriptCode |
+		ScriptVerifyP2MR |
+		ScriptVerifyDiscourageP2MRDepthZero
 )
 
 // PayToAnchorScript is the fixed script bytes for a pay-to-anchor output.
