@@ -213,4 +213,60 @@ func TestP2MR(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, block.Transactions(), 2)
 	})
+
+	t.Run("wallet helpers spend two inputs", func(t *testing.T) {
+		// A five-leaf tree with two key leaves, built and signed with
+		// the txscript P2MR helpers. Each input spends through a
+		// different key leaf.
+		keys := make([]*btcec.PrivateKey, 2)
+		leaves := []txscript.TapLeaf{
+			txscript.NewBaseTapLeaf([]byte{txscript.OP_RETURN}),
+			{}, // keys[0]
+			txscript.NewBaseTapLeaf([]byte{
+				txscript.OP_RETURN, txscript.OP_1,
+			}),
+			txscript.NewBaseTapLeaf([]byte{
+				txscript.OP_RETURN, txscript.OP_2,
+			}),
+			{}, // keys[1]
+		}
+		keyLeaf := []int{1, 4}
+		for i := range keys {
+			keys[i], err = btcec.NewPrivateKey()
+			require.NoError(t, err)
+			leaves[keyLeaf[i]] = txscript.NewBaseTapLeaf(append(append(
+				[]byte{txscript.OP_DATA_32},
+				schnorr.SerializePubKey(keys[i].PubKey())...),
+				txscript.OP_CHECKSIG,
+			))
+		}
+		tree, err := txscript.AssembleP2MRScriptTree(leaves)
+		require.NoError(t, err)
+
+		funds := []p2mrFunding{
+			fundP2MR(t, harness, tree.PkScript(), 60_000),
+			fundP2MR(t, harness, tree.PkScript(), 80_000),
+		}
+		tx := p2mrSpendTx(t, harness, funds[0])
+		tx.AddTxIn(wire.NewTxIn(&funds[1].outpoint, nil, nil))
+		tx.TxOut[0].Value += funds[1].txOut.Value
+
+		prevOuts := txscript.NewMultiPrevOutFetcher(nil)
+		for _, f := range funds {
+			prevOuts.AddPrevOut(f.outpoint, f.txOut)
+		}
+		sigHashes := txscript.NewTxSigHashes(tx, prevOuts)
+		for i, f := range funds {
+			tx.TxIn[i].Witness, err = txscript.P2MRWitnessSignature(
+				tx, sigHashes, i, f.txOut.Value, f.txOut.PkScript,
+				&tree.LeafProofs[keyLeaf[i]],
+				txscript.SigHashDefault, keys[i],
+			)
+			require.NoError(t, err)
+		}
+
+		txid, err := harness.Client.SendRawTransaction(tx, true)
+		require.NoError(t, err)
+		requireMined(t, harness, txid)
+	})
 }
