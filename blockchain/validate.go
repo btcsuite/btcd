@@ -1366,6 +1366,17 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		scriptFlags |= txscript.ScriptVerifyTaproot
 	}
 
+	// Enforce the BIP-360 P2MR spend rules once that deployment is active.
+	p2mrState, err := b.deploymentState(
+		node.parent, chaincfg.DeploymentP2MR,
+	)
+	if err != nil {
+		return err
+	}
+	if p2mrState == ThresholdActive {
+		scriptFlags |= txscript.ScriptVerifyP2MR
+	}
+
 	// Now that the inexpensive checks are done and have passed, verify the
 	// transactions are actually allowed to spend the coins by running the
 	// expensive ECDSA signature check scripts.  Doing this last helps

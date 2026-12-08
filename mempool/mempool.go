@@ -1534,9 +1534,12 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 
 	// Verify crypto signatures for each input and reject the transaction
 	// if any don't verify.
+	scriptFlags, err := mp.standardScriptFlags()
+	if err != nil {
+		return nil, err
+	}
 	err = blockchain.ValidateTransactionScripts(tx, utxoView,
-		txscript.StandardVerifyFlags, mp.cfg.SigCache,
-		mp.cfg.HashCache)
+		scriptFlags, mp.cfg.SigCache, mp.cfg.HashCache)
 	if err != nil {
 		if cerr, ok := err.(blockchain.RuleError); ok {
 			return nil, chainRuleError(cerr)
@@ -1553,6 +1556,28 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 	}
 
 	return result, nil
+}
+
+// standardScriptFlags returns the script flags used to check the scripts of a
+// transaction offered to the pool. The BIP-360 P2MR spend rules are only
+// applied once the P2MR deployment is active for the next block. Until then a
+// P2MR spend is an upgradeable witness program, which the standard flags
+// reject, so P2MR spends are not relayed before they can be validated.
+func (mp *TxPool) standardScriptFlags() (txscript.ScriptFlags, error) {
+	flags := txscript.StandardVerifyFlags
+	if mp.cfg.IsDeploymentActive == nil {
+		return flags &^ txscript.ScriptVerifyP2MR, nil
+	}
+
+	p2mrActive, err := mp.cfg.IsDeploymentActive(chaincfg.DeploymentP2MR)
+	if err != nil {
+		return 0, err
+	}
+	if !p2mrActive {
+		flags &^= txscript.ScriptVerifyP2MR
+	}
+
+	return flags, nil
 }
 
 // validateSegWitDeployment checks that when a transaction has witness data,

@@ -7,10 +7,12 @@ package mempool
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -118,4 +120,47 @@ func TestP2MRInputStandard(t *testing.T) {
 	))
 	mockView.AssertExpectations(t)
 	mockEntry.AssertExpectations(t)
+}
+
+// TestP2MRStandardScriptFlags checks that the mempool applies the BIP-360
+// P2MR spend rules only once the P2MR deployment is active, so that P2MR
+// spends are not relayed before blocks validate them.
+func TestP2MRStandardScriptFlags(t *testing.T) {
+	t.Parallel()
+
+	withoutP2MR := txscript.StandardVerifyFlags &^ txscript.ScriptVerifyP2MR
+
+	// No deployment information: treat P2MR as not active.
+	mp := New(&Config{})
+	flags, err := mp.standardScriptFlags()
+	require.NoError(t, err)
+	require.Equal(t, withoutP2MR, flags)
+
+	for _, active := range []bool{false, true} {
+		var queried []uint32
+		mp := New(&Config{
+			IsDeploymentActive: func(id uint32) (bool, error) {
+				queried = append(queried, id)
+				return active, nil
+			},
+		})
+
+		flags, err := mp.standardScriptFlags()
+		require.NoError(t, err)
+		require.Equal(t, []uint32{chaincfg.DeploymentP2MR}, queried)
+		if active {
+			require.Equal(t, txscript.StandardVerifyFlags, flags)
+		} else {
+			require.Equal(t, withoutP2MR, flags)
+		}
+	}
+
+	// An error from the chain is returned.
+	mp = New(&Config{
+		IsDeploymentActive: func(uint32) (bool, error) {
+			return false, errors.New("chain unavailable")
+		},
+	})
+	_, err = mp.standardScriptFlags()
+	require.Error(t, err)
 }
