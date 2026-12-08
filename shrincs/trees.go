@@ -108,16 +108,11 @@ func (t *hasher) fxmssNode(skSeed *node, index uint64, height uint8,
 	return t.h2(&adrs, &left, &right)
 }
 
-// fxmssSign signs a digest with the WOTS+C leaf at (index, height) and
-// appends the authentication path. The leaf must be one s places a leaf at,
-// which leafSelect guarantees.
-func (t *hasher) fxmssSign(sig []byte, digest *[32]byte, skSeed *node,
-	index uint64, height uint8, s Structure) ([]byte, error) {
-
-	sig, err := t.wotsCSign(sig, digest, skSeed, height, index, s)
-	if err != nil {
-		return nil, err
-	}
+// fxmssAuthPath appends the authentication path of the leaf at (index,
+// height) to sig, computing every sibling from the secret seed. The leaf
+// must be one s places a leaf at, which leafSelect guarantees.
+func (t *hasher) fxmssAuthPath(sig []byte, skSeed *node, index uint64,
+	height uint8, s Structure) []byte {
 
 	depth := FXMSSHeight - height
 	for level := range depth {
@@ -127,7 +122,7 @@ func (t *hasher) fxmssSign(sig []byte, digest *[32]byte, skSeed *node,
 		sig = append(sig, sibling[:]...)
 	}
 
-	return sig, nil
+	return sig
 }
 
 // fxmssRootFromSig recovers an FXMSS root from a signature whose length the

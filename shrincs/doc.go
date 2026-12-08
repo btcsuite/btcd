@@ -23,6 +23,17 @@
 // with one key. When the counter cannot be trusted, sign without
 // WithStateCounter to use the stateless path.
 //
+// # Signing cost
+//
+// By default a stateful signature recomputes the whole FXMSS tree to build
+// its authentication path, so with a balanced tree of depth d it costs as
+// much as key generation, 2^d one-time key generations. A key generated with
+// WithNodeCache, or given a cache later with BuildNodeCache, keeps the top
+// of the tree and the bottom subtree of 1,024 leaves that holds the leaf in
+// use. A signature then computes no tree nodes, except that the first
+// signature in each bottom subtree rebuilds that subtree. The cache holds
+// public nodes only and does not change any signature.
+//
 // # Side channels
 //
 // The code does not attempt to be constant time, and it does not erase
