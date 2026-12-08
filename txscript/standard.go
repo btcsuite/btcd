@@ -76,6 +76,7 @@ const (
 	WitnessV1TaprootTy                       // Taproot output
 	PayToAnchorTy                            // Pay to anchor (P2A)
 	WitnessUnknownTy                         // Witness unknown
+	WitnessV2P2MRTy                          // Pay to merkle root (P2MR)
 )
 
 // scriptClassToName houses the human-readable strings which describe each
@@ -92,6 +93,7 @@ var scriptClassToName = []string{
 	WitnessV1TaprootTy:    "witness_v1_taproot",
 	PayToAnchorTy:         "anchor",
 	WitnessUnknownTy:      "witness_unknown",
+	WitnessV2P2MRTy:       "witness_v2_p2mr",
 }
 
 // String implements the Stringer interface by returning the name of
@@ -415,6 +417,22 @@ func extractWitnessV1KeyBytes(script []byte) []byte {
 	return nil
 }
 
+// extractWitnessV2MerkleRoot extracts the script tree Merkle root from the
+// passed script if it is a standard BIP-360 pay-to-merkle-root (P2MR) script.
+// It will return nil otherwise.
+func extractWitnessV2MerkleRoot(script []byte) []byte {
+	// A pay-to-merkle-root script is of the form:
+	//   OP_2 OP_DATA_32 <32-byte-merkle-root>
+	if len(script) == witnessV2P2MRLen &&
+		script[0] == OP_2 &&
+		script[1] == OP_DATA_32 {
+
+		return script[2:34]
+	}
+
+	return nil
+}
+
 // isWitnessScriptHashScript returns whether or not the passed script is a
 // standard pay-to-witness-script-hash script.
 func isWitnessScriptHashScript(script []byte) bool {
@@ -478,6 +496,12 @@ func isWitnessProgramScript(script []byte) bool {
 // pay-to-witness-taproot output, false otherwise.
 func isWitnessTaprootScript(script []byte) bool {
 	return extractWitnessV1KeyBytes(script) != nil
+}
+
+// isWitnessP2MRScript returns true if the passed script is for a BIP-360
+// pay-to-merkle-root output, false otherwise.
+func isWitnessP2MRScript(script []byte) bool {
+	return extractWitnessV2MerkleRoot(script) != nil
 }
 
 // isAnnexedWitness returns true if the passed witness has a final push
@@ -587,6 +611,10 @@ func typeOfScript(scriptVersion uint16, script []byte) ScriptClass {
 		case isWitnessTaprootScript(script):
 			return WitnessV1TaprootTy
 		}
+	case P2MRWitnessVersion:
+		if isWitnessP2MRScript(script) {
+			return WitnessV2P2MRTy
+		}
 	}
 
 	return NonStandardTy
@@ -604,7 +632,13 @@ func GetScriptClass(script []byte) ScriptClass {
 	}
 
 	const scriptVersionTaproot = 1
-	return typeOfScript(scriptVersionTaproot, script)
+	classTaproot := typeOfScript(scriptVersionTaproot, script)
+	if classTaproot != NonStandardTy {
+		return classTaproot
+	}
+
+	const scriptVersionP2MR = 2
+	return typeOfScript(scriptVersionP2MR, script)
 }
 
 // NewScriptClass returns the ScriptClass corresponding to the string name
@@ -658,6 +692,11 @@ func expectedInputs(script []byte, class ScriptClass) int {
 	case PayToAnchorTy:
 		// P2A outputs require no inputs for spending (anyone can spend).
 		return 0
+
+	case WitnessV2P2MRTy:
+		// A P2MR output is only spent through a leaf script, which the
+		// output does not reveal, so the count can't be determined.
+		return -1
 
 	case MultiSigTy:
 		// Standard multisig has a push a small number for the number
@@ -918,6 +957,13 @@ func payToWitnessTaprootScript(rawKey []byte) ([]byte, error) {
 	return NewScriptBuilder().AddOp(OP_1).AddData(rawKey).Script()
 }
 
+// payToWitnessP2MRScript creates a new script to pay to a version 2
+// (pay-to-merkle-root) witness program. The passed Merkle root is expected to
+// be valid.
+func payToWitnessP2MRScript(merkleRoot []byte) ([]byte, error) {
+	return NewScriptBuilder().AddOp(OP_2).AddData(merkleRoot).Script()
+}
+
 // payToAnchorScript wraps the given 2-byte witness program in the canonical
 // pay-to-anchor envelope (OP_1 OP_DATA_2 <program>).
 func payToAnchorScript(witnessProgram []byte) ([]byte, error) {
@@ -976,6 +1022,12 @@ func PayToAddrScript(addr address.Address) ([]byte, error) {
 				nilAddrErrStr)
 		}
 		return payToWitnessTaprootScript(addr.ScriptAddress())
+	case *address.AddressP2MR:
+		if addr == nil {
+			return nil, scriptError(ErrUnsupportedAddress,
+				nilAddrErrStr)
+		}
+		return payToWitnessP2MRScript(addr.ScriptAddress())
 	case *address.AddressPayToAnchor:
 		if addr == nil {
 			return nil, scriptError(ErrUnsupportedAddress,
@@ -1159,6 +1211,15 @@ func ExtractPkScriptAddrs(pkScript []byte,
 			addrs = append(addrs, addr)
 		}
 		return WitnessV1TaprootTy, addrs, 1, nil
+	}
+
+	if root := extractWitnessV2MerkleRoot(pkScript); root != nil {
+		var addrs []address.Address
+		addr, err := address.NewAddressP2MR(root, chainParams)
+		if err == nil {
+			addrs = append(addrs, addr)
+		}
+		return WitnessV2P2MRTy, addrs, 1, nil
 	}
 
 	// If none of the above passed, then the address must be non-standard.

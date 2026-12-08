@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/btcsuite/btcd/address/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -179,9 +181,10 @@ func loadP2MRConstructionVectors(t *testing.T,
 	return file.TestVectors
 }
 
-// TestBIP360ConstructionVectors checks that btcd's tapscript tree code
-// computes the leaf hashes, Merkle root and control blocks of every official
-// BIP-360 construction vector.
+// TestBIP360ConstructionVectors checks every official BIP-360 construction
+// vector: btcd's tapscript tree code computes its leaf hashes, Merkle root and
+// control blocks, and the P2MR script and address code produce its
+// scriptPubKey and address.
 func TestBIP360ConstructionVectors(t *testing.T) {
 	t.Parallel()
 
@@ -236,9 +239,29 @@ func checkP2MRConstructionVector(t *testing.T, v p2mrConstructionVector) {
 
 	// scriptPubKey: OP_2 OP_DATA_32 <root>.
 	require.NotNil(t, v.Expected.ScriptPubKey)
-	wantPkScript := append([]byte{OP_2, OP_DATA_32}, rootHash[:]...)
-	require.Equal(t, *v.Expected.ScriptPubKey,
-		hex.EncodeToString(wantPkScript))
+	pkScript, err := PayToMerkleRootScript(rootHash[:])
+	require.NoError(t, err)
+	require.Equal(t, *v.Expected.ScriptPubKey, hex.EncodeToString(pkScript))
+	require.True(t, IsPayToMerkleRoot(pkScript))
+	require.Equal(t, WitnessV2P2MRTy, GetScriptClass(pkScript))
+
+	// The scriptPubKey maps to the vector's mainnet address, and back.
+	require.NotNil(t, v.Expected.BIP350Address)
+	class, addrs, _, err := ExtractPkScriptAddrs(
+		pkScript, &chaincfg.MainNetParams,
+	)
+	require.NoError(t, err)
+	require.Equal(t, WitnessV2P2MRTy, class)
+	require.Len(t, addrs, 1)
+	require.Equal(t, *v.Expected.BIP350Address, addrs[0].EncodeAddress())
+
+	addr, err := address.DecodeAddress(
+		*v.Expected.BIP350Address, &chaincfg.MainNetParams,
+	)
+	require.NoError(t, err)
+	addrScript, err := PayToAddrScript(addr)
+	require.NoError(t, err)
+	require.Equal(t, pkScript, addrScript)
 
 	// Control blocks, in declaration order.
 	controlBlocks := make([]string, len(leaves))

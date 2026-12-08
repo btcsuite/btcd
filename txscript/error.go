@@ -425,6 +425,16 @@ const (
 	// greater than or equal to the number of outputs.
 	ErrInvalidSigHashSingleIndex
 
+	// ---------------------------------------------------------------
+	// Failures related to BIP-360 pay-to-merkle-root (P2MR) outputs.
+	// New codes are added here, at the end, so that the values of the
+	// existing codes do not change.
+	// ---------------------------------------------------------------
+
+	// ErrInvalidMerkleRootLen is returned when a P2MR output script is
+	// requested for a Merkle root that is not 32 bytes.
+	ErrInvalidMerkleRootLen
+
 	// numErrorCodes is the maximum error code number used in tests.  This
 	// entry MUST be the last entry in the enum.
 	numErrorCodes
@@ -514,6 +524,7 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrNonConstScriptCode:                  "ErrNonConstScriptCode",
 	ErrCodeSeparator:                       "ErrCodeSeparator",
 	ErrInvalidSigHashSingleIndex:           "ErrInvalidSigHashSingleIndex",
+	ErrInvalidMerkleRootLen:                "ErrInvalidMerkleRootLen",
 }
 
 // String returns the ErrorCode as a human-readable name.

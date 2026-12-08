@@ -51,6 +51,9 @@ const (
 	// witnessV1TaprootLen is the length of a P2TR script.
 	witnessV1TaprootLen = 34
 
+	// witnessV2P2MRLen is the length of a P2MR script.
+	witnessV2P2MRLen = 34
+
 	// payToAnchorLen is the length of a P2A script.
 	payToAnchorLen = 4
 
@@ -106,7 +109,8 @@ func ParsePkScript(pkScript []byte) (PkScript, error) {
 func isSupportedScriptType(class ScriptClass) bool {
 	switch class {
 	case PubKeyHashTy, WitnessV0PubKeyHashTy, ScriptHashTy,
-		WitnessV0ScriptHashTy, WitnessV1TaprootTy, PayToAnchorTy:
+		WitnessV0ScriptHashTy, WitnessV1TaprootTy, WitnessV2P2MRTy,
+		PayToAnchorTy:
 		return true
 	default:
 		return false
@@ -142,6 +146,10 @@ func (s PkScript) Script() []byte {
 	case WitnessV1TaprootTy:
 		script = make([]byte, witnessV1TaprootLen)
 		copy(script, s.script[:witnessV1TaprootLen])
+
+	case WitnessV2P2MRTy:
+		script = make([]byte, witnessV2P2MRLen)
+		copy(script, s.script[:witnessV2P2MRLen])
 
 	case PayToAnchorTy:
 		script = make([]byte, payToAnchorLen)

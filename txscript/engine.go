@@ -140,6 +140,11 @@ const (
 	// taproot spends. This will be the serialized x-coordinate of the
 	// top-level taproot output public key.
 	payToTaprootDataSize = 32
+
+	// payToMerkleRootDataSize is the size of the witness program push for
+	// a BIP-360 pay-to-merkle-root (P2MR) output: the Merkle root of the
+	// script tree.
+	payToMerkleRootDataSize = 32
 )
 
 const (
@@ -150,6 +155,10 @@ const (
 	// TaprootWitnessVersion is the witness version that defines the new
 	// taproot verification logic.
 	TaprootWitnessVersion = 1
+
+	// P2MRWitnessVersion is the witness version of BIP-360
+	// pay-to-merkle-root (P2MR) outputs.
+	P2MRWitnessVersion = 2
 )
 
 // halforder is used to tame ECDSA malleability (see BIP0062).

@@ -99,6 +99,7 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrNonConstScriptCode, "ErrNonConstScriptCode"},
 		{ErrCodeSeparator, "ErrCodeSeparator"},
 		{ErrInvalidSigHashSingleIndex, "ErrInvalidSigHashSingleIndex"},
+		{ErrInvalidMerkleRootLen, "ErrInvalidMerkleRootLen"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 
