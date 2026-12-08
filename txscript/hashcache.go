@@ -238,8 +238,11 @@ func NewTxSigHashes(tx *wire.MsgTx,
 		prevOut := inputFetcher.FetchPrevOutput(outpoint)
 
 		// If this is spending a script that looks like a taproot output,
-		// then we'll need to pre-compute the extra taproot data.
-		if IsPayToTaproot(prevOut.PkScript) {
+		// then we'll need to pre-compute the extra taproot data. BIP-360
+		// P2MR outputs are signed with the same BIP 341/342 message, so
+		// they need it too.
+		if IsPayToTaproot(prevOut.PkScript) ||
+			IsPayToMerkleRoot(prevOut.PkScript) {
 			hasV1Inputs = true
 		} else {
 			// Otherwise, we'll assume we need the v0 sighash midstate.

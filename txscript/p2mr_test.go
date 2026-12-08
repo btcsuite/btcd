@@ -11,6 +11,7 @@ import (
 
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -214,4 +215,36 @@ func TestP2MRFalseMerkleRoot(t *testing.T) {
 		err = p2mrTestSpend(pkScript, witness, StandardVerifyFlags)
 		require.Error(t, err, "root %x", root)
 	}
+}
+
+// TestP2MRTxSigHashes checks that NewTxSigHashes computes the BIP 341
+// midstate for a transaction whose only inputs spend P2MR outputs, since P2MR
+// signatures commit to the amounts and scripts of all spent outputs.
+func TestP2MRTxSigHashes(t *testing.T) {
+	t.Parallel()
+
+	pkScript, err := PayToMerkleRootScript(hexToBytes(
+		"c525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+	))
+	require.NoError(t, err)
+
+	tx := wire.NewMsgTx(2)
+	tx.AddTxIn(&wire.TxIn{PreviousOutPoint: wire.OutPoint{Index: 0}})
+	tx.AddTxIn(&wire.TxIn{PreviousOutPoint: wire.OutPoint{Index: 1}})
+	tx.AddTxOut(&wire.TxOut{Value: 1, PkScript: pkScript})
+
+	prevOuts := NewMultiPrevOutFetcher(nil)
+	prevOuts.AddPrevOut(
+		wire.OutPoint{Index: 0}, &wire.TxOut{Value: 10, PkScript: pkScript},
+	)
+	prevOuts.AddPrevOut(
+		wire.OutPoint{Index: 1}, &wire.TxOut{Value: 20, PkScript: pkScript},
+	)
+
+	sigHashes := NewTxSigHashes(tx, prevOuts)
+	require.Equal(t, calcHashInputAmounts(tx, prevOuts),
+		sigHashes.HashInputAmountsV1)
+	require.Equal(t, calcHashInputScripts(tx, prevOuts),
+		sigHashes.HashInputScriptsV1)
+	require.NotEqual(t, chainhash.Hash{}, sigHashes.HashInputAmountsV1)
 }
