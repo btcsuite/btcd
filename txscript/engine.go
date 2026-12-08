@@ -544,6 +544,14 @@ func (vm *Engine) checkValidPC() error {
 	return nil
 }
 
+// isTapscriptExecution returns true if the engine has entered tapscript
+// execution: a taproot script path spend or a BIP-360 P2MR spend. Rules
+// that BIP 342 defines for tapscript must be keyed on this rather than on
+// witness version 1, so that they also apply to P2MR leaf scripts.
+func (vm *Engine) isTapscriptExecution() bool {
+	return vm.taprootCtx != nil
+}
+
 // isWitnessVersionActive returns true if a witness program was extracted
 // during the initialization of the Engine, and the program's version matches
 // the specified version.
@@ -839,9 +847,9 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 
 	switch {
 
-	// In addition to the normal script element size limits, taproot also
-	// enforces a limit on the max _starting_ stack size.
-	case vm.isWitnessVersionActive(TaprootWitnessVersion):
+	// In addition to the normal script element size limits, tapscript
+	// also enforces a limit on the max _starting_ stack size.
+	case vm.isTapscriptExecution():
 		if vm.dstack.Depth() > MaxStackSize {
 			str := fmt.Sprintf("tapscript stack size %d > max allowed %d",
 				vm.dstack.Depth(), MaxStackSize)
