@@ -58,7 +58,7 @@ func TestParseP2MRControlBlockInvalid(t *testing.T) {
 		cb:   withPath(0xc0, 1),
 		code: ErrP2MRControlBlockParity,
 	}, {
-		// Q1 in NOTES.md: the low bit must be 1 for every leaf
+		// BIP-360 requires the low bit to be 1 for every leaf
 		// version, not only 0xc0.
 		name: "low bit zero, unknown leaf version 0xfa",
 		cb:   withPath(0xfa, 1),

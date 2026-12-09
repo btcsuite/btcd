@@ -54,9 +54,8 @@ P2MR (P2SH-wrapped, 20 bytes).
 
 Signatures use deterministic keys and BIP 340 signing as btcd implements it
 (deterministic nonces), so the files are reproducible. No other implementation
-of BIP-360 v0.12.1 validation was available to check them against (see
-NOTES.md); they agree with the BIP model in `p2mr_fuzz_test.go` wherever it
-can tell.
+of BIP-360 v0.12.1 validation was available to check them against; they agree
+with the BIP model in `p2mr_fuzz_test.go` wherever it can tell.
 
 ## p2mr_lean_vectors.json
 
@@ -68,8 +67,8 @@ collision. 24 random trees (root and control blocks from the model's
 control blocks: flipped bits, parity bit 0, bad lengths, swapped or extra
 path nodes, another leaf's script, depth 128 and 129, a wrong root).
 
-The model also reproduces every official construction vector. It is not yet
-public; it was generated from the p2mr-lean repository, commit 6c34141
+The model also reproduces every official construction vector. The file was
+generated from https://github.com/geanlabs/p2mr-lean, commit 6c34141
 (2026-12-09):
 
     lake exe genvectors gen 360 p2mr_lean_vectors.json
