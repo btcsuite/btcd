@@ -28,20 +28,20 @@ func (s stubChainCtx) BlocksPerRetarget() int32 {
 	return int32(s.params.TargetTimespan / s.params.TargetTimePerBlock)
 }
 
-// MinRetargetTimespan returns the lower bound of the retarget timespan.
+// MinRetargetTimespan returns the lower bound of the retarget timespan in
+// seconds.
 func (s stubChainCtx) MinRetargetTimespan() int64 {
-	return int64(
-		s.params.TargetTimespan /
-			time.Duration(s.params.RetargetAdjustmentFactor),
-	)
+	targetTimespan := int64(s.params.TargetTimespan / time.Second)
+
+	return targetTimespan / s.params.RetargetAdjustmentFactor
 }
 
-// MaxRetargetTimespan returns the upper bound of the retarget timespan.
+// MaxRetargetTimespan returns the upper bound of the retarget timespan in
+// seconds.
 func (s stubChainCtx) MaxRetargetTimespan() int64 {
-	return int64(
-		s.params.TargetTimespan *
-			time.Duration(s.params.RetargetAdjustmentFactor),
-	)
+	targetTimespan := int64(s.params.TargetTimespan / time.Second)
+
+	return targetTimespan * s.params.RetargetAdjustmentFactor
 }
 
 // VerifyCheckpoint reports whether a checkpoint matches.

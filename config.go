@@ -190,6 +190,7 @@ type config struct {
 	SigNetSeedNode       []string      `long:"signetseednode" description:"Specify a seed node for the signet network instead of using the global default signet network seed nodes"`
 	TestNet3             bool          `long:"testnet" description:"Use the test network (version 3)"`
 	TestNet4             bool          `long:"testnet4" description:"Use the test network (version 4)"`
+	TestNet5             bool          `long:"testnet5" description:"Use the test network (version 5)"`
 	TorIsolation         bool          `long:"torisolation" description:"Enable Tor stream isolation by randomizing user credentials for each connection."`
 	TrickleInterval      time.Duration `long:"trickleinterval" description:"Minimum time between attempts to send new inventory to a connected peer"`
 	UtxoCacheMaxSizeMiB  uint          `long:"utxocachemaxsize" description:"The maximum size in MiB of the UTXO cache"`
@@ -571,6 +572,10 @@ func loadConfig() (*config, []string, error) {
 	if cfg.TestNet4 {
 		numNets++
 		activeNetParams = &testNet4Params
+	}
+	if cfg.TestNet5 {
+		numNets++
+		activeNetParams = &testNet5Params
 	}
 	if cfg.RegressionTest {
 		numNets++

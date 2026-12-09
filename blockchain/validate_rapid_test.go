@@ -37,6 +37,7 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.NoError(
 			t, err, "expected nil error for non-retarget block "+
@@ -60,9 +61,9 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 		prevBlockTime := time.Unix(prevTimeUnix, 0)
 
 		// Generate a header timestamp that is not more than
-		// maxTimeWarp earlier than the previous block timestamp.
+		// maxTimeWarpBIP94 earlier than the previous block timestamp.
 		minValidHeaderTime := prevBlockTime.Add(
-			-maxTimeWarp,
+			-maxTimeWarpBIP94,
 		).Add(time.Second)
 
 		// Generate any valid header time between the minimum valid
@@ -79,6 +80,7 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 			headerTime := prevBlockTime
 			err := assertNoTimeWarp(
 				height, blocksPerRetarget, headerTime, prevBlockTime,
+				maxTimeWarpBIP94,
 			)
 			require.NoError(t, err, "expected valid timestamps to "+
 				"pass but got: %v.")
@@ -92,6 +94,7 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.NoError(t, err, "expected valid timestamps to pass but "+
 			"got: %v.")
@@ -112,9 +115,9 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 		).Draw(t, "prev_time")
 		prevBlockTime := time.Unix(prevTimeUnix, 0)
 
-		// Invalid header timestamp: more than maxTimeWarp earlier than
+		// Invalid header timestamp: more than maxTimeWarpBIP94 earlier than
 		// prevBlockTime Ensure we generate a time that is definitely
-		// beyond the maxTimeWarp (which is 600 seconds) by using at
+		// beyond the maxTimeWarpBIP94 (which is 600 seconds) by using at
 		// least 601 seconds.
 		invalidDelta := time.Duration(
 			-rapid.Int64Range(601, 86400).Draw(t, "invalid_delta"),
@@ -123,6 +126,7 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.Error(t, err, "expected error for time-warped header but got nil.")
 
@@ -140,7 +144,7 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 		)
 	}))
 
-	// Test the edge case right at the boundary of maxTimeWarp.
+	// Test the edge case right at the boundary of maxTimeWarpBIP94.
 	t.Run("boundary_timestamps", rapid.MakeCheck(func(t *rapid.T) {
 		// Generate block height that is a retarget block.
 		height := rapid.Int32Range(blocksPerRetarget, 1000000).
@@ -155,17 +159,18 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 		).Draw(t, "prev_time")
 		prevBlockTime := time.Unix(prevTimeUnix, 0)
 
-		// Test exact boundary: headerTime is exactly maxTimeWarp earlier.
-		headerTime := prevBlockTime.Add(-maxTimeWarp)
+		// Test exact boundary: headerTime is exactly maxTimeWarpBIP94 earlier.
+		headerTime := prevBlockTime.Add(-maxTimeWarpBIP94)
 
 		// Check the actual implementation (looking at
 		// validate.go:797-798) The comparison is
-		// "headerTimestamp.Before(prevBlockTimestamp.Add(-maxTimeWarp))"
+		// "headerTimestamp.Before(prevBlockTimestamp.Add(-maxTimeWarpBIP94))"
 		// This means at exact boundary (headerTime ==
-		// prevBlockTime.Add(-maxTimeWarp)) it should NOT fail, since
+		// prevBlockTime.Add(-maxTimeWarpBIP94)) it should NOT fail, since
 		// Before() is strict < not <=.
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.NoError(
 			t, err, "expected no error at exact boundary but "+
@@ -173,13 +178,14 @@ func TestAssertNoTimeWarpProperties(t *testing.T) {
 		)
 
 		// Test 1 nanosecond BEYOND the boundary (which should fail).
-		headerTime = prevBlockTime.Add(-maxTimeWarp).Add(
+		headerTime = prevBlockTime.Add(-maxTimeWarpBIP94).Add(
 			-time.Nanosecond,
 		)
 
-		// This should fail as it is just beyond the maxTimeWarp limit.
+		// This should fail as it is just beyond the maxTimeWarpBIP94 limit.
 		err = assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.Error(
 			t, err, "expected error just beyond boundary but "+
@@ -209,6 +215,7 @@ func TestAssertNoTimeWarpInvariants(t *testing.T) {
 		// The function should never panic regardless of input
 		_ = assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 	}))
 
@@ -238,6 +245,7 @@ func TestAssertNoTimeWarpInvariants(t *testing.T) {
 		// For non-retarget blocks, should always return nil.
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.NoError(
 			t, err, "expected nil for non-retarget block "+
@@ -273,8 +281,8 @@ func TestAssertNoTimeWarpSecurity(t *testing.T) {
 		// the previous timestamp This should always be rejected for
 		// retarget blocks.
 		timeDiff := rapid.Int64Range(
-			int64(maxTimeWarp+time.Second),
-			int64(maxTimeWarp+time.Hour*24*7),
+			int64(maxTimeWarpBIP94+time.Second),
+			int64(maxTimeWarpBIP94+time.Hour*24*7),
 		).Draw(t, "warp_amount")
 		invalidDelta := time.Duration(-timeDiff)
 		headerTime := prevBlockTime.Add(invalidDelta)
@@ -282,6 +290,7 @@ func TestAssertNoTimeWarpSecurity(t *testing.T) {
 		// This should always fail with ErrTimewarpAttack for any retarget block.
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.Error(
 			t, err, "security vulnerability: Time warp attack not "+
@@ -320,8 +329,8 @@ func TestAssertNoTimeWarpSecurity(t *testing.T) {
 		// the previous timestamp. Even though this would be rejected
 		// for retarget blocks, it shouldn't matter here.
 		timeDiff := rapid.Int64Range(
-			int64(maxTimeWarp+time.Second),
-			int64(maxTimeWarp+time.Hour*24*7),
+			int64(maxTimeWarpBIP94+time.Second),
+			int64(maxTimeWarpBIP94+time.Hour*24*7),
 		).Draw(t, "warp_amount")
 		invalidDelta := time.Duration(-timeDiff)
 		headerTime := prevBlockTime.Add(invalidDelta)
@@ -330,6 +339,7 @@ func TestAssertNoTimeWarpSecurity(t *testing.T) {
 		// extreme timewarp.
 		err := assertNoTimeWarp(
 			height, blocksPerRetarget, headerTime, prevBlockTime,
+			maxTimeWarpBIP94,
 		)
 		require.NoError(
 			t, err, "non-retarget blocks should not be affected "+

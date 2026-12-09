@@ -229,6 +229,34 @@ const (
 	// been found to violate a consensus rule, as opposed to having an
 	// invalid ancestor.
 	ErrKnownInvalidBlock
+
+	// ErrNegativeRetargetPeriod indicates that the timestamp of the last
+	// block of a difficulty adjustment period is earlier than the
+	// timestamp of the first block of the same period, which is not
+	// allowed when BIP54 is active.
+	ErrNegativeRetargetPeriod
+
+	// ErrBadCoinbaseLockTime indicates that the lock time of the coinbase
+	// transaction is not set to the height of the block minus one, which
+	// is required when BIP54 is active.
+	ErrBadCoinbaseLockTime
+
+	// ErrBadCoinbaseSequence indicates that the input of the coinbase
+	// transaction uses the maximum sequence number and therefore disables
+	// the lock time of the transaction, which is not allowed when BIP54 is
+	// active.
+	ErrBadCoinbaseSequence
+
+	// ErrInvalidTxSize indicates that the size of a transaction is exactly
+	// 64 bytes when serialized without its witness data, which is not
+	// allowed when BIP54 is active.
+	ErrInvalidTxSize
+
+	// ErrTooManyLegacySigOps indicates that the number of legacy signature
+	// operations in the scripts that are executed to validate the inputs
+	// of a transaction exceeds the maximum that is allowed when BIP54 is
+	// active.
+	ErrTooManyLegacySigOps
 )
 
 // Map of ErrorCode values back to their constant names for pretty printing.
@@ -276,7 +304,13 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrPreviousBlockUnknown:      "ErrPreviousBlockUnknown",
 	ErrInvalidAncestorBlock:      "ErrInvalidAncestorBlock",
 	ErrPrevBlockNotBest:          "ErrPrevBlockNotBest",
+	ErrTimewarpAttack:            "ErrTimewarpAttack",
 	ErrKnownInvalidBlock:         "ErrKnownInvalidBlock",
+	ErrNegativeRetargetPeriod:    "ErrNegativeRetargetPeriod",
+	ErrBadCoinbaseLockTime:       "ErrBadCoinbaseLockTime",
+	ErrBadCoinbaseSequence:       "ErrBadCoinbaseSequence",
+	ErrInvalidTxSize:             "ErrInvalidTxSize",
+	ErrTooManyLegacySigOps:       "ErrTooManyLegacySigOps",
 }
 
 // String returns the ErrorCode as a human-readable name.

@@ -14,3 +14,9 @@ require (
 	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 )
+
+// The testnet5 parameters (BIP 95) make use of the network magic that is added
+// to the wire module at the same time.
+//
+// TODO: Remove the replace directive once the wire module is tagged.
+replace github.com/btcsuite/btcd/wire/v2 => ../wire
