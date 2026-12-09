@@ -68,7 +68,7 @@ control blocks: flipped bits, parity bit 0, bad lengths, swapped or extra
 path nodes, another leaf's script, depth 128 and 129, a wrong root).
 
 The model also reproduces every official construction vector. The file was
-generated from https://github.com/geanlabs/p2mr-lean, commit 6c34141
+generated from https://github.com/devylongs/p2mr-lean, commit 6c34141
 (2026-12-09):
 
     lake exe genvectors gen 360 p2mr_lean_vectors.json
