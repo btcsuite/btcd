@@ -277,7 +277,11 @@ func (s MinPriorityCoinSelector) CoinSelect(targetValue btcutil.Amount, coins []
 		if err != nil {
 			// attempt to add available low priority to make a solution
 
-			for numLow := 1; numLow <= cutoffIndex && numLow+(i-cutoffIndex) <= s.MaxInputs; numLow++ {
+			// The high coins already take i-cutoffIndex+1 inputs, so
+			// only add low coins while the total stays in MaxInputs.
+			numHigh := i - cutoffIndex + 1
+			for numLow := 1; numLow <= cutoffIndex &&
+				numHigh+numLow <= s.MaxInputs; numLow++ {
 				allHigh := NewCoinSet(possibleCoins[cutoffIndex : i+1])
 				newTargetValue := targetValue - allHigh.TotalValue()
 				newMaxInputs := allHigh.Num() + numLow
