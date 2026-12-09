@@ -1483,7 +1483,11 @@ func (sm *SyncManager) NewPeer(peer *peerpkg.Peer) {
 	if atomic.LoadInt32(&sm.shutdown) != 0 {
 		return
 	}
-	sm.msgChan <- &newPeerMsg{peer: peer}
+
+	select {
+	case sm.msgChan <- &newPeerMsg{peer: peer}:
+	case <-sm.quit:
+	}
 }
 
 // QueueTx adds the passed transaction message and peer to the block handling
@@ -1554,7 +1558,10 @@ func (sm *SyncManager) DonePeer(peer *peerpkg.Peer) {
 		return
 	}
 
-	sm.msgChan <- &donePeerMsg{peer: peer}
+	select {
+	case sm.msgChan <- &donePeerMsg{peer: peer}:
+	case <-sm.quit:
+	}
 }
 
 // Start begins the core block handler which processes block and inv messages.
@@ -1586,9 +1593,19 @@ func (sm *SyncManager) Stop() error {
 
 // SyncPeerID returns the ID of the current sync peer, or 0 if there is none.
 func (sm *SyncManager) SyncPeerID() int32 {
-	reply := make(chan int32)
-	sm.msgChan <- getSyncPeerMsg{reply: reply}
-	return <-reply
+	reply := make(chan int32, 1)
+	select {
+	case sm.msgChan <- getSyncPeerMsg{reply: reply}:
+	case <-sm.quit:
+		return 0
+	}
+
+	select {
+	case peerID := <-reply:
+		return peerID
+	case <-sm.quit:
+		return 0
+	}
 }
 
 // ProcessBlock makes use of ProcessBlock on an internal instance of a block
@@ -1603,9 +1620,19 @@ func (sm *SyncManager) ProcessBlock(block *btcutil.Block, flags blockchain.Behav
 // IsCurrent returns whether or not the sync manager believes it is synced with
 // the connected peers.
 func (sm *SyncManager) IsCurrent() bool {
-	reply := make(chan bool)
-	sm.msgChan <- isCurrentMsg{reply: reply}
-	return <-reply
+	reply := make(chan bool, 1)
+	select {
+	case sm.msgChan <- isCurrentMsg{reply: reply}:
+	case <-sm.quit:
+		return false
+	}
+
+	select {
+	case current := <-reply:
+		return current
+	case <-sm.quit:
+		return false
+	}
 }
 
 // Pause pauses the sync manager until the returned channel is closed.

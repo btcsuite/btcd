@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -9,10 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/addrmgr"
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/connmgr"
+	"github.com/btcsuite/btcd/database"
+	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/internal/inbound"
 	"github.com/btcsuite/btcd/internal/socks"
+	"github.com/btcsuite/btcd/mempool"
+	"github.com/btcsuite/btcd/netsync"
 	"github.com/btcsuite/btcd/peer"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -372,4 +382,237 @@ func TestPeerLifecycleSimultaneousReady(t *testing.T) {
 	t.Logf("peerAdd emitted in %d/%d iterations "+
 		"(both outcomes are valid per documented behavior)",
 		addEmitted, iterations)
+}
+
+// TestServerSyncManagerCircularWait verifies that peerHandler does not deadlock
+// with SyncManager when SyncManager's message channel is full/paused while
+// RelayInventory is sending to a full relayInv channel, and that ordered
+// NewPeer/DonePeer delivery still reaches SyncManager once unblocked.
+func TestServerSyncManagerCircularWait(t *testing.T) {
+	originalCfg := cfg
+	cfg = &config{
+		DisableDNSSeed: true,
+		DisableListen:  false,
+		SimNet:         false,
+		MaxPeers:       2,
+	}
+	t.Cleanup(func() {
+		cfg = originalCfg
+	})
+
+	params := chaincfg.SimNetParams
+	genesisBlock := *params.GenesisBlock
+	genesisBlock.Header.Timestamp = time.Now().Truncate(time.Second)
+	for {
+		hash := genesisBlock.BlockHash()
+		if blockchain.HashToBig(&hash).Cmp(params.PowLimit) <= 0 {
+			params.GenesisBlock = &genesisBlock
+			params.GenesisHash = &hash
+			break
+		}
+		genesisBlock.Header.Nonce++
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "blocks")
+	db, err := database.Create("ffldb", dbPath, params.Net)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	chain, err := blockchain.New(&blockchain.Config{
+		DB:          db,
+		ChainParams: &params,
+		TimeSource:  blockchain.NewMedianTime(),
+	})
+	require.NoError(t, err)
+
+	txMemPool := mempool.New(&mempool.Config{
+		ChainParams: &params,
+		BestHeight: func() int32 {
+			return chain.BestSnapshot().Height
+		},
+	})
+
+	cmgr, err := connmgr.New(&connmgr.Config{
+		Dial: func(net.Addr) (net.Conn, error) {
+			return nil, errors.New("dial disabled")
+		},
+	})
+	require.NoError(t, err)
+
+	s := &server{
+		chainParams:          &params,
+		addrManager:          addrmgr.New(t.TempDir(), nil),
+		connManager:          cmgr,
+		chain:                chain,
+		txMemPool:            txMemPool,
+		peerLifecycle:        make(chan peerLifecycleEvent, 8),
+		syncPeers:            newSyncPeerQueue(),
+		banPeers:             make(chan *serverPeer, 2),
+		query:                make(chan interface{}),
+		relayInv:             make(chan relayMsg, cfg.MaxPeers),
+		broadcast:            make(chan broadcastMsg, 2),
+		peerHeightsUpdate:    make(chan updatePeerHeightsMsg),
+		modifyRebroadcastInv: make(chan interface{}),
+		quit:                 make(chan struct{}),
+	}
+
+	s.syncManager, err = netsync.New(&netsync.Config{
+		PeerNotifier: s,
+		Chain:        chain,
+		TxMemPool:    txMemPool,
+		ChainParams:  &params,
+		MaxPeers:     cfg.MaxPeers,
+	})
+	require.NoError(t, err)
+
+	s.wg.Add(1)
+	go s.peerHandler()
+	t.Cleanup(func() {
+		select {
+		case <-s.quit:
+		default:
+			close(s.quit)
+		}
+		s.WaitForShutdown()
+	})
+
+	// Connect an outbound serverPeer advertising height 10 so SyncManager
+	// selects it as syncPeer once NewPeer is delivered.
+	verAckCh := make(chan struct{}, 2)
+	sp := newServerPeer(s, false)
+	sp.connReq = &connmgr.ConnReq{}
+	sp.Peer, err = peer.NewOutboundPeer(&peer.Config{
+		ChainParams:    &params,
+		AllowSelfConns: true,
+		Services:       wire.SFNodeNetwork,
+		Listeners: peer.MessageListeners{
+			OnVerAck: func(*peer.Peer, *wire.MsgVerAck) {
+				verAckCh <- struct{}{}
+			},
+		},
+	}, "127.0.0.1:18555")
+	require.NoError(t, err)
+
+	remotePeer := peer.NewInboundPeer(&peer.Config{
+		ChainParams:    &params,
+		AllowSelfConns: true,
+		Services:       wire.SFNodeNetwork,
+		NewestBlock: func() (*chainhash.Hash, int32, error) {
+			return params.GenesisHash, 10, nil
+		},
+		Listeners: peer.MessageListeners{
+			OnVerAck: func(*peer.Peer, *wire.MsgVerAck) {
+				verAckCh <- struct{}{}
+			},
+		},
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = ln.Close()
+	})
+
+	acceptErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			acceptErr <- err
+			return
+		}
+		remotePeer.AssociateConnection(conn)
+		acceptErr <- nil
+	}()
+
+	dialConn, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	sp.AssociateConnection(dialConn)
+	require.NoError(t, <-acceptErr)
+
+	t.Cleanup(func() {
+		sp.Disconnect()
+		remotePeer.Disconnect()
+		sp.WaitForDisconnect()
+		remotePeer.WaitForDisconnect()
+	})
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-verAckCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for verack")
+		}
+	}
+
+	// Pause SyncManager and fill its msgChan (capacity MaxPeers*3 = 6) so
+	// any synchronous NewPeer/IsCurrent call from peerHandler would block.
+	unpause := s.syncManager.Pause()
+	unpaused := false
+	defer func() {
+		if !unpaused {
+			close(unpause)
+		}
+	}()
+
+	dummyInv := wire.NewMsgInv()
+	require.NoError(t, dummyInv.AddInvVect(
+		wire.NewInvVect(wire.InvTypeBlock, params.GenesisHash),
+	))
+	for i := 0; i < cfg.MaxPeers*3; i++ {
+		s.syncManager.QueueInv(dummyInv, sp.Peer)
+	}
+
+	// Trigger handleAddPeerMsg on peerHandler while SyncManager is blocked,
+	// and simultaneously overflow s.relayInv (capacity MaxPeers = 2).
+	sp.peerAdded.Store(true)
+	s.peerLifecycle <- peerLifecycleEvent{action: peerAdd, sp: sp}
+
+	relayDone := make(chan struct{})
+	go func() {
+		for i := 0; i < cfg.MaxPeers+2; i++ {
+			iv := wire.NewInvVect(
+				wire.InvTypeBlock, params.GenesisHash,
+			)
+			s.RelayInventory(iv, params.GenesisBlock.Header)
+		}
+		close(relayDone)
+	}()
+
+	select {
+	case <-relayDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("peerHandler deadlocked while SyncManager was paused")
+	}
+	require.Equal(t, int32(1), s.ConnectedCount())
+
+	// Positive control: resume SyncManager and verify NewPeer is delivered.
+	close(unpause)
+	unpaused = true
+
+	require.Eventually(t, func() bool {
+		return s.syncManager.SyncPeerID() == sp.ID()
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Disconnect peer and verify DonePeer clears syncPeer in order.
+	sp.Disconnect()
+	s.peerLifecycle <- peerLifecycleEvent{action: peerDone, sp: sp}
+
+	require.Eventually(t, func() bool {
+		return s.syncManager.SyncPeerID() == 0 &&
+			s.ConnectedCount() == 0
+	}, 2*time.Second, 10*time.Millisecond)
+
+	close(s.quit)
+	shutDone := make(chan struct{})
+	go func() {
+		s.WaitForShutdown()
+		close(shutDone)
+	}()
+	select {
+	case <-shutDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server shutdown timed out")
+	}
 }
