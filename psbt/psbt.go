@@ -254,6 +254,18 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			break
 		}
 
+		switch GlobalType(keyint) {
+		case UnsignedTxType, VersionType:
+			if keydata != nil {
+				return nil, ErrInvalidKeyData
+			}
+
+		case ProprietaryGlobalType:
+			if !validateProprietaryKeyData(keydata) {
+				return nil, ErrInvalidKeyData
+			}
+		}
+
 		value, err := wire.ReadVarBytes(
 			r, 0, MaxPsbtValueLength, "PSBT value",
 		)

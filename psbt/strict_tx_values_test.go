@@ -212,7 +212,7 @@ func TestAcceptsBase64PacketAboveWirePayloadLimit(t *testing.T) {
 	value := bytes.Repeat([]byte{0x01}, MaxPsbtValueLength)
 	for i := range 9 {
 		packet.Unknowns = append(packet.Unknowns, &Unknown{
-			Key:   []byte{0xfc, byte(i)},
+			Key:   []byte{0xfc, 0x01, byte(i), 0x00},
 			Value: value,
 		})
 	}

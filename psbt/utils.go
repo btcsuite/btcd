@@ -277,6 +277,32 @@ func getKey(r io.Reader) (int, []byte, error) {
 	return int(keyType), keyData, nil
 }
 
+// validateProprietaryKeyData returns whether the key data of a proprietary
+// key starts with a compact-size identifier and subtype, as required by
+// BIP 174.
+func validateProprietaryKeyData(keyData []byte) bool {
+	if len(keyData) == 0 {
+		return false
+	}
+
+	keyDataReader := bytes.NewReader(keyData)
+	identifierLength, err := wire.ReadVarInt(keyDataReader, 0)
+	if err != nil {
+		return false
+	}
+	if identifierLength > uint64(keyDataReader.Len()) {
+		return false
+	}
+
+	_, err = keyDataReader.Seek(int64(identifierLength), io.SeekCurrent)
+	if err != nil {
+		return false
+	}
+
+	_, err = wire.ReadVarInt(keyDataReader, 0)
+	return err == nil
+}
+
 // assertFullyConsumed returns ErrInvalidPsbtFormat if r still has bytes
 // available after parsing.
 func assertFullyConsumed(r *bytes.Reader) error {
