@@ -15,7 +15,9 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/require"
 )
 
 // TestHaveBlock tests the HaveBlock API to ensure proper functionality.
@@ -1881,4 +1883,60 @@ func TestReconsiderBlock(t *testing.T) {
 			}
 		}()
 	}
+}
+
+// TestDisconnectBlockBestStateWorkSum ensures that disconnecting blocks writes
+// the new tip's (prevNode's) workSum rather than the disconnected block's
+// workSum into the database chainstate entry.
+func TestDisconnectBlockBestStateWorkSum(t *testing.T) {
+	params := &chaincfg.RegressionNetParams
+	chain, tearDown, err := chainSetup(
+		"TestDisconnectBlockBestStateWorkSum",
+		params,
+	)
+	require.NoError(t, err)
+	defer tearDown()
+
+	assertDBBestState := func(wantTip *blockNode) {
+		t.Helper()
+
+		var dbState bestChainState
+		err := chain.db.View(func(dbTx database.Tx) error {
+			var err error
+			dbState, err = deserializeBestChainState(
+				dbTx.Metadata().Get(chainStateKeyName),
+			)
+			return err
+		})
+		require.NoError(t, err)
+		require.Equal(t, wantTip.hash, dbState.hash)
+		require.Equal(t, uint32(wantTip.height), dbState.height)
+		require.Zero(t, dbState.workSum.Cmp(wantTip.workSum),
+			"db workSum=%s, want %s", dbState.workSum,
+			wantTip.workSum)
+	}
+
+	genesis := btcutil.NewBlock(params.GenesisBlock)
+	genesis.SetHeight(0)
+
+	b1, _, err := addBlock(chain, genesis, nil)
+	require.NoError(t, err)
+	b2, _, err := addBlock(chain, b1, nil)
+	require.NoError(t, err)
+	b3, _, err := addBlock(chain, b2, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, *b3.Hash(), chain.bestChain.Tip().hash)
+	assertDBBestState(chain.bestChain.Tip())
+
+	// Disconnect blocks 3 and 2 by invalidating block 2; tip becomes block
+	// 1.
+	require.NoError(t, chain.InvalidateBlock(b2.Hash()))
+	require.Equal(t, *b1.Hash(), chain.bestChain.Tip().hash)
+	assertDBBestState(chain.bestChain.Tip())
+
+	// Disconnect block 1; tip becomes genesis.
+	require.NoError(t, chain.InvalidateBlock(b1.Hash()))
+	require.Equal(t, *params.GenesisHash, chain.bestChain.Tip().hash)
+	assertDBBestState(chain.bestChain.Tip())
 }
