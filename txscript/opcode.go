@@ -841,8 +841,9 @@ func popIfBool(vm *Engine) (bool, error) {
 	// program, or not doing tapscript execution, or the minimal if flag
 	// isn't set pop the top stack item as a normal bool.
 	switch {
-	// Minimal if is always on for taproot execution.
-	case vm.isWitnessVersionActive(TaprootWitnessVersion):
+	// Minimal if is always on for tapscript execution, which includes
+	// BIP-360 P2MR leaf scripts.
+	case vm.isTapscriptExecution():
 		break
 
 	// If this isn't the base segwit version, then we'll coerce the stack
