@@ -99,6 +99,31 @@ func TestInitChainStateToleratesTrailingBestBlockBytes(t *testing.T) {
 	}
 }
 
+// TestInitChainStateReturnsMigrationError ensures a failed block index
+// migration is returned instead of reported as success.
+func TestInitChainStateReturnsMigrationError(t *testing.T) {
+	chain, _, teardown := utxoCacheTestChain(
+		"TestInitChainStateReturnsMigrationError")
+	defer teardown()
+
+	// Without the v2 block index the migration runs, and it fails on the
+	// truncated chain state.
+	err := chain.db.Update(func(dbTx database.Tx) error {
+		meta := dbTx.Metadata()
+		if err := meta.DeleteBucket(blockIndexBucketName); err != nil {
+			return err
+		}
+		return meta.Put(chainStateKeyName, []byte{0x00})
+	})
+	if err != nil {
+		t.Fatalf("failed to prepare database: %v", err)
+	}
+
+	if err := chain.initChainState(); err == nil {
+		t.Fatal("expected the block index migration error")
+	}
+}
+
 // TestDBBlockFromBytes ensures database block parsing strips trailing bytes
 // from the cached serialization, passes exact serializations through
 // untouched, and still rejects truncated blocks.
