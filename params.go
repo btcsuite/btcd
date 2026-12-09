@@ -67,7 +67,7 @@ var simNetParams = params{
 // (wire.SigNet).
 var sigNetParams = params{
 	Params:  &chaincfg.SigNetParams,
-	rpcPort: "38332",
+	rpcPort: "38334",
 }
 
 // netName returns the name used when referring to a bitcoin network.  At the
