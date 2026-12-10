@@ -4575,7 +4575,10 @@ func (s *rpcServer) jsonRPCRead(w http.ResponseWriter, r *http.Request, isAdmin 
 		}
 	}
 
-	// Write the response.
+	// Write the response.  The headers are written by hand on the hijacked
+	// connection, so the length has to be declared here.  It counts the
+	// terminating newline appended below.
+	w.Header().Set("Content-Length", strconv.Itoa(len(msg)+1))
 	err = s.writeHTTPResponseHeaders(r, w.Header(), http.StatusOK, buf)
 	if err != nil {
 		rpcsLog.Error(err)
