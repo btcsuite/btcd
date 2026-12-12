@@ -1057,6 +1057,16 @@ func (sm *SyncManager) fetchHeaderBlocks(peer *peerpkg.Peer) {
 
 	gdmsg := sm.buildBlockRequest(peer)
 	if len(gdmsg.InvList) > 0 {
+		// Inventory can restart a checkpointed download after IBD
+		// ended at an earlier checkpoint. Resume the block refill
+		// loop once the headers prove the next range.
+		if !sm.ibdMode && (sm.syncPeer == nil || sm.syncPeer == peer) &&
+			sm.findNextHeaderCheckpoint(sm.chain.BestSnapshot().Height) != nil {
+
+			sm.syncPeer = peer
+			sm.ibdMode = true
+			sm.lastProgressTime = time.Now()
+		}
 		peer.QueueMessage(gdmsg, nil)
 	}
 }

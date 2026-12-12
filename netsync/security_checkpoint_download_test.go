@@ -79,6 +79,7 @@ func TestIntermediateCheckpointKeepsHeaderFirstSync(t *testing.T) {
 	blocks := generateTestBlocks(t, &params, 6)
 	params.Checkpoints = []chaincfg.Checkpoint{
 		{Height: 3, Hash: blocks[2].Hash()},
+		{Height: 5, Hash: blocks[4].Hash()},
 		{Height: 6, Hash: blocks[5].Hash()},
 	}
 
@@ -105,14 +106,17 @@ func TestIntermediateCheckpointKeepsHeaderFirstSync(t *testing.T) {
 	require.Empty(t, sm.requestedBlocks,
 		"inventory must not bypass the next checkpoint")
 
-	remainingHeaders := wire.NewMsgHeaders()
-	for _, block := range blocks[3:] {
-		require.NoError(t, remainingHeaders.AddBlockHeader(
-			&block.MsgBlock().Header))
+	// The next headers can arrive before the blocks through height five.
+	// Connecting that checkpoint must refill the download without more invs.
+	for _, batch := range [][]*btcutil.Block{blocks[3:5], blocks[5:]} {
+		headers := wire.NewMsgHeaders()
+		for _, block := range batch {
+			require.NoError(t, headers.AddBlockHeader(
+				&block.MsgBlock().Header))
+		}
+		sm.handleHeadersMsg(&headersMsg{headers: headers, peer: syncPeer})
+		require.Len(t, sm.requestedBlocks, 2)
 	}
-	sm.handleHeadersMsg(&headersMsg{
-		headers: remainingHeaders, peer: syncPeer,
-	})
 	for _, block := range blocks[3:] {
 		require.Contains(t, sm.requestedBlocks, *block.Hash())
 		sm.handleBlockMsg(&blockMsg{block: block, peer: syncPeer})
