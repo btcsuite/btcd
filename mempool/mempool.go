@@ -1167,6 +1167,18 @@ func (mp *TxPool) Count() int {
 	return count
 }
 
+// IsEmpty returns whether both the main transaction pool and the orphan pool
+// are empty.
+//
+// This function is safe for concurrent access.
+func (mp *TxPool) IsEmpty() bool {
+	mp.mtx.RLock()
+	empty := len(mp.pool) == 0 && len(mp.orphans) == 0
+	mp.mtx.RUnlock()
+
+	return empty
+}
+
 // TxHashes returns a slice of hashes for all the transactions in the memory
 // pool.
 //
