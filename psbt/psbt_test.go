@@ -1608,6 +1608,16 @@ func TestNonWitnessToWitness(t *testing.T) {
 	if !bytes.Equal(expectedNetworkSer, b.Bytes()) {
 		t.Fatalf("Expected serialized transaction was not produced: %x", b.Bytes())
 	}
+
+	// A finalized input can omit both UTXO descriptions. Repeating
+	// finalization must preserve the signed transaction.
+	psbt1.Inputs[0].NonWitnessUtxo = nil
+	psbt1.Inputs[0].WitnessUtxo = nil
+	require.True(t, psbt1.IsComplete())
+	require.NoError(t, MaybeFinalizeAll(psbt1))
+	again, err := Extract(psbt1)
+	require.NoError(t, err)
+	require.Equal(t, tx.WitnessHash(), again.WitnessHash())
 }
 
 // TestPSBTNumberOfHashesOverflow tests the case where the number of hashes

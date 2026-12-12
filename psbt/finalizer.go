@@ -138,7 +138,9 @@ func inputUTXOsAgree(p *Packet, inIndex int) bool {
 	}
 	input := &p.Inputs[inIndex]
 	if input.NonWitnessUtxo == nil {
-		return input.WitnessUtxo != nil
+		// A finalized input no longer needs UTXO metadata. Still check
+		// any supplied previous transaction and conflicting outputs.
+		return input.WitnessUtxo != nil || isFinalized(p, inIndex)
 	}
 	outIndex := p.UnsignedTx.TxIn[inIndex].PreviousOutPoint.Index
 	if outIndex >= uint32(len(input.NonWitnessUtxo.TxOut)) {

@@ -125,6 +125,10 @@ func TestFinalizeRejectsInconsistentUtxos(t *testing.T) {
 			require.Empty(t, packet.Inputs[0].FinalScriptSig)
 			require.Empty(t, packet.Inputs[0].FinalScriptWitness)
 			require.ErrorIs(t, Finalize(packet, 0), ErrInvalidPsbtFormat)
+
+			// Finalization does not excuse inconsistent metadata.
+			packet.Inputs[0].FinalScriptWitness = []byte{0}
+			require.ErrorIs(t, MaybeFinalizeAll(packet), ErrNotFinalizable)
 		})
 	}
 }
