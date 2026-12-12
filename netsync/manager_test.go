@@ -1282,3 +1282,217 @@ func TestIsSyncCandidateRegtest(t *testing.T) {
 		})
 	}
 }
+
+// setupMempoolSyncManager constructs a SyncManager wired to a real blockchain,
+// mempool, and fee estimator for notification tests.
+func setupMempoolSyncManager(t *testing.T,
+	params *chaincfg.Params) (*SyncManager, *blockchain.BlockChain,
+	*mempool.TxPool, *mempool.FeeEstimator, func()) {
+
+	t.Helper()
+
+	chain, tearDown, err := chainSetup(t, params)
+	require.NoError(t, err)
+
+	feeEstimator := mempool.NewFeeEstimator(
+		mempool.DefaultEstimateFeeMaxRollback,
+		mempool.DefaultEstimateFeeMinRegisteredBlocks,
+	)
+	txMemPool := mempool.New(&mempool.Config{
+		Policy: mempool.Policy{
+			AcceptNonStd:      true,
+			MaxTxVersion:      2,
+			MaxSigOpCostPerTx: blockchain.MaxBlockSigOpsCost / 4,
+		},
+		ChainParams:    params,
+		FetchUtxoView:  chain.FetchUtxoView,
+		BestHeight:     func() int32 { return chain.BestSnapshot().Height },
+		MedianTimePast: func() time.Time { return chain.BestSnapshot().MedianTime },
+		CalcSequenceLock: func(tx *btcutil.Tx,
+			view *blockchain.UtxoViewpoint) (*blockchain.SequenceLock, error) {
+
+			return chain.CalcSequenceLock(tx, view, true)
+		},
+		IsDeploymentActive: chain.IsDeploymentActive,
+		SigCache:           txscript.NewSigCache(1000),
+		FeeEstimator:       feeEstimator,
+	})
+
+	sm, err := New(&Config{
+		PeerNotifier: noopPeerNotifier{},
+		Chain:        chain,
+		TxMemPool:    txMemPool,
+		ChainParams:  params,
+		FeeEstimator: feeEstimator,
+	})
+	require.NoError(t, err)
+
+	return sm, chain, txMemPool, feeEstimator, tearDown
+}
+
+// buildMaturedBlockWithTx mines a regtest block at the given height containing
+// the block's coinbase followed by any extra transactions, solved against
+// prevHash and ts.
+func buildMaturedBlockWithTx(t *testing.T, height int32,
+	prevHash *chainhash.Hash, ts time.Time, params *chaincfg.Params,
+	extraTxs ...*wire.MsgTx) *btcutil.Block {
+
+	t.Helper()
+
+	cb := createTestCoinbase(height, params)
+	txs := make([]*wire.MsgTx, 0, 1+len(extraTxs))
+	txs = append(txs, cb)
+	txs = append(txs, extraTxs...)
+
+	utilTxs := make([]*btcutil.Tx, len(txs))
+	for i, tx := range txs {
+		utilTxs[i] = btcutil.NewTx(tx)
+	}
+	merkleRoot := blockchain.CalcMerkleRoot(utilTxs, false)
+
+	header := wire.BlockHeader{
+		Version:    4,
+		PrevBlock:  *prevHash,
+		MerkleRoot: merkleRoot,
+		Timestamp:  ts,
+		Bits:       params.PowLimitBits,
+	}
+	require.True(t, solveTestBlock(&header, params))
+
+	return btcutil.NewBlock(&wire.MsgBlock{
+		Header:       header,
+		Transactions: txs,
+	})
+}
+
+// TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent verifies that
+// connecting a replacement block during a multi-block reorg while !sm.current()
+// evicts transactions reinserted by NTBlockDisconnected, while keeping fee
+// estimation disabled until caught up.
+func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Build a regtest chain past coinbase maturity with recent
+	// timestamps so chain.IsCurrent() is true, and prepare a valid
+	// non-coinbase transaction spending block 1's matured coinbase.
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, txMemPool, feeEstimator, tearDown := setupMempoolSyncManager(
+		t, &params,
+	)
+	defer tearDown()
+
+	maturity := int32(params.CoinbaseMaturity)
+	baseTime := time.Now().Truncate(time.Second).Add(
+		-time.Duration(maturity+20) * time.Second,
+	)
+	prevHash := *params.GenesisHash
+	var cb1 *wire.MsgTx
+	for h := int32(1); h <= maturity+1; h++ {
+		blk := buildMaturedBlockWithTx(
+			t, h, &prevHash, baseTime.Add(time.Duration(h)*time.Second),
+			&params,
+		)
+		if h == 1 {
+			cb1 = blk.Transactions()[0].MsgTx()
+		}
+		_, _, err := chain.ProcessBlock(blk, blockchain.BFNone)
+		require.NoError(t, err)
+		prevHash = *blk.Hash()
+	}
+
+	spendTx := wire.NewMsgTx(wire.TxVersion)
+	spendTx.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: wire.OutPoint{
+			Hash:  cb1.TxHash(),
+			Index: 0,
+		},
+		Sequence: wire.MaxTxInSequenceNum,
+	})
+	spendTx.AddTxOut(&wire.TxOut{
+		Value:    cb1.TxOut[0].Value - 10_000,
+		PkScript: []byte{txscript.OP_TRUE},
+	})
+	utilSpendTx := btcutil.NewTx(spendTx)
+
+	// Confirm spendTx on the initial branch while synced so the transaction
+	// resides on chain with an empty mempool.
+	branchA := buildMaturedBlockWithTx(
+		t, maturity+2, &prevHash,
+		baseTime.Add(time.Duration(maturity+2)*time.Second),
+		&params, spendTx,
+	)
+	_, _, err := chain.ProcessBlock(branchA, blockchain.BFNone)
+	require.NoError(t, err)
+	require.True(t, txMemPool.IsEmpty())
+	feeHeightBeforeSync := feeEstimator.LastKnownHeight()
+
+	// Build a longer competing branch that also mines spendTx at maturity+2
+	// so reorganizing to it disconnects branchA (reinserting spendTx into
+	// txMemPool) and connects branchB1 then branchB2.
+	branchB1 := buildMaturedBlockWithTx(
+		t, maturity+2, &prevHash,
+		baseTime.Add(time.Duration(maturity+3)*time.Second),
+		&params, spendTx,
+	)
+	branchB2 := buildMaturedBlockWithTx(
+		t, maturity+3, branchB1.Hash(),
+		baseTime.Add(time.Duration(maturity+4)*time.Second),
+		&params,
+	)
+
+	// Mark a syncPeer strictly ahead of both branch heights so
+	// sm.current() remains false throughout the reorganization.
+	sm.syncPeer = newSyncCandidate(t, sm, maturity+10)
+	require.False(t, sm.current())
+
+	// Act: Process the competing fork blocks to trigger a real multi-block
+	// chain reorganization while !sm.current() is true.
+	_, _, err = chain.ProcessBlock(branchB1, blockchain.BFNone)
+	require.NoError(t, err)
+	_, _, err = chain.ProcessBlock(branchB2, blockchain.BFNone)
+	require.NoError(t, err)
+
+	// Assert: Confirmed spendTx is evicted from txMemPool even though
+	// sm.current() is false, while feeEstimator rolls back branchA to
+	// maturity+1 and skips registering branchB1/branchB2.
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	require.False(t, txMemPool.HaveTransaction(utilSpendTx.Hash()))
+	require.Equal(t, feeHeightBeforeSync-1, feeEstimator.LastKnownHeight())
+}
+
+// TestNTBlockConnectedSkipsFeeEstimatorWhileNotCurrent verifies that an empty
+// mempool during non-current catch-up leaves both the mempool empty and the fee
+// estimator unregistered.
+func TestNTBlockConnectedSkipsFeeEstimatorWhileNotCurrent(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Construct a fresh chain and set a syncPeer ahead of the next
+	// block so sm.current() is false before any block connects.
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, txMemPool, feeEstimator, tearDown := setupMempoolSyncManager(
+		t, &params,
+	)
+	defer tearDown()
+
+	sm.syncPeer = newSyncCandidate(t, sm, 10)
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+
+	block := buildMaturedBlockWithTx(
+		t, 1, params.GenesisHash, time.Now().Truncate(time.Second),
+		&params,
+	)
+
+	// Act: Connect the block while non-current with an empty mempool.
+	_, _, err := chain.ProcessBlock(block, blockchain.BFNone)
+	require.NoError(t, err)
+
+	// Assert: Mempool remains empty and feeEstimator does not record the
+	// connected block while !sm.current().
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	require.Equal(t, int32(math.MaxInt32), feeEstimator.LastKnownHeight())
+}
