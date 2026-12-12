@@ -42,7 +42,8 @@ const (
 	// current sync peer if we haven't made progress.
 	maxStallDuration = 3 * time.Minute
 
-	// maxRequestDuration is the longest one peer may retain a request.
+	// maxRequestDuration bounds the wait for a request or the next
+	// block in an active initial download.
 	maxRequestDuration = 3 * time.Minute
 
 	// stallSampleInterval the interval at which we will check to see if our
@@ -153,6 +154,7 @@ type peerSyncState struct {
 	invDrivenSync   bool
 	lastInvBlock    *chainhash.Hash
 	lastInvFull     bool
+	lastBlockAt     time.Time
 	requestQueue    []*wire.InvVect
 	requestedTxns   map[chainhash.Hash]struct{}
 	requestedBlocks map[chainhash.Hash]struct{}
@@ -549,8 +551,17 @@ func (sm *SyncManager) expireRequests(now time.Time) {
 			continue
 		}
 
+		// A batch can take longer than the request timeout. Only block
+		// delivery extends the deadline for the rest of the batch.
+		state := sm.peerStates[request.peer]
+		if sm.ibdMode && request.peer == sm.syncPeer && state != nil &&
+			now.Sub(state.lastBlockAt) <= maxRequestDuration {
+
+			continue
+		}
+
 		delete(sm.requestedBlocks, hash)
-		if state := sm.peerStates[request.peer]; state != nil {
+		if state != nil {
 			delete(state.requestedBlocks, hash)
 		}
 		if request.peer == sm.syncPeer {
@@ -917,6 +928,7 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 	} else {
 		if peer == sm.syncPeer {
 			sm.lastProgressTime = time.Now()
+			state.lastBlockAt = sm.lastProgressTime
 		}
 
 		// When the block is not an orphan, log information about it and

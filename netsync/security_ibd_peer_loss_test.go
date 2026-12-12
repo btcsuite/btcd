@@ -175,6 +175,46 @@ func TestPreviouslyRequestedBlockAfterSyncPeerLoss(t *testing.T) {
 	require.False(t, sm.ibdMode)
 }
 
+// TestActiveIBDBatchTimeout checks that a long batch can keep making progress
+// and that a peer which stops delivering blocks still times out.
+func TestActiveIBDBatchTimeout(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		stops bool
+	}{
+		{name: "steady delivery"},
+		{name: "stops after first block", stops: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			params := chaincfg.RegressionNetParams
+			blocks := generateTestBlocks(t, &params, 12)
+			sm, tearDown := makeMockSyncManager(t, &params)
+			defer tearDown()
+			peer := startIBD(t, sm, len(blocks))
+			syncSendHeaders(t, sm, peer, blocks, len(blocks))
+
+			// The requests were queued together more than one timeout ago.
+			now := time.Now()
+			for hash, req := range sm.requestedBlocks {
+				req.requestedAt = now.Add(-maxRequestDuration - time.Minute)
+				sm.requestedBlocks[hash] = req
+			}
+			sm.handleBlockMsg(&blockMsg{block: blocks[0], peer: peer})
+			sm.handleStallSample()
+			require.True(t, sm.peerAvailable(peer))
+			require.Len(t, sm.requestedBlocks, len(blocks)-1)
+
+			if test.stops {
+				sm.expireRequests(time.Now().Add(maxRequestDuration + time.Second))
+				require.False(t, sm.peerAvailable(peer))
+				require.Empty(t, sm.requestedBlocks)
+				return
+			}
+			syncProcessBlocks(t, sm, peer, blocks[1:], len(blocks))
+		})
+	}
+}
+
 // TestExpiredIBDBlockRequestRotatesSyncPeer checks that a peer which stops
 // serving a requested header block cannot retain the sync slot indefinitely.
 func TestExpiredIBDBlockRequestRotatesSyncPeer(t *testing.T) {
