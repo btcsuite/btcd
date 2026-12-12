@@ -2382,10 +2382,9 @@ func New(config *Config) (*BlockChain, error) {
 	if err := b.verifyUnreachedCheckpointScripts(config.Interrupt); err != nil {
 		return nil, err
 	}
-	if config.RebuildUtxoSet {
-		if err := b.rebuildUtxoSet(config.Interrupt); err != nil {
-			return nil, err
-		}
+	err := b.maybeRebuildUtxoSet(config.RebuildUtxoSet, config.Interrupt)
+	if err != nil {
+		return nil, err
 	}
 
 	// Initialize and catch up all of the currently active optional indexes

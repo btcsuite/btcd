@@ -123,7 +123,7 @@ func TestRebuildUtxoSet(t *testing.T) {
 		{DB: db, pruned: true},
 	} {
 		chain.db = &preflight
-		require.Error(t, chain.rebuildUtxoSet(nil))
+		require.Error(t, chain.maybeRebuildUtxoSet(true, nil))
 		chain.db = db
 		entry, err := chain.FetchUtxoEntry(phantom)
 		require.NoError(t, err)
@@ -163,7 +163,7 @@ func TestRebuildUtxoSet(t *testing.T) {
 	}))
 	interrupt := make(chan struct{})
 	chain.db = &rebuildInterruptDB{DB: db, interrupt: interrupt}
-	require.ErrorIs(t, chain.rebuildUtxoSet(interrupt), errInterruptRequested)
+	require.ErrorIs(t, chain.maybeRebuildUtxoSet(true, interrupt), errInterruptRequested)
 	var status []byte
 	require.NoError(t, db.View(func(tx database.Tx) error {
 		status = dbFetchUtxoStateConsistency(tx)
@@ -174,7 +174,6 @@ func TestRebuildUtxoSet(t *testing.T) {
 
 	db, err = database.Open("ffldb", path, params.Net)
 	require.NoError(t, err)
-	defer db.Close()
 	chain = newChain(db, false)
 	entry, err = chain.FetchUtxoEntry(phantom)
 	require.NoError(t, err)
@@ -182,4 +181,48 @@ func TestRebuildUtxoSet(t *testing.T) {
 	entry, err = chain.FetchUtxoEntry(legitimate)
 	require.NoError(t, err)
 	require.NotNil(t, entry)
+
+	// Interrupt after the first batch while old entries remain. A normal
+	// restart must finish clearing the bucket before it replays the block.
+	require.NoError(t, db.Update(func(tx database.Tx) error {
+		bucket := tx.Metadata().Bucket(utxoSetBucketName)
+		for i := range utxoClearBatchSize + 1 {
+			op := wire.OutPoint{Hash: phantom.Hash, Index: uint32(i)}
+			err := dbPutUtxoEntry(bucket, op, &UtxoEntry{
+				amount: 1, pkScript: []byte{txscript.OP_TRUE},
+				blockHeight: 1,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	interrupt = make(chan struct{})
+	chain.db = &rebuildInterruptDB{DB: db, interrupt: interrupt}
+	require.ErrorIs(t, chain.maybeRebuildUtxoSet(true, interrupt), errInterruptRequested)
+	countEntries := func() int {
+		t.Helper()
+		var count int
+		require.NoError(t, db.View(func(tx database.Tx) error {
+			bucket := tx.Metadata().Bucket(utxoSetBucketName)
+			return bucket.ForEach(func(_, _ []byte) error {
+				count++
+				return nil
+			})
+		}))
+		return count
+	}
+	require.Equal(t, 2, countEntries())
+	require.NoError(t, db.Close())
+
+	db, err = database.Open("ffldb", path, params.Net)
+	require.NoError(t, err)
+	defer db.Close()
+	chain = newChain(db, false)
+	require.Equal(t, 1, countEntries())
+	entry, err = chain.FetchUtxoEntry(legitimate)
+	require.NoError(t, err)
+	require.NotNil(t, entry)
+	require.Equal(t, int64(50e8), entry.Amount())
 }

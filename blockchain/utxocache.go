@@ -643,16 +643,30 @@ func (b *BlockChain) FlushUtxoCache(mode FlushMode) error {
 	})
 }
 
-// rebuildUtxoSet resets the persisted UTXO set to genesis and replays the
-// retained best chain. The bucket reset and consistency marker are atomic, so
-// an interrupted rebuild resumes through InitConsistentState on next startup.
-func (b *BlockChain) rebuildUtxoSet(interrupt <-chan struct{}) error {
+// utxoClearBatchSize limits each transaction to about 5 MiB of pending
+// deletions in ffldb for outputs with single-byte indexes.
+const utxoClearBatchSize = 50000
+
+// utxoClearing replaces the consistency hash while the bucket is partially
+// cleared. Its length prevents older readers from treating it as a block hash.
+const utxoClearing = "clearing"
+
+// maybeRebuildUtxoSet starts a requested rebuild or resumes an interrupted
+// clear before indexes can read the partially cleared set.
+func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
+	interrupt <-chan struct{}) error {
+
 	tip := b.bestChain.Tip()
 	genesis := b.bestChain.Genesis()
 
 	// Read every required block before changing the existing UTXO set.
 	// A pruned or corrupt database cannot reconstruct its state from genesis.
 	err := b.db.View(func(dbTx database.Tx) error {
+		rebuild = rebuild || string(dbFetchUtxoStateConsistency(dbTx)) == utxoClearing
+		if !rebuild {
+			return nil
+		}
+
 		pruned, err := dbTx.BeenPruned()
 		if err != nil {
 			return err
@@ -674,25 +688,40 @@ func (b *BlockChain) rebuildUtxoSet(interrupt <-chan struct{}) error {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !rebuild {
 		return err
 	}
 
-	err = b.db.Update(func(dbTx database.Tx) error {
-		meta := dbTx.Metadata()
-		if meta.Bucket(utxoSetBucketName) == nil {
-			return AssertError("UTXO set bucket is missing")
+	// Each batch commits its deletions and marker together. Only an empty
+	// bucket can advance to the genesis hash and begin normal replay.
+	var cleared bool
+	for !cleared {
+		if interruptRequested(interrupt) {
+			return errInterruptRequested
 		}
-		if err := meta.DeleteBucket(utxoSetBucketName); err != nil {
+		err := b.db.Update(func(dbTx database.Tx) error {
+			meta := dbTx.Metadata()
+			bucket := meta.Bucket(utxoSetBucketName)
+			if bucket == nil {
+				return AssertError("UTXO set bucket is missing")
+			}
+			cursor := bucket.Cursor()
+			more := cursor.First()
+			for i := 0; more && i < utxoClearBatchSize; i++ {
+				if err := cursor.Delete(); err != nil {
+					return err
+				}
+				more = cursor.Next()
+			}
+			if more {
+				return meta.Put(utxoStateConsistencyKeyName, []byte(utxoClearing))
+			}
+			cleared = true
+			return dbPutUtxoStateConsistency(dbTx, &genesis.hash)
+		})
+		if err != nil {
 			return err
 		}
-		if _, err := meta.CreateBucket(utxoSetBucketName); err != nil {
-			return err
-		}
-		return dbPutUtxoStateConsistency(dbTx, &genesis.hash)
-	})
-	if err != nil {
-		return err
 	}
 
 	log.Infof("Rebuilding UTXO set from genesis to height %d", tip.height)
