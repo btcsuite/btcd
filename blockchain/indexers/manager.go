@@ -576,8 +576,7 @@ func NewManager(db database.DB, enabledIndexes []Indexer) *Manager {
 // dropIndex drops the passed index from the database.  Since indexes can be
 // massive, it deletes the index in multiple database transactions in order to
 // keep memory usage to reasonable levels.  It also marks the drop in progress
-// so the drop can be resumed if it is stopped before it is done before the
-// index can be used again.
+// so an interrupted drop can resume before the index is used again.
 func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan struct{}) error {
 	// Nothing to do if the index doesn't already exist.
 	var needsDelete bool
@@ -615,7 +614,6 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 	// to avoid this, use a cursor to delete a maximum number of entries out
 	// of the bucket at a time. Recurse buckets depth-first to delete any
 	// sub-buckets.
-	const maxDeletions = 2000000
 	var totalDeleted uint64
 
 	// Recurse through all buckets in the index, cataloging each for
@@ -646,6 +644,18 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 	// A previous drop may have removed the index bucket before clearing
 	// its tip and drop marker.  In that case, finish the metadata cleanup.
 	err = db.View(func(dbTx database.Tx) error {
+		// The transaction index also owns two top-level block ID
+		// buckets. Catalog them first so we drop them last, even if
+		// an earlier attempt already removed the main bucket.
+		if bytes.Equal(idxKey, txIndexKey) {
+			for _, key := range [][]byte{
+				idByHashIndexBucketName, hashByIDIndexBucketName,
+			} {
+				if dbTx.Metadata().Bucket(key) != nil {
+					subBuckets = append(subBuckets, [][]byte{key})
+				}
+			}
+		}
 		if dbTx.Metadata().Bucket(idxKey) == nil {
 			return nil
 		}
@@ -659,7 +669,13 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 	// all keys inside them and then dropping the buckets themselves.
 	for i := range subBuckets {
 		bucketName := subBuckets[len(subBuckets)-1-i]
-		// Delete maxDeletions key/value pairs at a time.
+
+		// The main index can contain billions of transactions. Use
+		// smaller batches for the two mappings with one key per block.
+		maxDeletions := 2000000
+		if !bytes.Equal(bucketName[0], idxKey) {
+			maxDeletions = 50000
+		}
 		for numDeleted := maxDeletions; numDeleted == maxDeletions; {
 			numDeleted = 0
 			err := db.Update(func(dbTx database.Tx) error {
@@ -687,10 +703,9 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 				log.Infof("Deleted %d keys (%d total) from %s",
 					numDeleted, totalDeleted, idxName)
 			}
-		}
-
-		if interruptRequested(interrupt) {
-			return errInterruptRequested
+			if interruptRequested(interrupt) {
+				return errInterruptRequested
+			}
 		}
 
 		// Drop the bucket itself.
@@ -706,15 +721,7 @@ func dropIndex(db database.DB, idxKey []byte, idxName string, interrupt <-chan s
 		}
 	}
 
-	// Call extra index specific deinitialization for the transaction index.
-	if idxName == txIndexName {
-		if err := dropBlockIDIndex(db); err != nil {
-			return err
-		}
-	}
-
-	// Remove the index tip, index bucket, and in-progress drop flag now
-	// that all index entries have been removed.
+	// Clear the tip and drop marker once all buckets are gone.
 	err = db.Update(func(dbTx database.Tx) error {
 		meta := dbTx.Metadata()
 		indexesBucket := meta.Bucket(indexTipsBucketName)

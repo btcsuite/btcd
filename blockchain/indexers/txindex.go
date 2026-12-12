@@ -458,24 +458,6 @@ func NewTxIndex(db database.DB) *TxIndex {
 	return &TxIndex{db: db}
 }
 
-// dropBlockIDIndex drops the internal block id index.
-func dropBlockIDIndex(db database.DB) error {
-	return db.Update(func(dbTx database.Tx) error {
-		meta := dbTx.Metadata()
-		for _, key := range [][]byte{
-			idByHashIndexBucketName, hashByIDIndexBucketName,
-		} {
-			if meta.Bucket(key) == nil {
-				continue
-			}
-			if err := meta.DeleteBucket(key); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 // DropTxIndex drops the transaction index from the provided database if it
 // exists.  Since the address index relies on it, the address index will also be
 // dropped when it exists.

@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
 	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type bucketBase struct {
@@ -170,4 +173,69 @@ func TestDropIndexDeleteBucketError(t *testing.T) {
 	if !errors.Is(err, testErr) {
 		t.Fatalf("unexpected error: got %v, want %v", err, testErr)
 	}
+}
+
+// TestDropTxIndexBlockIDBatches resumes a drop after the main bucket is
+// gone. An interrupt should leave a committed batch and a resumable drop.
+func TestDropTxIndexBlockIDBatches(t *testing.T) {
+	db := createDropIndexTestDB(t, txIndexKey)
+	keys := [][]byte{idByHashIndexBucketName, hashByIDIndexBucketName}
+	err := db.Update(func(tx database.Tx) error {
+		meta := tx.Metadata()
+		if err := meta.DeleteBucket(txIndexKey); err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if _, err := meta.CreateBucket(key); err != nil {
+				return err
+			}
+		}
+		for i := uint32(0); i < 50001; i++ {
+			var hash chainhash.Hash
+			byteOrder.PutUint32(hash[:], i)
+			if err := dbPutBlockIDIndexEntry(tx, &hash, i); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	interrupt := make(chan struct{})
+	close(interrupt)
+	require.ErrorIs(t, DropTxIndex(db, interrupt), errInterruptRequested)
+	require.NoError(t, db.View(func(tx database.Tx) error {
+		meta := tx.Metadata()
+		tips := meta.Bucket(indexTipsBucketName)
+		assert.NotNil(t, tips.Get(txIndexKey))
+		assert.NotNil(t, tips.Get(indexDropKey(txIndexKey)))
+		var counts []int
+		for _, key := range keys {
+			bucket := meta.Bucket(key)
+			if !assert.NotNil(t, bucket) {
+				continue
+			}
+			count := 0
+			cursor := bucket.Cursor()
+			for ok := cursor.First(); ok; ok = cursor.Next() {
+				count++
+			}
+			counts = append(counts, count)
+		}
+		assert.ElementsMatch(t, []int{1, 50001}, counts)
+		return nil
+	}))
+
+	manager := NewManager(db, []Indexer{NewTxIndex(db)})
+	require.NoError(t, manager.maybeFinishDrops(nil))
+	require.NoError(t, db.View(func(tx database.Tx) error {
+		meta := tx.Metadata()
+		for _, key := range keys {
+			assert.Nil(t, meta.Bucket(key))
+		}
+		tips := meta.Bucket(indexTipsBucketName)
+		assert.Nil(t, tips.Get(txIndexKey))
+		assert.Nil(t, tips.Get(indexDropKey(txIndexKey)))
+		return nil
+	}))
 }
