@@ -152,51 +152,7 @@ func TestCheckpointHeaderBatchContinuation(t *testing.T) {
 	_, _, err := sm.chain.ProcessBlock(blocks[0], blockchain.BFNone)
 	require.NoError(t, err)
 
-	requests := make(chan *wire.MsgGetHeaders, 2)
-	config := &peer.Config{
-		ChainParams:    &params,
-		AllowSelfConns: true,
-		NewestBlock: func() (*chainhash.Hash, int32, error) {
-			return params.GenesisHash, 0, nil
-		},
-	}
-	local := peer.NewInboundPeer(config)
-	remoteConfig := *config
-	remoteConfig.Listeners.OnGetHeaders = func(_ *peer.Peer,
-		msg *wire.MsgGetHeaders) {
-
-		requests <- msg
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	remote, err := peer.NewOutboundPeer(
-		&remoteConfig, listener.Addr().String())
-	require.NoError(t, err)
-	defer local.Disconnect()
-	defer remote.Disconnect()
-	accepted := make(chan error, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			local.AssociateConnection(conn)
-		}
-		accepted <- err
-	}()
-	conn, err := net.Dial("tcp", listener.Addr().String())
-	require.NoError(t, err)
-	remote.AssociateConnection(conn)
-	require.NoError(t, <-accepted)
-	require.Eventually(t, func() bool {
-		return local.VerAckReceived() && remote.VerAckReceived()
-	}, 3*time.Second, time.Millisecond)
-
-	local.UpdateLastBlockHeight(1)
-	sm.peerStates[local] = &peerSyncState{
-		syncCandidate:   true,
-		requestedTxns:   make(map[chainhash.Hash]struct{}),
-		requestedBlocks: make(map[chainhash.Hash]struct{}),
-	}
+	local, requests := checkpointPeer(t, sm, &params, 1)
 	sm.syncPeer = local
 	inv := wire.NewMsgInv()
 	require.NoError(t, inv.AddInvVect(wire.NewInvVect(
@@ -245,4 +201,105 @@ func TestCheckpointHeaderBatchContinuation(t *testing.T) {
 		&fork[2001].MsgBlock().Header))
 	sm.handleHeadersMsg(&headersMsg{headers: lastHeader, peer: local})
 	require.Contains(t, sm.requestedBlocks, *fork[1].Hash())
+}
+
+// checkpointPeer connects a loopback peer that records header requests.
+func checkpointPeer(t *testing.T, sm *SyncManager, params *chaincfg.Params,
+	height int32) (*peer.Peer, <-chan *wire.MsgGetHeaders) {
+
+	t.Helper()
+	requests := make(chan *wire.MsgGetHeaders, 2)
+	config := &peer.Config{
+		ChainParams:    params,
+		AllowSelfConns: true,
+		NewestBlock: func() (*chainhash.Hash, int32, error) {
+			return params.GenesisHash, 0, nil
+		},
+	}
+	local := peer.NewInboundPeer(config)
+	remoteConfig := *config
+	remoteConfig.Listeners.OnGetHeaders = func(_ *peer.Peer,
+		msg *wire.MsgGetHeaders) {
+
+		requests <- msg
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	remote, err := peer.NewOutboundPeer(
+		&remoteConfig, listener.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(local.Disconnect)
+	t.Cleanup(remote.Disconnect)
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			local.AssociateConnection(conn)
+		}
+		accepted <- err
+	}()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	require.NoError(t, err)
+	remote.AssociateConnection(conn)
+	require.NoError(t, <-accepted)
+	require.Eventually(t, func() bool {
+		return local.VerAckReceived() && remote.VerAckReceived()
+	}, 3*time.Second, time.Millisecond)
+
+	local.UpdateLastBlockHeight(height)
+	sm.peerStates[local] = &peerSyncState{
+		syncCandidate:   true,
+		requestedTxns:   make(map[chainhash.Hash]struct{}),
+		requestedBlocks: make(map[chainhash.Hash]struct{}),
+	}
+	return local, requests
+}
+
+// TestHeaderBatchCrossesCheckpoint checks that a peer with a stale advertised
+// height can finish a download spanning two checkpoints.
+func TestHeaderBatchCrossesCheckpoint(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	const count = wire.MaxBlockHeadersPerMsg + 1
+	blocks := generateTestBlocks(t, &params, count)
+	params.Checkpoints = []chaincfg.Checkpoint{
+		{Height: 3, Hash: blocks[2].Hash()},
+		{Height: count, Hash: blocks[count-1].Hash()},
+	}
+	sm, tearDown := makeMockSyncManager(t, &params)
+	defer tearDown()
+	local, requests := checkpointPeer(t, sm, &params, 3)
+	sm.startSync()
+	require.Same(t, local, sm.syncPeer)
+	select {
+	case <-requests:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no initial header request")
+	}
+
+	batch := wire.NewMsgHeaders()
+	for _, block := range blocks[:count-1] {
+		require.NoError(t, batch.AddBlockHeader(&block.MsgBlock().Header))
+	}
+	sm.handleHeadersMsg(&headersMsg{headers: batch, peer: local})
+	require.Len(t, sm.requestedBlocks, 3)
+	for _, block := range blocks[:3] {
+		require.Contains(t, sm.requestedBlocks, *block.Hash())
+		sm.handleBlockMsg(&blockMsg{block: block, peer: local})
+	}
+	require.Equal(t, int32(3), sm.chain.BestSnapshot().Height)
+	require.Empty(t, sm.requestedBlocks)
+	select {
+	case next := <-requests:
+		require.NotEmpty(t, next.BlockLocatorHashes)
+		require.Equal(t, *blocks[count-2].Hash(), *next.BlockLocatorHashes[0])
+	case <-time.After(3 * time.Second):
+		t.Fatal("no continuation after the first checkpoint")
+	}
+
+	last := wire.NewMsgHeaders()
+	require.NoError(t, last.AddBlockHeader(&blocks[count-1].MsgBlock().Header))
+	sm.handleHeadersMsg(&headersMsg{headers: last, peer: local})
+	require.Len(t, sm.requestedBlocks, count-3)
+	syncProcessBlocks(t, sm, local, blocks[3:], count)
 }

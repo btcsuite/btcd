@@ -1254,11 +1254,17 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	if numHeaders == wire.MaxBlockHeadersPerMsg {
 		checkpoint := sm.findNextHeaderCheckpoint(
 			sm.chain.BestSnapshot().Height)
-		if checkpoint != nil && bestHeight < checkpoint.Height {
+		if checkpoint != nil && sm.findNextHeaderCheckpoint(bestHeight) != nil {
 			lastHash := msg.Headers[numHeaders-1].BlockHash()
 			locator := sm.chain.BlockLocatorFromHash(&lastHash)
 			peer.PushGetHeadersMsg(locator, &zeroHash)
-			return
+
+			// A full batch can cross one checkpoint and stop before
+			// the next. Download the proven blocks while the next
+			// batch of headers is in flight.
+			if bestHeight < checkpoint.Height {
+				return
+			}
 		}
 	}
 
