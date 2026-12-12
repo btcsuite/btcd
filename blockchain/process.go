@@ -87,6 +87,7 @@ func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) e
 	// for additional orphan blocks that need to be processed without
 	// needing to grow the array in the common case.
 	processHashes := make([]*chainhash.Hash, 0, 10)
+	var firstErr error
 	processHashes = append(processHashes, hash)
 	for len(processHashes) > 0 {
 		// Pop the first hash to process from the slice.
@@ -119,7 +120,14 @@ func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) e
 			// Potentially accept the block into the block chain.
 			_, err := b.maybeAcceptBlock(orphan.block, flags)
 			if err != nil {
-				return err
+				if _, ok := err.(RuleError); !ok {
+					return err
+				}
+				// A bad orphan does not make its siblings invalid.
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 
 			// Add this block to the list of blocks to process so
@@ -128,7 +136,7 @@ func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) e
 			processHashes = append(processHashes, orphanHash)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // ProcessBlock is the main workhorse for handling insertion of new blocks into
