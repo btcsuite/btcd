@@ -53,10 +53,9 @@ type keyOptions struct {
 
 // WithNodeCache makes GenerateKey keep the nodes of the FXMSS tree that
 // stateful signing needs, so that a stateful signature no longer recomputes
-// the tree. Key generation already computes these nodes, and with this
-// option it computes each balanced part of the layout on all CPUs. It fails
-// with ErrNodeCacheUnsupported for a layout with a balanced part too deep to
-// cache.
+// the tree. Key generation already computes these nodes, so the option
+// costs memory and no extra time. It fails with ErrNodeCacheUnsupported for
+// a layout with a balanced part too deep to cache.
 func WithNodeCache() KeyOption {
 	return func(o *keyOptions) {
 		o.nodeCache = true

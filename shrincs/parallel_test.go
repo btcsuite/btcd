@@ -118,9 +118,10 @@ func TestSLRootMatchesXMSSNode(t *testing.T) {
 	})
 }
 
-// checkFXMSSBuilders checks the root that a node cache with bottom subtrees
-// of the given height computes for tr, and the authentication path it gives
-// for every leaf, against the recursive definitions.
+// checkFXMSSBuilders checks the root that fxmssNode and a node cache with
+// bottom subtrees of the given height compute for tr, and the
+// authentication path that fxmssAuthPath and the cache give for every leaf,
+// against the recursive definitions.
 func checkFXMSSBuilders(t *rapid.T, seed []byte, tr Tree, bottom uint8) {
 	var skSeed, pkSeed node
 	copy(skSeed[:], seed[0:16])
@@ -129,6 +130,9 @@ func checkFXMSSBuilders(t *rapid.T, seed []byte, tr Tree, bottom uint8) {
 	h := newHasher(&pkSeed)
 
 	want := refFxmssNode(h, &ls, &tr, 0, 0)
+	if got := h.fxmssNode(&pkSeed, &ls, &tr, 0, 0); got != want {
+		t.Fatalf("fxmssNode differs")
+	}
 	if !tr.cacheable() {
 		return
 	}
@@ -145,7 +149,11 @@ func checkFXMSSBuilders(t *rapid.T, seed []byte, tr Tree, bottom uint8) {
 	for ctr := uint64(0); ctr <= last; ctr++ {
 		leaf, _ := tr.Leaf(ctr)
 		want := refFxmssAuthPath(nil, h, &ls, &tr, leaf)
-		got := c.authPath(nil, &pkSeed, &ls, &tr, leaf)
+		got := h.fxmssAuthPath(nil, &pkSeed, &ls, &tr, leaf)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("counter %d: fxmssAuthPath differs", ctr)
+		}
+		got = c.authPath(nil, &pkSeed, &ls, &tr, leaf)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("counter %d: cached path differs", ctr)
 		}
@@ -153,8 +161,8 @@ func checkFXMSSBuilders(t *rapid.T, seed []byte, tr Tree, bottom uint8) {
 }
 
 // TestFXMSSBuildersMatchDefinition checks the parallel FXMSS builders
-// against the recursive definitions for random layouts, on one CPU and on
-// many.
+// against the recursive definitions for random layouts, and for a balanced
+// tree deeper than one bottom subtree, on one CPU and on many.
 func TestFXMSSBuildersMatchDefinition(t *testing.T) {
 	withProcs(t, func(t *testing.T) {
 		rapid.Check(t, func(t *rapid.T) {
@@ -166,6 +174,22 @@ func TestFXMSSBuildersMatchDefinition(t *testing.T) {
 
 			checkFXMSSBuilders(t, seed, tr, bottom)
 		})
+
+		// The uncached builder splits a balanced part deeper than
+		// cacheBottomLevels into bottom subtrees.
+		var skSeed, pkSeed node
+		copy(skSeed[:], cacheTestSeed()[0:16])
+		copy(pkSeed[:], cacheTestSeed()[32:48])
+		tr, err := Balanced(cacheBottomLevels + 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls := newLeafSecret(&skSeed, &tr)
+		h := newHasher(&pkSeed)
+		want := refFxmssNode(h, &ls, &tr, 0, 0)
+		if h.fxmssNode(&pkSeed, &ls, &tr, 0, 0) != want {
+			t.Fatalf("fxmssNode of a deep balanced tree differs")
+		}
 	})
 }
 

@@ -124,7 +124,7 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	}
 
 	t := newHasher(&sk.pub.pkSeed)
-	sk.pub.sfRoot = t.fxmssNode(&sk.leaf, &sk.tree, 0, 0)
+	sk.pub.sfRoot = t.fxmssNode(&sk.pub.pkSeed, &sk.leaf, &sk.tree, 0, 0)
 
 	return &sk, nil
 }
@@ -391,7 +391,7 @@ func (sk *PrivateKey) signStateful(msg, ctx []byte, leaf Leaf) ([]byte,
 		), nil
 	}
 
-	return t.fxmssAuthPath(sig, &sk.leaf, &sk.tree, leaf), nil
+	return t.fxmssAuthPath(sig, pkSeed, &sk.leaf, &sk.tree, leaf), nil
 }
 
 // Verify reports whether sig is a valid SHRINCS signature on msg under

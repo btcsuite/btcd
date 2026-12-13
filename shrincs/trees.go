@@ -60,18 +60,25 @@ func (t *hasher) hypertreeRoot(msg *node, sig []byte, tree uint64,
 
 // fxmssNode computes the root of the layout tr, placed with its root at
 // (index, depth) of the whole FXMSS tree. The height of a node is
-// FXMSSHeight minus its depth.
-func (t *hasher) fxmssNode(ls *leafSecret, tr *Tree, index uint64,
-	depth uint8) node {
+// FXMSSHeight minus its depth. A balanced part no deeper than a bottom
+// subtree of the node cache is built by fxmssSubtree, with its leaves on all
+// CPUs, and a deeper one is split until its parts are that shallow, so that
+// no more than 2^cacheBottomLevels nodes are held at once.
+func (t *hasher) fxmssNode(pkSeed *node, ls *leafSecret, tr *Tree,
+	index uint64, depth uint8) node {
 
 	height := FXMSSHeight - depth
 	if tr.depth == 0 {
 		return t.wotsCPubKey(ls, height, index)
 	}
+	if tr.kind == kindBalanced && tr.depth <= cacheBottomLevels {
+		rows := fxmssSubtree(pkSeed, ls, index, depth, depth+tr.depth)
+		return rows[0][0]
+	}
 
 	l, r := tr.children()
-	left := t.fxmssNode(ls, &l, index<<1, depth+1)
-	right := t.fxmssNode(ls, &r, index<<1+1, depth+1)
+	left := t.fxmssNode(pkSeed, ls, &l, index<<1, depth+1)
+	right := t.fxmssNode(pkSeed, ls, &r, index<<1+1, depth+1)
 	adrs := fxmssTreeAddr(height, index)
 
 	return t.h2(&adrs, &left, &right)
@@ -80,8 +87,8 @@ func (t *hasher) fxmssNode(ls *leafSecret, tr *Tree, index uint64,
 // fxmssAuthPath appends the authentication path of leaf to sig, computing
 // every sibling from the leaf secret. The leaf must be one that tr.Leaf
 // returned.
-func (t *hasher) fxmssAuthPath(sig []byte, ls *leafSecret, tr *Tree,
-	leaf Leaf) []byte {
+func (t *hasher) fxmssAuthPath(sig []byte, pkSeed *node, ls *leafSecret,
+	tr *Tree, leaf Leaf) []byte {
 
 	// The walk from the root meets the siblings in the reverse of the
 	// order a signature lists them, so they are written into place from
@@ -101,10 +108,14 @@ func (t *hasher) fxmssAuthPath(sig []byte, ls *leafSecret, tr *Tree,
 		// that every step above the top bit of the index is.
 		var sibling node
 		if leaf.index>>(leaf.depth-depth-1)&1 == 0 {
-			sibling = t.fxmssNode(ls, &r, index<<1+1, depth+1)
+			sibling = t.fxmssNode(
+				pkSeed, ls, &r, index<<1+1, depth+1,
+			)
 			cur, index = l, index<<1
 		} else {
-			sibling = t.fxmssNode(ls, &l, index<<1, depth+1)
+			sibling = t.fxmssNode(
+				pkSeed, ls, &l, index<<1, depth+1,
+			)
 			cur, index = r, index<<1+1
 		}
 
