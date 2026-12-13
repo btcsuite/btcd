@@ -135,3 +135,55 @@ func TestHasherEveryLength(t *testing.T) {
 		}
 	}
 }
+
+// TestFChainMatchesF checks that fChain equals one call of f per step with
+// the step word set, for both WOTS chain address types and every range of
+// steps a 4-bit chain uses, including the empty range.
+func TestFChainMatchesF(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		pkSeed := drawNode(t, "pkSeed")
+		h := newHasher(&pkSeed)
+		x := drawNode(t, "x")
+
+		start := rapid.Uint32Range(0, 15).Draw(t, "start")
+		stop := rapid.Uint32Range(start, 15).Draw(t, "stop")
+
+		var adrs address
+		if rapid.Bool().Draw(t, "stateful") {
+			adrs = wotsCHashAddr(
+				rapid.Uint8().Draw(t, "height"),
+				rapid.Uint64().Draw(t, "index"),
+				rapid.Uint32().Draw(t, "chain"),
+				rapid.Uint32().Draw(t, "step"),
+			)
+		} else {
+			adrs = wotsTWHashAddr(
+				rapid.Uint8().Draw(t, "layer"),
+				rapid.Uint64().Draw(t, "tree"),
+				rapid.Uint32().Draw(t, "keypair"),
+				rapid.Uint32().Draw(t, "chain"),
+				rapid.Uint32().Draw(t, "step"),
+			)
+		}
+		orig := adrs
+
+		want := x
+		for j := start; j < stop; j++ {
+			stepAdrs := adrs
+			binary.BigEndian.PutUint32(stepAdrs[18:22], j)
+			want = tweakDefinition(&pkSeed, stepAdrs[:], want[:])
+		}
+
+		// Leave a longer input's padding in the buffer first, so that
+		// fChain must write its own.
+		h.tweak(&adrs, make([]byte, wotsTWChainsSize))
+
+		if got := h.fChain(&adrs, x, start, stop); got != want {
+			t.Fatalf("steps %d to %d: got %x, want %x", start,
+				stop, got, want)
+		}
+		if adrs != orig {
+			t.Fatalf("fChain changed its address")
+		}
+	})
+}

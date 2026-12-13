@@ -168,19 +168,16 @@ func newHasher(pkSeed *node) *hasher {
 // finish restores the midstate, absorbs buf[:size] and returns the first 16
 // bytes of the digest.
 //
-// It appends the SHA-256 padding to buf itself, so that the write covers
-// whole blocks and leaves the digest with an empty buffer. The padding is
-// the one Sum would add: the length counts the 64-byte pk_seed block as well
-// as the input. After the last padded block the chaining words are the
-// digest, and the first n bytes of it are the first four words, which the
-// serialized state holds in big-endian order right after the magic.
+// Since pad leaves whole blocks and the midstate has an empty buffer, the
+// write goes straight to the block function and leaves nothing buffered.
+// After the last padded block the chaining words are the digest, and its
+// first n bytes are the first four words, which the serialized state holds
+// in big-endian order right after the magic. The body is kept in one
+// function, and fChain repeats it, because moving it into a helper the
+// compiler will not inline measured about 6 ns slower on F, a sixth of its
+// cost.
 func (t *hasher) finish(size int) node {
-	padded := (size + 9 + sha256.BlockSize - 1) &^ (sha256.BlockSize - 1)
-	t.buf[size] = 0x80
-	clear(t.buf[size+1 : padded-8])
-	binary.BigEndian.PutUint64(
-		t.buf[padded-8:padded], uint64(sha256.BlockSize+size)*8,
-	)
+	padded := t.pad(size)
 
 	// The midstate came from the same type, so UnmarshalBinary cannot
 	// fail, and AppendBinary never fails.
@@ -196,6 +193,21 @@ func (t *hasher) finish(size int) node {
 	return out
 }
 
+// pad appends the SHA-256 padding to buf[:size] and returns the padded
+// length, a whole number of blocks. The padding is the one Sum would add: a
+// 0x80 byte, zeros, and the bit length of everything hashed, which counts
+// the 64-byte pk_seed block as well as the input.
+func (t *hasher) pad(size int) int {
+	padded := (size + 9 + sha256.BlockSize - 1) &^ (sha256.BlockSize - 1)
+	t.buf[size] = 0x80
+	clear(t.buf[size+1 : padded-8])
+	binary.BigEndian.PutUint64(
+		t.buf[padded-8:padded], uint64(sha256.BlockSize+size)*8,
+	)
+
+	return padded
+}
+
 // tweak computes sha256(pk_seed || zeros(48) || adrs || m)[:16]. This one
 // function is F, H, T_sl, T_sf, T_k and PRF: they differ only in the address
 // type and the length of m.
@@ -209,6 +221,34 @@ func (t *hasher) tweak(adrs *address, m []byte) node {
 // f is the tweakable hash F on a single node.
 func (t *hasher) f(adrs *address, m *node) node {
 	return t.tweak(adrs, m[:])
+}
+
+// fChain applies F to x for each step from start up to stop, with the step
+// written into the last payload word of adrs, and returns the chain value
+// at step stop. Both WOTS chain address types keep the step there, so for
+// either one this equals calling f once per step with that address. The
+// address prefix and the padding do not change along a chain, so they are
+// written to the buffer once, and each step rewrites only the step word and
+// the node. The step word of adrs itself is left unchanged.
+func (t *hasher) fChain(adrs *address, x node, start, stop uint32) node {
+	copy(t.buf[:], adrs[:])
+	padded := t.pad(addressSize + n)
+
+	for j := start; j < stop; j++ {
+		binary.BigEndian.PutUint32(t.buf[addressSize-4:addressSize], j)
+		copy(t.buf[addressSize:], x[:])
+
+		// This is the body of finish, repeated for the reason given
+		// there.
+		if err := t.restore.UnmarshalBinary(t.midstate[:]); err != nil {
+			panic(err)
+		}
+		t.w.Write(t.buf[:padded])
+		state, _ := t.save.AppendBinary(t.state[:0])
+		copy(x[:], state[len(sha256Magic):])
+	}
+
+	return x
 }
 
 // h is the tweakable hash H on a pair of child nodes.
