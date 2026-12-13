@@ -27,7 +27,7 @@ const (
 	cacheBottomLevels = 10
 
 	// cacheMaxTopLevels bounds the top part of a node cache, which holds
-	// 2^(levels+1) nodes of 16 bytes. A tree deeper than
+	// 2^(levels+1) nodes of 16 bytes. A balanced part deeper than
 	// cacheBottomLevels+cacheMaxTopLevels cannot be cached, and at that
 	// depth could not be generated in the first place.
 	cacheMaxTopLevels = 20

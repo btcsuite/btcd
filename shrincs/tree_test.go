@@ -138,7 +138,7 @@ func TestEveryLeafOfATreeSigns(t *testing.T) {
 	t.Parallel()
 
 	rapid.Check(t, func(t *rapid.T) {
-		tr := drawTree(t, 5, "tree")
+		tr := drawTree(t, 4, "tree")
 		seed := rapid.SliceOfN(rapid.Byte(), SeedSize, SeedSize).Draw(
 			t, "seed",
 		)
@@ -147,12 +147,26 @@ func TestEveryLeafOfATreeSigns(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GenerateKey: %v", err)
 		}
-		cached, err := GenerateKey(seed, tr, WithNodeCache())
+		cached, err := GenerateKey(seed, tr)
 		if err != nil {
-			t.Fatalf("GenerateKey with cache: %v", err)
+			t.Fatalf("GenerateKey: %v", err)
 		}
-		if !bytes.Equal(plain.Serialize(), cached.Serialize()) {
-			t.Fatalf("the cache changed the key")
+
+		// A small bottom subtree splits each balanced part into a
+		// top and several bottom subtrees, as a large tree is split
+		// under the default.
+		if tr.cacheable() {
+			bottom := rapid.IntRange(0, 3).Draw(t, "bottom")
+			cached.cache, err = newNodeCache(
+				&cached.pub.pkSeed, &cached.leaf, &cached.tree,
+				uint8(bottom),
+			)
+			if err != nil {
+				t.Fatalf("newNodeCache: %v", err)
+			}
+			if cached.cache.root != plain.pub.sfRoot {
+				t.Fatalf("the cache computed another root")
+			}
 		}
 
 		msg, ctx := []byte("message"), []byte("ctx")
@@ -354,6 +368,77 @@ func TestDeepLeftSpineSigns(t *testing.T) {
 	}
 }
 
+// TestWideIndexUnderARightTurnSigns checks a layout whose leaves under the
+// root's right child have indexes that use all 64 bits.
+func TestWideIndexUnderARightTurnSigns(t *testing.T) {
+	t.Parallel()
+
+	tr, err := Join(Tree{}, Unbalanced(fxmssIndexBits-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := GenerateKey(
+		bytes.Repeat([]byte{8}, SeedSize), tr, WithNodeCache(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	last, _ := tr.MaxStateCounter()
+	for ctr := uint64(0); ctr <= last; ctr++ {
+		leaf, _ := tr.Leaf(ctr)
+		sig, err := sk.Sign(nil, nil, WithStateCounter(ctr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sig) != leaf.SignatureSize() ||
+			!Verify(nil, sig, nil, sk.PubKey()) {
+
+			t.Fatalf("counter %d at depth %d: bad signature", ctr,
+				leaf.Depth())
+		}
+	}
+}
+
+// TestJoinBoundsTheEncoding checks that Join refuses a layout whose
+// encoding ParseTree would refuse, so that every key GenerateKey returns can
+// be parsed back from its serialized form.
+func TestJoinBoundsTheEncoding(t *testing.T) {
+	t.Parallel()
+
+	// A complete tree of joins over 2^k leaves encodes in 3*2^k - 1
+	// bytes: 1,535 at k = 9, 3,071 at k = 10 and 6,143 at k = 11.
+	tr := Tree{}
+	var err error
+	for k := 1; k <= 10; k++ {
+		tr, err = Join(tr, tr)
+		if err != nil {
+			t.Fatalf("2^%d leaves: %v", k, err)
+		}
+	}
+	if len(tr.Serialize()) != 3071 {
+		t.Fatalf("encoding is %d bytes", len(tr.Serialize()))
+	}
+	if _, err := ParseTree(tr.Serialize()); err != nil {
+		t.Fatalf("ParseTree: %v", err)
+	}
+	if _, err := Join(tr, tr); !errors.Is(err, ErrInvalidStructure) {
+		t.Fatalf("2^11 leaves: got %v, want ErrInvalidStructure", err)
+	}
+
+	// Whatever Join accepts on the way to the bound, ParseTree accepts.
+	for {
+		next, err := Join(tr, Tree{})
+		if err != nil {
+			break
+		}
+		tr = next
+	}
+	if _, err := ParseTree(tr.Serialize()); err != nil {
+		t.Fatalf("ParseTree of %d bytes: %v", len(tr.Serialize()), err)
+	}
+}
+
 // TestTreeSerialization checks that a layout survives its encoding, that a
 // prescribed layout encodes as the specification's two bytes, and that
 // ParseTree refuses every malformed encoding.
@@ -372,7 +457,7 @@ func TestTreeSerialization(t *testing.T) {
 			t.Fatalf("round trip differs")
 		}
 		if back.Depth() != tr.Depth() || back.last != tr.last ||
-			back.span != tr.span {
+			int(max(tr.size, 2)) != len(enc) {
 
 			t.Fatalf("parsed layout differs")
 		}

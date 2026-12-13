@@ -49,11 +49,10 @@ type Tree struct {
 	// leaf.
 	depth uint8
 
-	// span is the largest number of significant bits in the index of any
-	// leaf, counted within this tree: the length of a leaf's path after
-	// its leading left turns are dropped. A leaf index is 64 bits wide,
-	// so a tree is addressable only while its span is at most 64.
-	span uint8
+	// size is the length in bytes of the tree's encoding, which Join
+	// keeps within MaxTreeEncodingSize so that every key can be parsed
+	// back from its serialized form.
+	size uint16
 
 	// last is the number of leaves minus one. Counting from zero lets a
 	// balanced tree of depth 64 state its 2^64 leaves.
@@ -73,7 +72,7 @@ func Unbalanced(depth uint8) Tree {
 	return Tree{
 		kind:  kindUnbalanced,
 		depth: depth,
-		span:  min(depth, 1),
+		size:  2,
 		last:  uint64(depth),
 	}
 }
@@ -92,7 +91,7 @@ func Balanced(depth uint8) (Tree, error) {
 	return Tree{
 		kind:  kindBalanced,
 		depth: depth,
-		span:  depth,
+		size:  2,
 		last:  1<<depth - 1,
 	}, nil
 }
@@ -106,8 +105,14 @@ func Balanced(depth uint8) (Tree, error) {
 // such as a large balanced tree for routine signatures beside a few shallow
 // leaves whose signatures are smaller. It fails with ErrInvalidStructure if
 // the result would be deeper than FXMSSHeight, if a leaf under right would
-// need an index wider than 64 bits, or if the leaves would outnumber the
-// state counters.
+// need an index wider than 64 bits, if the leaves would outnumber the state
+// counters, or if the encoding of the result would be longer than
+// MaxTreeEncodingSize.
+//
+// A key depends on how its layout was built and not only on where the
+// leaves end up: Join(Balanced(1), x) and Join(Unbalanced(1), x) place
+// their leaves identically and give different keys. Restoring a key from
+// its seed needs the same expression, or the serialized layout.
 func Join(left, right Tree) (Tree, error) {
 	deepest := max(left.depth, right.depth)
 	if deepest >= FXMSSHeight {
@@ -120,17 +125,21 @@ func Join(left, right Tree) (Tree, error) {
 	if right.depth >= fxmssIndexBits {
 		return Tree{}, ErrInvalidStructure
 	}
-	span := max(left.span, right.depth+1)
-
 	last, carry := bits.Add64(left.last, right.last, 1)
 	if carry != 0 {
+		return Tree{}, ErrInvalidStructure
+	}
+
+	// The zero Tree is a single leaf and encodes as Unbalanced(0) does.
+	size := 1 + int(max(left.size, 2)) + int(max(right.size, 2))
+	if size > MaxTreeEncodingSize {
 		return Tree{}, ErrInvalidStructure
 	}
 
 	return Tree{
 		kind:  kindJoin,
 		depth: deepest + 1,
-		span:  span,
+		size:  uint16(size),
 		last:  last,
 		left:  &left,
 		right: &right,
@@ -287,8 +296,8 @@ func ParseTree(b []byte) (Tree, error) {
 }
 
 // parseTree parses one tree from the front of b and returns what follows
-// it. Join bounds the depth of the result, and so the depth of the
-// recursion, at FXMSSHeight.
+// it. ParseTree bounds the input at MaxTreeEncodingSize, which bounds the
+// depth of the recursion with it.
 func parseTree(b []byte) (Tree, []byte, error) {
 	if len(b) == 0 {
 		return Tree{}, nil, ErrInvalidStructure
