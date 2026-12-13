@@ -72,7 +72,7 @@ func withProcs(t *testing.T, f func(t *testing.T)) {
 }
 
 // TestParLeavesMatchesLoop checks that parLeaves returns what a plain loop
-// over the indexes does, for every count and chunk size.
+// over the indexes does, for every count.
 func TestParLeavesMatchesLoop(t *testing.T) {
 	var pkSeed node
 	leaf := func(t *hasher, i int) node {
@@ -84,9 +84,8 @@ func TestParLeavesMatchesLoop(t *testing.T) {
 	withProcs(t, func(t *testing.T) {
 		rapid.Check(t, func(t *rapid.T) {
 			count := rapid.IntRange(0, 300).Draw(t, "count")
-			chunk := rapid.IntRange(1, 20).Draw(t, "chunk")
 
-			got := parLeaves(&pkSeed, count, chunk, leaf)
+			got := parLeaves(&pkSeed, count, leaf)
 			if len(got) != count {
 				t.Fatalf("%d leaves, want %d", len(got), count)
 			}

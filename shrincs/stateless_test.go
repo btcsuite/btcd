@@ -309,3 +309,21 @@ func TestStatelessConcurrentSign(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// xmssNode computes the node at (index, height) of the XMSS tree at
+// (layer, tree), by the recursion that defines it. The package builds these
+// trees from leaves computed in parallel, and the tests compare against
+// this.
+func (t *hasher) xmssNode(skSeed *node, index, height uint32, layer uint8,
+	tree uint64) node {
+
+	if height == 0 {
+		return t.wotsTWPubKey(skSeed, layer, tree, index)
+	}
+
+	left := t.xmssNode(skSeed, index<<1, height-1, layer, tree)
+	right := t.xmssNode(skSeed, index<<1+1, height-1, layer, tree)
+	adrs := xmssTreeAddr(layer, tree, height, index)
+
+	return t.h2(&adrs, &left, &right)
+}

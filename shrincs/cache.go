@@ -130,7 +130,7 @@ func fxmssSubtree(pkSeed *node, ls *leafSecret, rootIndex uint64, rootDepth,
 
 	leafHeight := FXMSSHeight - leafDepth
 	first := rootIndex << levels
-	rows[levels] = parLeaves(pkSeed, 1<<levels, leafChunk,
+	rows[levels] = parLeaves(pkSeed, 1<<levels,
 		func(t *hasher, i int) node {
 			return t.wotsCPubKey(ls, leafHeight, first+uint64(i))
 		},

@@ -4,22 +4,6 @@ package shrincs
 // stateless hypertree, the FXMSS tree of the stateful path, and the FORS
 // forest.
 
-// xmssNode computes the node at (index, height) of the XMSS tree at
-// (layer, tree).
-func (t *hasher) xmssNode(skSeed *node, index, height uint32, layer uint8,
-	tree uint64) node {
-
-	if height == 0 {
-		return t.wotsTWPubKey(skSeed, layer, tree, index)
-	}
-
-	left := t.xmssNode(skSeed, index<<1, height-1, layer, tree)
-	right := t.xmssNode(skSeed, index<<1+1, height-1, layer, tree)
-	adrs := xmssTreeAddr(layer, tree, height, index)
-
-	return t.h2(&adrs, &left, &right)
-}
-
 // xmssRootFromSig recovers the root of the XMSS tree at (layer, tree) from a
 // signature of sphxXMSSSignatureSize bytes.
 func (t *hasher) xmssRootFromSig(keypair uint32, sig []byte, msg *node,
@@ -63,7 +47,7 @@ func (t *hasher) hypertreeRoot(msg *node, sig []byte, tree uint64,
 // FXMSSHeight minus its depth. A balanced part no deeper than a bottom
 // subtree of the node cache is built by fxmssSubtree, with its leaves on all
 // CPUs, and a deeper one is split until its parts are that shallow, so that
-// no more than 2^cacheBottomLevels nodes are held at once.
+// no more than 2^cacheBottomLevels leaves are held at once.
 func (t *hasher) fxmssNode(pkSeed *node, ls *leafSecret, tr *Tree,
 	index uint64, depth uint8) node {
 
@@ -251,8 +235,8 @@ func (t *hasher) forsTreeSign(out []byte, skSeed *node, i, leaf uint32,
 //
 // Once the tree and keypair indexes are known, no authentication path
 // depends on the message, so every FORS tree and every XMSS leaf below the
-// top layer is computed first on one pool of workers. The FORS units come first because each is
-// a whole tree and the largest piece of work. The WOTS-TW signatures, which
+// top layer is computed first on one pool of workers. The FORS units come
+// first because each is a whole tree and the largest piece of work. The WOTS-TW signatures, which
 // chain each layer's message from the root below, and the folds of the XMSS
 // leaves are serial and cheap, and run afterwards.
 func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
@@ -279,7 +263,7 @@ func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
 	const xmssLeaves = 1 << sphxXMSSHeight
 	forsSig := sig[:forsSignatureSize]
 	nodes := parLeaves(
-		pkSeed, sphxFORSCount+(sphxLayerCount-1)*xmssLeaves, 1,
+		pkSeed, sphxFORSCount+(sphxLayerCount-1)*xmssLeaves,
 		func(t *hasher, i int) node {
 			if i < sphxFORSCount {
 				f := uint32(i)

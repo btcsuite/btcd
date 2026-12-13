@@ -14,24 +14,19 @@ import (
 // this package computes the leaves of a tree on all CPUs and folds them into
 // their parents on one.
 
-// leafChunk is the number of one-time keys a worker takes at a time. A key
-// costs tens of microseconds, so a worker returns to the shared counter
-// rarely even at one key a time, and the last worker to finish idles the
-// others for at most one key.
-const leafChunk = 1
-
 // parLeaves returns leaf(t, i) for every i below count, computed on up to
-// GOMAXPROCS workers. Each worker has its own hasher, takes the next chunk
-// of indexes from a shared counter, and writes each result to the slot of
-// its index, so the result does not depend on how the work was scheduled.
-// When there is one chunk or one CPU, it runs on the calling goroutine.
-func parLeaves(pkSeed *node, count, chunk int,
+// GOMAXPROCS workers. Each worker has its own hasher, takes the next index
+// from a shared counter, and writes the result to the slot of that index, so
+// the result does not depend on how the work was scheduled. A leaf here is a
+// one-time public key or a whole small tree, tens of microseconds of work at
+// the least, so a worker returns to the counter rarely even at one index a
+// time. With one leaf or one CPU, it runs on the calling goroutine.
+func parLeaves(pkSeed *node, count int,
 	leaf func(t *hasher, i int) node) []node {
 
 	out := make([]node, count)
 
-	chunks := (count + chunk - 1) / chunk
-	workers := min(runtime.GOMAXPROCS(0), chunks)
+	workers := min(runtime.GOMAXPROCS(0), count)
 	if workers <= 1 {
 		t := newHasher(pkSeed)
 		for i := range out {
@@ -49,14 +44,11 @@ func parLeaves(pkSeed *node, count, chunk int,
 		wg.Go(func() {
 			t := newHasher(pkSeed)
 			for {
-				start := int(next.Add(1)-1) * chunk
-				if start >= count {
+				i := int(next.Add(1) - 1)
+				if i >= count {
 					return
 				}
-				end := min(start+chunk, count)
-				for i := start; i < end; i++ {
-					out[i] = leaf(t, i)
-				}
+				out[i] = leaf(t, i)
 			}
 		})
 	}
@@ -66,8 +58,8 @@ func parLeaves(pkSeed *node, count, chunk int,
 }
 
 // slRoot computes the stateless root, which is the root of the one XMSS tree
-// in the top layer of the hypertree, from that tree's leaves. It is xmssNode
-// at that tree's root. The leaves are left as they are.
+// in the top layer of the hypertree, from that tree's leaves. It is the node
+// the tree's recursive definition gives. The leaves are left as they are.
 func slRoot(pkSeed *node, leaves []node) node {
 	const layer = sphxLayerCount - 1
 

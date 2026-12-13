@@ -307,7 +307,7 @@ func (sk *PrivateKey) signStateless(msg, ctx []byte, auxRand *node) []byte {
 func (sk *PrivateKey) topLayerLeaves() []node {
 	sk.topOnce.Do(func() {
 		sk.topLeaves = parLeaves(
-			&sk.pub.pkSeed, 1<<sphxXMSSHeight, leafChunk,
+			&sk.pub.pkSeed, 1<<sphxXMSSHeight,
 			func(t *hasher, i int) node {
 				return t.wotsTWPubKey(
 					&sk.skSeed, sphxLayerCount-1, 0, uint32(i),
