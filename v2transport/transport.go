@@ -1018,58 +1018,52 @@ func (p *Peer) Send(data []byte) (int, error) {
 // Receive reads exactly numBytes bytes. On a short read it returns nil,
 // the number of bytes consumed and the underlying error.
 func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
-	initialSize := min(numBytes, initialReceiveBufferSize)
-	b := make([]byte, 0, initialSize)
-	total := 0
-
 	log.Tracef("Attempting to receive %d bytes", numBytes)
 
-	for {
-		// TODO: Use something that inherently prevents going over?
-		if total > numBytes {
-			// This should be logically impossible with io.ReadFull
-			// semantics used implicitly by the loop structure.
-			log.Criticalf("Receive logic error: total=%d > "+
-				"numBytes=%d", total, numBytes)
-			return nil, total, errFailedToRecv
-		}
-
-		if total == numBytes {
-			log.Tracef("Successfully received %d bytes", total)
-			return b, total, nil
-		}
-
-		// Grow only after the peer has filled the current buffer. This keeps
-		// allocated capacity proportional to bytes received rather than the
-		// length declared by the peer.
-		if len(b) == cap(b) {
-			newCapacity := cap(b) * 2
-			if newCapacity > numBytes || newCapacity < cap(b) {
-				newCapacity = numBytes
+	total := 0
+	read := func(dst []byte) error {
+		for len(dst) > 0 {
+			n, err := p.rw.Read(dst)
+			if n < 0 || n > len(dst) {
+				return errFailedToRecv
 			}
 
-			grown := make([]byte, len(b), newCapacity)
-			copy(grown, b)
-			b = grown
+			// A reader may return the last bytes and EOF together.
+			total += n
+			if err != nil && total < numBytes {
+				return err
+			}
+			dst = dst[n:]
 		}
-
-		readStart := len(b)
-		b = b[:cap(b)]
-
-		log.Tracef("Calling Read (need %d bytes, have "+
-			"%d)", numBytes-total, total)
-
-		n, err := p.rw.Read(b[readStart:])
-		b = b[:readStart+n]
-
-		// A reader may return the last bytes and EOF together.
-		total += n
-		if err != nil && total < numBytes {
-			log.Debugf("Receive failed after reading %d bytes "+
-				"(target %d): %v", total, numBytes, err)
-			return nil, total, err
-		}
-
-		log.Tracef("Read returned %d bytes", n)
+		return nil
 	}
+
+	// For large reads, keep the first half in chunks. Each new chunk
+	// is at most as large as the data already received after the
+	// initial buffer. We can then allocate the result within the same
+	// doubling bound and copy each byte of the prefix just once.
+	var chunks [][]byte
+	if numBytes > initialReceiveBufferSize {
+		half := numBytes - numBytes/2
+		for total < half {
+			size := min(half-total, max(initialReceiveBufferSize, total))
+			chunk := make([]byte, size)
+			if err := read(chunk); err != nil {
+				return nil, total, err
+			}
+			chunks = append(chunks, chunk)
+		}
+	}
+
+	buf := make([]byte, numBytes)
+	offset := 0
+	for _, chunk := range chunks {
+		offset += copy(buf[offset:], chunk)
+	}
+	if err := read(buf[total:]); err != nil {
+		return nil, total, err
+	}
+
+	log.Tracef("Successfully received %d bytes", total)
+	return buf, total, nil
 }

@@ -83,6 +83,14 @@ func TestReceiveProgressiveAllocation(t *testing.T) {
 			blockAfter: initialReceiveBufferSize + 1,
 		},
 		{
+			name:       "before final buffer",
+			blockAfter: receiveSize / 2,
+		},
+		{
+			name:       "start of final buffer",
+			blockAfter: receiveSize - receiveSize/2,
+		},
+		{
 			name:       "eight MiB body",
 			blockAfter: 8 * 1024 * 1024,
 		},
@@ -176,6 +184,26 @@ func TestReceiveFinalData(t *testing.T) {
 					"err %v", want, len(got), err)
 			}
 		}
+	}
+}
+
+// TestReceiveFragmented checks that switching buffers preserves the stream
+// boundary even when reads return fewer bytes than requested.
+func TestReceiveFragmented(t *testing.T) {
+	want := bytes.Repeat([]byte("btcd"), initialReceiveBufferSize+1)
+	reader := bytes.NewReader(append(bytes.Clone(want), 0xff))
+	peer := NewPeer()
+	peer.UseReadWriter(struct {
+		io.Reader
+		io.Writer
+	}{iotest.HalfReader(reader), io.Discard})
+
+	got, n, err := peer.Receive(len(want))
+	if err != nil || n != len(want) || !bytes.Equal(got, want) {
+		t.Fatalf("fragmented read returned %d bytes, err %v", n, err)
+	}
+	if next, err := reader.ReadByte(); err != nil || next != 0xff {
+		t.Fatalf("unexpected next byte %x, err %v", next, err)
 	}
 }
 
