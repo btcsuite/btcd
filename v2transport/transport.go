@@ -1038,15 +1038,14 @@ func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
 		return nil
 	}
 
-	// For large reads, keep the first half in chunks. Each new chunk
-	// is at most as large as the data already received after the
-	// initial buffer. We can then allocate the result within the same
-	// doubling bound and copy each byte of the prefix just once.
+	// Fill the initial buffer and at least half the request before
+	// allocating the result. Each additional chunk is at most as large
+	// as the data already received. Copy the prefix just once.
 	var chunks [][]byte
 	if numBytes > initialReceiveBufferSize {
-		half := numBytes - numBytes/2
-		for total < half {
-			size := min(half-total, max(initialReceiveBufferSize, total))
+		prefix := max(initialReceiveBufferSize, numBytes-numBytes/2)
+		for total < prefix {
+			size := min(prefix-total, max(initialReceiveBufferSize, total))
 			chunk := make([]byte, size)
 			if err := read(chunk); err != nil {
 				return nil, total, err

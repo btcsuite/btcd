@@ -65,33 +65,46 @@ func TestReceiveProgressiveAllocation(t *testing.T) {
 
 	tests := []struct {
 		name       string
+		size       int
 		blockAfter int
 	}{
 		{
 			name: "length only",
+			size: receiveSize,
 		},
 		{
 			name:       "partial initial buffer",
+			size:       receiveSize,
 			blockAfter: 1,
 		},
 		{
+			name:       "partial initial buffer for a 24 KiB read",
+			size:       24 * 1024,
+			blockAfter: 12 * 1024,
+		},
+		{
 			name:       "filled initial buffer",
+			size:       receiveSize,
 			blockAfter: initialReceiveBufferSize,
 		},
 		{
 			name:       "partial grown buffer",
+			size:       receiveSize,
 			blockAfter: initialReceiveBufferSize + 1,
 		},
 		{
 			name:       "before final buffer",
+			size:       receiveSize,
 			blockAfter: receiveSize / 2,
 		},
 		{
 			name:       "start of final buffer",
+			size:       receiveSize,
 			blockAfter: receiveSize - receiveSize/2,
 		},
 		{
 			name:       "eight MiB body",
+			size:       receiveSize,
 			blockAfter: 8 * 1024 * 1024,
 		},
 	}
@@ -113,7 +126,7 @@ func TestReceiveProgressiveAllocation(t *testing.T) {
 			}
 			result := make(chan receiveResult, 1)
 			go func() {
-				_, n, err := peer.Receive(receiveSize)
+				_, n, err := peer.Receive(test.size)
 				result <- receiveResult{n: n, err: err}
 			}()
 
