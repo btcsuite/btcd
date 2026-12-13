@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 )
@@ -313,5 +314,55 @@ func BenchmarkGenerateKeyBXMSS12(b *testing.B) {
 func BenchmarkGenerateKeyCachedBXMSS12(b *testing.B) {
 	for b.Loop() {
 		benchCachedKey(b, 12)
+	}
+}
+
+// BenchmarkGenerateKeyCached generates balanced keys with a node cache at
+// depths on either side of the bottom subtree height, where the way key
+// generation spreads its work over the CPUs changes.
+func BenchmarkGenerateKeyCached(b *testing.B) {
+	for _, depth := range []uint8{1, 7, 8, 11, 12, 16} {
+		b.Run(fmt.Sprintf("d=%d", depth), func(b *testing.B) {
+			for b.Loop() {
+				benchCachedKey(b, depth)
+			}
+		})
+	}
+}
+
+// BenchmarkGenerateKeyCachedJoin generates a key with a node cache for the
+// layout of a channel: a balanced part for routine signatures beside a
+// short unbalanced chain.
+func BenchmarkGenerateKeyCachedJoin(b *testing.B) {
+	bal, err := Balanced(12)
+	if err != nil {
+		b.Fatal(err)
+	}
+	tr, err := Join(bal, Unbalanced(8))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		_, err := GenerateKey(cacheTestSeed(), tr, WithNodeCache())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkSignStatefulCachedCrossing signs alternately with the last
+// counter of one bottom subtree and the first of the next, so that every
+// signature rebuilds the cached bottom subtree.
+func BenchmarkSignStatefulCachedCrossing(b *testing.B) {
+	sk := benchCachedKey(b, 12)
+	msg := []byte("msg")
+
+	ctr := uint64(1<<cacheBottomLevels - 1)
+	for b.Loop() {
+		_, err := sk.Sign(msg, nil, WithStateCounter(ctr))
+		if err != nil {
+			b.Fatal(err)
+		}
+		ctr ^= 1<<(cacheBottomLevels+1) - 1
 	}
 }
