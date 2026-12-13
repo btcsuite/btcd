@@ -77,8 +77,9 @@ type PrivateKey struct {
 
 	// topLeaves holds the leaves of the single XMSS tree of the top
 	// hypertree layer, whose root is sl_root. That tree is the same for
-	// every stateless signature, so the first one computes the leaves
-	// and later ones reuse them. topOnce guards the computation, which
+	// every stateless signature, so key generation, or the first
+	// stateless signature of a parsed key, computes the leaves and
+	// later signatures reuse them. topOnce guards the computation, which
 	// keeps concurrent stateless signing safe. The leaves are public
 	// WOTS-TW keys and are never serialized.
 	topOnce   sync.Once
@@ -106,7 +107,7 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	copy(sk.pub.pkSeed[:], seed[32:48])
 	sk.leaf = newLeafSecret(&sk.skSeed, &sk.tree)
 
-	sk.pub.slRoot = slRoot(&sk.pub.pkSeed, &sk.skSeed)
+	sk.pub.slRoot = slRoot(&sk.pub.pkSeed, sk.topLayerLeaves())
 
 	// Building the node cache computes the stateful root on the way, so
 	// a cached key never computes the tree twice.
@@ -306,7 +307,7 @@ func (sk *PrivateKey) signStateless(msg, ctx []byte, auxRand *node) []byte {
 func (sk *PrivateKey) topLayerLeaves() []node {
 	sk.topOnce.Do(func() {
 		sk.topLeaves = parLeaves(
-			&sk.pub.pkSeed, 1<<sphxXMSSHeight, 4,
+			&sk.pub.pkSeed, 1<<sphxXMSSHeight, leafChunk,
 			func(t *hasher, i int) node {
 				return t.wotsTWPubKey(
 					&sk.skSeed, sphxLayerCount-1, 0, uint32(i),

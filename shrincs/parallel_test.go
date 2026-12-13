@@ -112,7 +112,9 @@ func TestSLRootMatchesXMSSNode(t *testing.T) {
 		&skSeed, 0, sphxXMSSHeight, sphxLayerCount-1, 0,
 	)
 	withProcs(t, func(t *testing.T) {
-		if got := slRoot(&pkSeed, &skSeed); got != want {
+		sk := PrivateKey{skSeed: skSeed}
+		sk.pub.pkSeed = pkSeed
+		if got := slRoot(&pkSeed, sk.topLayerLeaves()); got != want {
 			t.Fatalf("stateless root differs")
 		}
 	})
@@ -195,8 +197,8 @@ func TestFXMSSBuildersMatchDefinition(t *testing.T) {
 
 // BenchmarkSLRoot times the stateless root, the fixed cost of every key.
 func BenchmarkSLRoot(b *testing.B) {
-	var skSeed, pkSeed node
 	for b.Loop() {
-		slRoot(&pkSeed, &skSeed)
+		var sk PrivateKey
+		slRoot(&sk.pub.pkSeed, sk.topLayerLeaves())
 	}
 }

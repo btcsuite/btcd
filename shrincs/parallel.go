@@ -2,6 +2,7 @@ package shrincs
 
 import (
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -65,19 +66,14 @@ func parLeaves(pkSeed *node, count, chunk int,
 }
 
 // slRoot computes the stateless root, which is the root of the one XMSS tree
-// in the top layer of the hypertree. It is xmssNode at that tree's root,
-// with the leaves computed by parLeaves.
-func slRoot(pkSeed, skSeed *node) node {
+// in the top layer of the hypertree, from that tree's leaves. It is xmssNode
+// at that tree's root. The leaves are left as they are.
+func slRoot(pkSeed *node, leaves []node) node {
 	const layer = sphxLayerCount - 1
-
-	row := parLeaves(pkSeed, 1<<sphxXMSSHeight, leafChunk,
-		func(t *hasher, i int) node {
-			return t.wotsTWPubKey(skSeed, layer, 0, uint32(i))
-		},
-	)
 
 	// Each parent is written over a slot whose children have been read,
 	// since the parent of slots 2i and 2i+1 goes to slot i.
+	row := slices.Clone(leaves)
 	t := newHasher(pkSeed)
 	for height := uint32(1); height <= sphxXMSSHeight; height++ {
 		parents := row[:len(row)/2]
