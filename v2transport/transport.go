@@ -1015,7 +1015,8 @@ func (p *Peer) Send(data []byte) (int, error) {
 	return n, err
 }
 
-// Receive receives numBytes bytes from the underlying connection.
+// Receive reads exactly numBytes bytes. On a short read it returns nil,
+// the number of bytes consumed and the underlying error.
 func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
 	initialSize := min(numBytes, initialReceiveBufferSize)
 	b := make([]byte, 0, initialSize)
@@ -1060,14 +1061,15 @@ func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
 
 		n, err := p.rw.Read(b[readStart:])
 		b = b[:readStart+n]
-		if err != nil {
+
+		// A reader may return the last bytes and EOF together.
+		total += n
+		if err != nil && total < numBytes {
 			log.Debugf("Receive failed after reading %d bytes "+
-				"(target %d): %v", total+n, numBytes, err)
+				"(target %d): %v", total, numBytes, err)
 			return nil, total, err
 		}
 
 		log.Tracef("Read returned %d bytes", n)
-
-		total += n
 	}
 }

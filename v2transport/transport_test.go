@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -141,6 +142,40 @@ func TestReceiveProgressiveAllocation(t *testing.T) {
 					"want %d", received.n, test.blockAfter)
 			}
 		})
+	}
+}
+
+// TestReceiveFinalData checks complete and short reads ending with data and EOF.
+func TestReceiveFinalData(t *testing.T) {
+	for _, size := range []int{1, 64, initialReceiveBufferSize,
+		initialReceiveBufferSize + 1, 4*initialReceiveBufferSize + 1} {
+
+		data := bytes.Repeat([]byte{0x42}, size)
+		for _, want := range []int{size, size + 1} {
+			peer := NewPeer()
+			peer.UseReadWriter(struct {
+				io.Reader
+				io.Writer
+			}{
+				Reader: iotest.DataErrReader(bytes.NewReader(data)),
+				Writer: io.Discard,
+			})
+
+			got, n, err := peer.Receive(want)
+			if n != size {
+				t.Errorf("requested %d bytes, counted %d, want %d",
+					want, n, size)
+			}
+			if want == size {
+				if err != nil || !bytes.Equal(got, data) {
+					t.Errorf("complete read of %d bytes: got %d "+
+						"bytes, err %v", size, len(got), err)
+				}
+			} else if err != io.EOF || got != nil {
+				t.Errorf("short read of %d bytes: got %d bytes, "+
+					"err %v", want, len(got), err)
+			}
+		}
 	}
 }
 
