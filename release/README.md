@@ -98,6 +98,9 @@ and manifest into `btcd-<TAG>`. It leaves an existing `vendor` directory alone.
 Run `go version -m` on the extracted binaries to check the revision and
 `vcs.modified=false` before signing. A clean build records the checked-out
 commit, even when you repeat the build in the same checkout.
+Move the previous release directory aside before rebuilding a signed release
+or reducing the set of targets. The script preserves the previous output if
+it finds a manifest signature or an archive outside the new set.
 
 The script uses the commit time for archive entries and sorts generated
 files. To compare entire archives across builds, use the same packaging
@@ -140,8 +143,8 @@ file.
 It's important to include the Go version used to produce the release files in
 the release notes, so users know the correct version of Go to use to reproduce
 and verify the build.
-When following the GitHub documentation, include every file in the `btcd-<TAG>`
-directory.
+Upload the archives listed in the manifest, the manifest itself and its
+detached signature.
 
 At this point, a signed commit and tag on that commit should be pushed to the main
 branch. The directory created from running `release/release.sh` should be included

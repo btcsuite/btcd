@@ -25,6 +25,11 @@ fi
 PACKAGE=btcd
 TAG=${1:-$(date +%Y%m%d)-01}
 MAINDIR=$PACKAGE-$TAG
+if [[ -e "$MAINDIR/manifest-$TAG.txt.sig" ]]; then
+    echo "Move the signed release in $MAINDIR before rebuilding." >&2
+    exit 1
+fi
+
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/btcd-release.XXXXXXXX")
 trap 'rm -r "$STAGE"' EXIT
 mkdir "$STAGE/out"
@@ -114,5 +119,13 @@ for i in $SYS; do
 done
 
 (cd "$STAGE/out" && shasum -a 256 -- * > "manifest-$TAG.txt")
+
+# A narrower rebuild must not leave old archives beside the new manifest.
+for archive in "$MAINDIR"/*.tar.gz "$MAINDIR"/*.zip; do
+    if [[ -e "$archive" && ! -e "$STAGE/out/${archive##*/}" ]]; then
+        echo "Move $archive before rebuilding a different set of targets." >&2
+        exit 1
+    fi
+done
 mkdir -p "$MAINDIR"
 mv "$STAGE/out/"* "$MAINDIR/"
