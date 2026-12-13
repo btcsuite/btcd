@@ -102,11 +102,17 @@ func TestAddressSerialization(t *testing.T) {
 		{"WotsCHash", wotsCHashAddr(height, index, chain, step),
 			sfWOTSCHash, cat(zero, word(chain), word(step))},
 		{"WotsCPrf balanced",
-			wotsCPRFAddr(height, index, true, depth, chain),
+			wotsCPRFAddr(
+				height, index,
+				Structure{ShapeBalanced, depth}, chain,
+			),
 			sfWOTSCPRF,
 			cat([]byte{1, depth, 0, 0}, word(chain), zero)},
 		{"WotsCPrf unbalanced",
-			wotsCPRFAddr(height, index, false, depth, chain),
+			wotsCPRFAddr(
+				height, index,
+				Structure{ShapeUnbalanced, depth}, chain,
+			),
 			sfWOTSCPRF,
 			cat([]byte{0, depth, 0, 0}, word(chain), zero)},
 		{"WotsCPk", wotsCPKAddr(height, index),
@@ -228,7 +234,7 @@ func isFXMSSLeaf(s Structure, index uint64, height uint8) bool {
 
 	// Above the bottom layer, only an unbalanced tree has leaves, and
 	// they are the right children of the left spine.
-	return !s.balanced() && index == 1
+	return s.Shape == ShapeUnbalanced && index == 1
 }
 
 // TestLeafSelect checks that every usable counter selects a distinct leaf
@@ -242,12 +248,12 @@ func TestLeafSelect(t *testing.T) {
 			Depth: uint8(rapid.IntRange(0, 10).Draw(t, "depth")),
 		}
 
-		last, ok := s.MaxStateCounter()
+		last, ok := mustTree(s).MaxStateCounter()
 		if s.Depth == 0 {
 			if ok {
 				t.Fatalf("depth 0 reports a usable counter")
 			}
-			if _, _, sel := s.leafSelect(0); sel {
+			if _, sel := mustTree(s).Leaf(0); sel {
 				t.Fatalf("depth 0 selected a leaf")
 			}
 			return
@@ -255,10 +261,11 @@ func TestLeafSelect(t *testing.T) {
 
 		seen := make(map[[2]uint64]bool)
 		for ctr := uint64(0); ctr <= last; ctr++ {
-			index, height, sel := s.leafSelect(ctr)
+			leaf, sel := mustTree(s).Leaf(ctr)
 			if !sel {
 				t.Fatalf("counter %d selects no leaf", ctr)
 			}
+			index, height := leaf.index, FXMSSHeight-leaf.depth
 			if !isFXMSSLeaf(s, index, height) {
 				t.Fatalf("counter %d selects non-leaf (%d, %d)",
 					ctr, index, height)
@@ -272,7 +279,7 @@ func TestLeafSelect(t *testing.T) {
 		}
 
 		beyond := rapid.Uint64Min(last+1).Draw(t, "beyond")
-		if _, _, sel := s.leafSelect(beyond); sel {
+		if _, sel := mustTree(s).Leaf(beyond); sel {
 			t.Fatalf("counter %d past %d selected a leaf", beyond, last)
 		}
 	})
@@ -283,45 +290,38 @@ func TestLeafSelect(t *testing.T) {
 func TestLeafSelectWideTrees(t *testing.T) {
 	t.Parallel()
 
-	b64 := Structure{Shape: ShapeBalanced, Depth: BXMSSMaxDepth}
+	b64 := mustTree(Structure{Shape: ShapeBalanced, Depth: BXMSSMaxDepth})
 	last, ok := b64.MaxStateCounter()
 	if !ok || last != ^uint64(0) {
 		t.Fatalf("BXMSS depth 64 last counter = %d, %v", last, ok)
 	}
-	index, height, sel := b64.leafSelect(^uint64(0))
-	if !sel || index != ^uint64(0) || height != FXMSSHeight-BXMSSMaxDepth {
-		t.Fatalf("BXMSS depth 64 max counter: (%d, %d, %v)", index,
-			height, sel)
+	leaf, sel := b64.Leaf(^uint64(0))
+	if !sel || leaf.index != ^uint64(0) || leaf.depth != BXMSSMaxDepth {
+		t.Fatalf("BXMSS depth 64 max counter: (%+v, %v)", leaf, sel)
 	}
 
-	b63 := Structure{Shape: ShapeBalanced, Depth: 63}
-	if _, _, sel := b63.leafSelect(1 << 63); sel {
+	b63 := mustTree(Structure{Shape: ShapeBalanced, Depth: 63})
+	if _, sel := b63.Leaf(1 << 63); sel {
 		t.Fatalf("BXMSS depth 63 accepted counter 2**63")
 	}
 
-	u255 := Structure{Shape: ShapeUnbalanced, Depth: FXMSSHeight}
-	index, height, sel = u255.leafSelect(FXMSSHeight)
-	if !sel || index != 0 || height != 0 {
-		t.Fatalf("UXMSS depth 255 last leaf: (%d, %d, %v)", index,
-			height, sel)
+	u255 := Unbalanced(FXMSSHeight)
+	leaf, sel = u255.Leaf(FXMSSHeight)
+	if !sel || leaf.index != 0 || leaf.depth != FXMSSHeight {
+		t.Fatalf("UXMSS depth 255 last leaf: (%+v, %v)", leaf, sel)
 	}
-	if _, _, sel := u255.leafSelect(FXMSSHeight + 1); sel {
+	if _, sel := u255.Leaf(FXMSSHeight + 1); sel {
 		t.Fatalf("UXMSS depth 255 accepted counter 256")
 	}
 }
 
-// TestLeafIndexSize checks the width of the encoded leaf index at the
-// depths where it changes.
-func TestLeafIndexSize(t *testing.T) {
-	t.Parallel()
+// mustTree returns the layout of a prescribed structure, which must be
+// valid.
+func mustTree(s Structure) Tree {
+	t, err := s.Tree()
+	if err != nil {
+		panic(err)
+	}
 
-	cases := map[uint8]int{
-		1: 1, 8: 1, 9: 2, 56: 7, 57: 8, 64: 8, 65: 8, 255: 8,
-	}
-	for depth, want := range cases {
-		if got := leafIndexSize(depth); got != want {
-			t.Errorf("leafIndexSize(%d) = %d, want %d", depth, got,
-				want)
-		}
-	}
+	return t
 }

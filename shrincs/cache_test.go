@@ -24,11 +24,11 @@ func TestNodeCacheMatchesUncached(t *testing.T) {
 	t.Parallel()
 
 	s := Structure{Shape: ShapeBalanced, Depth: 5}
-	plain, err := GenerateKey(cacheTestSeed(), s)
+	plain, err := GenerateKey(cacheTestSeed(), mustTree(s))
 	if err != nil {
 		t.Fatal(err)
 	}
-	last, _ := s.MaxStateCounter()
+	last, _ := mustTree(s).MaxStateCounter()
 	msg, ctx := []byte("message"), []byte("ctx")
 
 	want := make([][]byte, last+1)
@@ -47,12 +47,12 @@ func TestNodeCacheMatchesUncached(t *testing.T) {
 			t.Fatal(err)
 		}
 		c, err := newNodeCache(
-			&cached.pub.pkSeed, &cached.skSeed, s, bottom,
+			&cached.pub.pkSeed, &cached.leaf, &cached.tree, bottom,
 		)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.root() != plain.pub.sfRoot {
+		if c.root != plain.pub.sfRoot {
 			t.Fatalf("bottom %d: root differs", bottom)
 		}
 		cached.cache = c
@@ -83,7 +83,7 @@ func TestNodeCacheMatchesUncached(t *testing.T) {
 
 // TestWithNodeCacheSameKey checks that the option changes neither the key
 // nor any signature, including the stateless fallback past the last leaf,
-// and that it is accepted and ignored for shapes with nothing to cache.
+// and that it is accepted and ignored for a tree with no stateful leaves.
 func TestWithNodeCacheSameKey(t *testing.T) {
 	t.Parallel()
 
@@ -94,22 +94,22 @@ func TestWithNodeCacheSameKey(t *testing.T) {
 		{Shape: ShapeUnbalanced, Depth: 9},
 	}
 	for _, s := range structures {
-		plain, err := GenerateKey(cacheTestSeed(), s)
+		plain, err := GenerateKey(cacheTestSeed(), mustTree(s))
 		if err != nil {
 			t.Fatal(err)
 		}
-		cached, err := GenerateKey(cacheTestSeed(), s, WithNodeCache())
+		cached, err := GenerateKey(cacheTestSeed(), mustTree(s), WithNodeCache())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(plain.Serialize(), cached.Serialize()) {
 			t.Fatalf("%+v: keys differ", s)
 		}
-		if (cached.cache != nil) != s.cacheable() {
+		if (cached.cache != nil) != mustTree(s).cacheable() {
 			t.Fatalf("%+v: cache presence is wrong", s)
 		}
 
-		last, _ := s.MaxStateCounter()
+		last, _ := mustTree(s).MaxStateCounter()
 		for _, ctr := range []uint64{0, 1, last / 2, last, last + 1} {
 			a, err := plain.Sign(nil, nil, WithStateCounter(ctr))
 			if err != nil {
@@ -133,7 +133,7 @@ func TestBuildNodeCache(t *testing.T) {
 	t.Parallel()
 
 	s := Structure{Shape: ShapeBalanced, Depth: 6}
-	plain, err := GenerateKey(cacheTestSeed(), s)
+	plain, err := GenerateKey(cacheTestSeed(), mustTree(s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +171,25 @@ func TestBuildNodeCache(t *testing.T) {
 		t.Fatal("a mismatched cache was attached")
 	}
 
-	u, err := GenerateKey(cacheTestSeed(), Structure{
+	u, err := GenerateKey(cacheTestSeed(), mustTree(Structure{
 		Shape: ShapeUnbalanced, Depth: 4,
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := u.BuildNodeCache(); err != nil || u.cache != nil {
-		t.Fatal("an unbalanced key must be left without a cache")
+	if err := u.BuildNodeCache(); err != nil || u.cache == nil {
+		t.Fatal("an unbalanced key must gain a cache")
+	}
+
+	leafOnly, err := GenerateKey(cacheTestSeed(), Unbalanced(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leafOnly.BuildNodeCache(); err != nil ||
+		leafOnly.cache != nil {
+
+		t.Fatal("a key with no stateful leaves must be left " +
+			"without a cache")
 	}
 }
 
@@ -193,7 +204,7 @@ func TestNodeCacheTooDeep(t *testing.T) {
 	}
 	for _, depth := range depths {
 		s := Structure{Shape: ShapeBalanced, Depth: depth}
-		_, err := GenerateKey(cacheTestSeed(), s, WithNodeCache())
+		_, err := GenerateKey(cacheTestSeed(), mustTree(s), WithNodeCache())
 		if !errors.Is(err, ErrNodeCacheUnsupported) {
 			t.Fatalf("depth %d: got %v, want "+
 				"ErrNodeCacheUnsupported", depth, err)
@@ -207,7 +218,7 @@ func TestNodeCacheConcurrentSign(t *testing.T) {
 	t.Parallel()
 
 	s := Structure{Shape: ShapeBalanced, Depth: 4}
-	plain, err := GenerateKey(cacheTestSeed(), s)
+	plain, err := GenerateKey(cacheTestSeed(), mustTree(s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +226,9 @@ func TestNodeCacheConcurrentSign(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := newNodeCache(&cached.pub.pkSeed, &cached.skSeed, s, 2)
+	c, err := newNodeCache(
+		&cached.pub.pkSeed, &cached.leaf, &cached.tree, 2,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,9 +257,9 @@ func TestNodeCacheConcurrentSign(t *testing.T) {
 // benchCachedKey returns a balanced key of the given depth with a node
 // cache.
 func benchCachedKey(b *testing.B, depth uint8) *PrivateKey {
-	sk, err := GenerateKey(cacheTestSeed(), Structure{
+	sk, err := GenerateKey(cacheTestSeed(), mustTree(Structure{
 		Shape: ShapeBalanced, Depth: depth,
-	}, WithNodeCache())
+	}), WithNodeCache())
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -257,7 +270,7 @@ func benchCachedKey(b *testing.B, depth uint8) *PrivateKey {
 // benchSignCounters signs with consecutive counters, which is how a channel
 // uses a key, so the cost of moving between bottom subtrees is included.
 func benchSignCounters(b *testing.B, sk *PrivateKey) {
-	last, _ := sk.structure.MaxStateCounter()
+	last, _ := sk.tree.MaxStateCounter()
 	msg := []byte("msg")
 
 	var ctr uint64
@@ -271,9 +284,9 @@ func benchSignCounters(b *testing.B, sk *PrivateKey) {
 }
 
 func BenchmarkSignStatefulBXMSS12(b *testing.B) {
-	sk, err := GenerateKey(cacheTestSeed(), Structure{
+	sk, err := GenerateKey(cacheTestSeed(), mustTree(Structure{
 		Shape: ShapeBalanced, Depth: 12,
-	})
+	}))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -291,7 +304,7 @@ func BenchmarkSignStatefulCachedBXMSS16(b *testing.B) {
 func BenchmarkGenerateKeyBXMSS12(b *testing.B) {
 	s := Structure{Shape: ShapeBalanced, Depth: 12}
 	for b.Loop() {
-		if _, err := GenerateKey(cacheTestSeed(), s); err != nil {
+		if _, err := GenerateKey(cacheTestSeed(), mustTree(s)); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -93,7 +93,7 @@ func TestKeygenVectors(t *testing.T) {
 				Depth: structBytes[1],
 			}
 
-			sk, err := GenerateKey(seed, s)
+			sk, err := GenerateKey(seed, mustTree(s))
 			if err != nil {
 				t.Fatalf("GenerateKey: %v", err)
 			}

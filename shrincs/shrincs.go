@@ -3,12 +3,13 @@ package shrincs
 import (
 	"encoding/binary"
 	"errors"
-	"math"
 )
 
 var (
-	// ErrInvalidStructure is returned for an FXMSS structure with an
-	// unknown shape, or a balanced shape deeper than BXMSSMaxDepth.
+	// ErrInvalidStructure is returned for an FXMSS tree layout that
+	// cannot be built: a balanced tree deeper than BXMSSMaxDepth, a join
+	// that is too deep or too wide to address, or an encoding that
+	// describes neither.
 	ErrInvalidStructure = errors.New("shrincs: invalid FXMSS structure")
 
 	// ErrInvalidSeedSize is returned when GenerateKey is given a seed that
@@ -23,95 +24,6 @@ var (
 	// MaxContextSize bytes.
 	ErrContextTooLong = errors.New("shrincs: context exceeds 255 bytes")
 )
-
-// Shape selects how WOTS+C leaves are laid out in the FXMSS tree.
-type Shape uint8
-
-const (
-	// ShapeUnbalanced is UXMSS: a left-leaning tree of the given depth
-	// whose right children are all leaves. It holds depth+1 stateful
-	// signatures, the earliest of which are the smallest.
-	ShapeUnbalanced Shape = 0
-
-	// ShapeBalanced is BXMSS: a complete binary tree of the given depth.
-	// It holds 2**depth stateful signatures, all of the same size.
-	ShapeBalanced Shape = 1
-)
-
-// Structure is the shape and depth of a key's FXMSS tree, serialized as a
-// shape byte followed by a depth byte.
-//
-// Generating a key or a stateful signature for a balanced tree of depth d
-// costs on the order of 2**d WOTS+C key generations. Depths are permitted
-// up to BXMSSMaxDepth, so a structure taken from an untrusted source must be
-// bounded by the caller before use.
-type Structure struct {
-	Shape Shape
-	Depth uint8
-}
-
-// validate reports whether the structure is one the specification defines.
-func (s Structure) validate() error {
-	switch s.Shape {
-	case ShapeUnbalanced:
-		return nil
-
-	case ShapeBalanced:
-		if s.Depth > BXMSSMaxDepth {
-			return ErrInvalidStructure
-		}
-		return nil
-
-	default:
-		return ErrInvalidStructure
-	}
-}
-
-// balanced reports whether the tree is BXMSS.
-func (s Structure) balanced() bool {
-	return s.Shape == ShapeBalanced
-}
-
-// MaxStateCounter returns the last state counter that selects a stateful
-// leaf, and false if the structure has no stateful leaves (depth zero). A
-// signer must durably record exhaustion before signing with this counter.
-func (s Structure) MaxStateCounter() (uint64, bool) {
-	switch {
-	case s.Depth == 0:
-		return 0, false
-
-	case !s.balanced():
-		return uint64(s.Depth), true
-
-	case s.Depth >= fxmssIndexBits:
-		return math.MaxUint64, true
-
-	default:
-		return 1<<s.Depth - 1, true
-	}
-}
-
-// leafSelect returns the (index, height) of the WOTS+C leaf that state
-// counter ctr selects, and false when ctr selects no leaf, in which case the
-// signer falls back to the stateless path. The structure must be valid.
-func (s Structure) leafSelect(ctr uint64) (uint64, uint8, bool) {
-	last, ok := s.MaxStateCounter()
-	if !ok || ctr > last {
-		return 0, 0, false
-	}
-
-	if s.balanced() {
-		return ctr, FXMSSHeight - s.Depth, true
-	}
-
-	// The unbalanced tree hands out its right-hand leaves from the root
-	// downwards, and finally the bottom-left leaf.
-	if ctr == uint64(s.Depth) {
-		return 0, FXMSSHeight - s.Depth, true
-	}
-
-	return 1, FXMSSHeight - 1 - uint8(ctr), true
-}
 
 // PublicKey is a SHRINCS public key: pk_seed, the stateless root and the
 // stateful root.
@@ -149,10 +61,14 @@ func (pk *PublicKey) Serialize() []byte {
 // specification, which forbid ever signing two different messages with the
 // same counter.
 type PrivateKey struct {
-	skSeed    node
-	skPRF     node
-	pub       PublicKey
-	structure Structure
+	skSeed node
+	skPRF  node
+	pub    PublicKey
+	tree   Tree
+
+	// leaf is what the WOTS+C leaves are derived from. It is a function
+	// of skSeed and tree, kept so that signing does not derive it again.
+	leaf leafSecret
 
 	// cache, if set, holds the FXMSS nodes stateful signing reads its
 	// authentication paths from. It is never serialized.
@@ -160,8 +76,9 @@ type PrivateKey struct {
 }
 
 // GenerateKey derives a key pair from a 48-byte seed, which must come from a
-// cryptographically secure random source, and an FXMSS structure.
-func GenerateKey(seed []byte, s Structure, opts ...KeyOption) (*PrivateKey,
+// cryptographically secure random source, and the layout of its FXMSS tree.
+// The cost grows with the number of leaves in the layout.
+func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	error) {
 
 	var o keyOptions
@@ -172,14 +89,12 @@ func GenerateKey(seed []byte, s Structure, opts ...KeyOption) (*PrivateKey,
 	if len(seed) != SeedSize {
 		return nil, ErrInvalidSeedSize
 	}
-	if err := s.validate(); err != nil {
-		return nil, err
-	}
 
-	sk := PrivateKey{structure: s}
+	sk := PrivateKey{tree: tree}
 	copy(sk.skSeed[:], seed[0:16])
 	copy(sk.skPRF[:], seed[16:32])
 	copy(sk.pub.pkSeed[:], seed[32:48])
+	sk.leaf = newLeafSecret(&sk.skSeed, &sk.tree)
 
 	t := newHasher(&sk.pub.pkSeed)
 	sk.pub.slRoot = t.xmssNode(
@@ -188,58 +103,88 @@ func GenerateKey(seed []byte, s Structure, opts ...KeyOption) (*PrivateKey,
 
 	// Building the node cache computes the stateful root on the way, so
 	// a cached key never computes the tree twice.
-	if o.nodeCache && s.cacheable() {
+	if o.nodeCache && tree.cacheable() {
 		c, err := newNodeCache(
-			&sk.pub.pkSeed, &sk.skSeed, s, cacheBottomLevels,
+			&sk.pub.pkSeed, &sk.leaf, &sk.tree, cacheBottomLevels,
 		)
 		if err != nil {
 			return nil, err
 		}
-		sk.pub.sfRoot = c.root()
+		sk.pub.sfRoot = c.root
 		sk.cache = c
 
 		return &sk, nil
 	}
 
-	sk.pub.sfRoot = t.fxmssNode(&sk.skSeed, 0, FXMSSHeight, s)
+	sk.pub.sfRoot = t.fxmssNode(&sk.leaf, &sk.tree, 0, 0)
 
 	return &sk, nil
 }
 
-// ParsePrivateKey parses an 82-byte serialized secret key, rejecting one
-// whose FXMSS structure is invalid. It does not recompute the roots, so it
-// trusts the key to be self-consistent.
+// ParsePrivateKey parses a serialized secret key. A key with a prescribed
+// layout is the specification's 82 bytes. A key whose layout was made with
+// Join has the flag ShapeCustom in its structure bytes and the encoding of
+// its tree after the 82nd byte. ParsePrivateKey rejects a key whose layout
+// is invalid, and one whose structure bytes disagree with its tree. It does
+// not recompute the roots, so it trusts the key to be self-consistent.
 func ParsePrivateKey(b []byte) (*PrivateKey, error) {
-	if len(b) != PrivateKeySize {
+	if len(b) < PrivateKeySize {
 		return nil, ErrInvalidKeySize
 	}
 
 	s := Structure{Shape: Shape(b[64]), Depth: b[65]}
-	if err := s.validate(); err != nil {
-		return nil, err
+
+	var tree Tree
+	if s.Shape == ShapeCustom {
+		t, err := ParseTree(b[PrivateKeySize:])
+		if err != nil {
+			return nil, err
+		}
+		if t.Structure() != s {
+			return nil, ErrInvalidStructure
+		}
+		tree = t
+	} else {
+		if len(b) != PrivateKeySize {
+			return nil, ErrInvalidKeySize
+		}
+		t, err := s.Tree()
+		if err != nil {
+			return nil, err
+		}
+		tree = t
 	}
 
-	sk := PrivateKey{structure: s}
+	sk := PrivateKey{tree: tree}
 	copy(sk.skSeed[:], b[0:16])
 	copy(sk.skPRF[:], b[16:32])
 	copy(sk.pub.pkSeed[:], b[32:48])
 	copy(sk.pub.slRoot[:], b[48:64])
 	copy(sk.pub.sfRoot[:], b[66:82])
+	sk.leaf = newLeafSecret(&sk.skSeed, &sk.tree)
 
 	return &sk, nil
 }
 
-// Serialize returns the 82-byte encoding
-// sk_seed || sk_prf || pk_seed || sl_root || structure || sf_root.
+// Serialize returns the encoding
+// sk_seed || sk_prf || pk_seed || sl_root || structure || sf_root, which is
+// the specification's 82 bytes, followed for a key whose layout was made
+// with Join by the encoding of its tree.
 func (sk *PrivateKey) Serialize() []byte {
+	s := sk.tree.Structure()
+
 	b := make([]byte, 0, PrivateKeySize)
 	b = append(b, sk.skSeed[:]...)
 	b = append(b, sk.skPRF[:]...)
 	b = append(b, sk.pub.pkSeed[:]...)
 	b = append(b, sk.pub.slRoot[:]...)
-	b = append(b, byte(sk.structure.Shape), sk.structure.Depth)
+	b = append(b, byte(s.Shape), s.Depth)
+	b = append(b, sk.pub.sfRoot[:]...)
+	if s.Shape == ShapeCustom {
+		b = sk.tree.appendTo(b)
+	}
 
-	return append(b, sk.pub.sfRoot[:]...)
+	return b
 }
 
 // PubKey returns the public key of sk.
@@ -248,9 +193,14 @@ func (sk *PrivateKey) PubKey() *PublicKey {
 	return &pub
 }
 
-// Structure returns the FXMSS structure sk was generated with.
+// Tree returns the layout of the FXMSS tree sk was generated with.
+func (sk *PrivateKey) Tree() Tree {
+	return sk.tree
+}
+
+// Structure returns the two structure bytes of the serialized key.
 func (sk *PrivateKey) Structure() Structure {
-	return sk.structure
+	return sk.tree.Structure()
 }
 
 // signOptions collects the optional inputs to Sign.
@@ -307,9 +257,8 @@ func (sk *PrivateKey) Sign(msg, ctx []byte, opts ...SignOption) ([]byte,
 	}
 
 	if o.stateCtr != nil {
-		index, height, ok := sk.structure.leafSelect(*o.stateCtr)
-		if ok {
-			return sk.signStateful(msg, ctx, index, height)
+		if leaf, ok := sk.tree.Leaf(*o.stateCtr); ok {
+			return sk.signStateful(msg, ctx, leaf)
 		}
 	}
 
@@ -379,15 +328,16 @@ func leafIndexSize(depth uint8) int {
 	return (int(min(depth, fxmssIndexBits)) + 7) / 8
 }
 
-// signStateful produces a stateful signature with the WOTS+C leaf at
-// (index, height):
+// signStateful produces a stateful signature with the given WOTS+C leaf:
 //
 //	height || R || index || counter || WOTS+C chains || auth path
 //
 // The digest binds sl_root and the context in the same way the stateless
 // path binds sf_root.
-func (sk *PrivateKey) signStateful(msg, ctx []byte, index uint64,
-	height uint8) ([]byte, error) {
+func (sk *PrivateKey) signStateful(msg, ctx []byte, leaf Leaf) ([]byte,
+	error) {
+
+	index, height := leaf.index, FXMSSHeight-leaf.depth
 
 	pkSeed := &sk.pub.pkSeed
 	m := [][]byte{contextPrefix(ctx), ctx, sk.pub.slRoot[:], msg}
@@ -395,10 +345,9 @@ func (sk *PrivateKey) signStateful(msg, ctx []byte, index uint64,
 	r := prfMsgSF(&sk.skPRF, pkSeed, height, index, m)
 	digest := hMsgSF(&r, pkSeed, &sk.pub.sfRoot, height, index, m)
 
-	depth := FXMSSHeight - height
-	idxSize := leafIndexSize(depth)
+	idxSize := leafIndexSize(leaf.depth)
 
-	sig := make([]byte, 0, 1+n+idxSize+2+wotsCChainsSize+int(depth)*n)
+	sig := make([]byte, 0, leaf.SignatureSize())
 	sig = append(sig, height)
 	sig = append(sig, r[:]...)
 
@@ -408,21 +357,16 @@ func (sk *PrivateKey) signStateful(msg, ctx []byte, index uint64,
 
 	t := newHasher(pkSeed)
 
-	sig, err := t.wotsCSign(
-		sig, &digest, &sk.skSeed, height, index, sk.structure,
-	)
+	sig, err := t.wotsCSign(sig, &digest, &sk.leaf, height, index)
 	if err != nil {
 		return nil, err
 	}
 
 	if sk.cache != nil {
-		return sk.cache.authPath(
-			sig, t, &sk.skSeed, index, sk.structure,
-		), nil
+		return sk.cache.authPath(sig, t, &sk.leaf, &sk.tree, leaf), nil
 	}
 
-	return t.fxmssAuthPath(sig, &sk.skSeed, index, height, sk.structure),
-		nil
+	return t.fxmssAuthPath(sig, &sk.leaf, &sk.tree, leaf), nil
 }
 
 // Verify reports whether sig is a valid SHRINCS signature on msg under

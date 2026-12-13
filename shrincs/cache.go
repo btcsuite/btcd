@@ -8,10 +8,12 @@ import (
 
 // The stateful signer in this package recomputes the whole FXMSS tree for
 // every signature, so a balanced tree of depth d costs 2^d leaf key
-// generations per signature. A node cache removes that cost. It keeps the
-// top of the tree, and the one bottom subtree that holds the leaf in use, so
-// that a signature reads its authentication path from memory. Only when the
-// state counter moves into the next bottom subtree is that subtree rebuilt.
+// generations per signature. A node cache removes that cost. For each
+// balanced part of the layout it keeps the top of that part, and the one
+// bottom subtree that holds the leaf in use, so that a signature reads its
+// authentication path from memory. Only when the state counter moves into
+// the next bottom subtree is that subtree rebuilt. Every node outside a
+// balanced part, of which a layout has few, is kept as well.
 //
 // The cache holds public tree nodes only, never secret key material, and it
 // never changes a signature: a cached key and an uncached key produce the
@@ -32,7 +34,7 @@ const (
 )
 
 // ErrNodeCacheUnsupported is returned when a node cache is requested for a
-// balanced tree that is too deep to hold one.
+// layout with a balanced part that is too deep to hold one.
 var ErrNodeCacheUnsupported = errors.New("shrincs: tree too deep for a " +
 	"node cache")
 
@@ -50,30 +52,59 @@ type keyOptions struct {
 	nodeCache bool
 }
 
-// WithNodeCache makes GenerateKey keep the nodes of a balanced FXMSS tree
-// that stateful signing needs, so that a stateful signature no longer
-// recomputes the tree. Key generation already computes these nodes, and with
-// this option it does so on all CPUs. The option has no effect on an
-// unbalanced tree, whose signatures are already cheap. It fails with
-// ErrNodeCacheUnsupported for a balanced tree too deep to cache.
+// WithNodeCache makes GenerateKey keep the nodes of the FXMSS tree that
+// stateful signing needs, so that a stateful signature no longer recomputes
+// the tree. Key generation already computes these nodes, and with this
+// option it computes each balanced part of the layout on all CPUs. It fails
+// with ErrNodeCacheUnsupported for a layout with a balanced part too deep to
+// cache.
 func WithNodeCache() KeyOption {
 	return func(o *keyOptions) {
 		o.nodeCache = true
 	}
 }
 
-// nodeCache holds the FXMSS nodes of a balanced tree that a stateful
-// signature reads its authentication path from.
+// nodePos is the position of a node in the whole FXMSS tree.
+type nodePos struct {
+	depth uint8
+	index uint64
+}
+
+// nodeCache holds the FXMSS nodes that a stateful signature reads its
+// authentication path from.
 type nodeCache struct {
 	mu sync.Mutex
 
-	// split is the depth of the roots of the bottom subtrees.
+	// root is the root of the whole tree.
+	root node
+
+	// fixed holds every node that is not inside a balanced part of the
+	// layout: the children of each join and of each step of an
+	// unbalanced part, the roots of the balanced parts among them.
+	fixed map[nodePos]node
+
+	// balanced holds the cache of each balanced part deeper than zero,
+	// keyed by the position of its root.
+	balanced map[nodePos]*balancedCache
+}
+
+// balancedCache holds the nodes of one balanced part of a layout.
+type balancedCache struct {
+	// rootIndex and rootDepth are the position of the part's root in the
+	// whole tree, and levels is the depth of the part.
+	rootIndex uint64
+	rootDepth uint8
+	levels    uint8
+
+	// split is the depth, within the part, of the roots of its bottom
+	// subtrees.
 	split uint8
 
 	// bottom is the height of a bottom subtree.
 	bottom uint8
 
-	// top[d][i] is the node at depth d and index i, for d up to split.
+	// top[d][i] is the node at depth d and index i of the part, for d up
+	// to split.
 	top [][]node
 
 	// sub[k][i] is the node at depth split+k of the bottom subtree
@@ -83,28 +114,27 @@ type nodeCache struct {
 	subIndex uint64
 }
 
-// cacheable reports whether a node cache does anything for s.
-func (s Structure) cacheable() bool {
-	return s.balanced() && s.Depth > 0
+// cacheable reports whether a node cache does anything for t. A tree of
+// depth zero has no stateful leaves to sign with.
+func (t Tree) cacheable() bool {
+	return t.depth > 0
 }
 
-// fxmssSubtree computes every node of the subtree whose root is at
-// (rootIndex, rootDepth) and whose leaves are the tree's leaves, in a
-// balanced tree. Row k of the result holds the 2^k nodes at depth
-// rootDepth+k, left to right.
-func (t *hasher) fxmssSubtree(skSeed *node, rootIndex uint64,
-	rootDepth uint8, s Structure) [][]node {
+// fxmssSubtree computes every node of the balanced subtree whose root is at
+// (rootIndex, rootDepth) of the whole tree and whose leaves are at leafDepth.
+// Row k of the result holds the 2^k nodes at depth rootDepth+k, left to
+// right.
+func (t *hasher) fxmssSubtree(ls *leafSecret, rootIndex uint64, rootDepth,
+	leafDepth uint8) [][]node {
 
-	levels := s.Depth - rootDepth
+	levels := leafDepth - rootDepth
 	rows := make([][]node, levels+1)
 
-	leafHeight := FXMSSHeight - s.Depth
+	leafHeight := FXMSSHeight - leafDepth
 	first := rootIndex << levels
 	rows[levels] = make([]node, 1<<levels)
 	for i := range rows[levels] {
-		rows[levels][i] = t.wotsCPubKey(
-			skSeed, leafHeight, first+uint64(i), s,
-		)
+		rows[levels][i] = t.wotsCPubKey(ls, leafHeight, first+uint64(i))
 	}
 
 	for k := int(levels) - 1; k >= 0; k-- {
@@ -128,14 +158,15 @@ func (t *hasher) fxmssFold(children []node, first uint64, depth uint8) []node {
 	return parents
 }
 
-// newNodeCache builds the top of the tree of a balanced structure, keeping
-// bottom subtrees of the given height out of it. It computes every leaf of
-// the tree once, on all CPUs, and returns the cache and the tree's root.
-func newNodeCache(pkSeed, skSeed *node, s Structure,
-	bottom uint8) (*nodeCache, error) {
+// newBalancedCache builds the cache of a balanced part of the given depth
+// whose root is at (index, depth) of the whole tree, keeping bottom subtrees
+// of the given height out of its top. It computes every leaf of the part
+// once, on all CPUs.
+func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
+	levels, bottom uint8) (*balancedCache, error) {
 
-	bottom = min(bottom, s.Depth)
-	split := s.Depth - bottom
+	bottom = min(bottom, levels)
+	split := levels - bottom
 	if split > cacheMaxTopLevels {
 		return nil, ErrNodeCacheUnsupported
 	}
@@ -150,7 +181,10 @@ func newNodeCache(pkSeed, skSeed *node, s Structure,
 		wg.Go(func() {
 			t := newHasher(pkSeed)
 			for j := range next {
-				rows := t.fxmssSubtree(skSeed, j, split, s)
+				rows := t.fxmssSubtree(
+					ls, index<<split|j, depth+split,
+					depth+levels,
+				)
 				roots[j] = rows[0][0]
 				if j == 0 {
 					first = rows
@@ -164,44 +198,47 @@ func newNodeCache(pkSeed, skSeed *node, s Structure,
 	close(next)
 	wg.Wait()
 
-	c := &nodeCache{
-		split:  split,
-		bottom: bottom,
-		top:    make([][]node, split+1),
-		sub:    first,
+	c := &balancedCache{
+		rootIndex: index,
+		rootDepth: depth,
+		levels:    levels,
+		split:     split,
+		bottom:    bottom,
+		top:       make([][]node, split+1),
+		sub:       first,
 	}
 	c.top[split] = roots
 
 	t := newHasher(pkSeed)
 	for d := int(split) - 1; d >= 0; d-- {
-		c.top[d] = t.fxmssFold(c.top[d+1], 0, uint8(d))
+		c.top[d] = t.fxmssFold(c.top[d+1], index<<d, depth+uint8(d))
 	}
 
 	return c, nil
 }
 
-// root returns the root of the cached tree.
-func (c *nodeCache) root() node {
-	return c.top[0][0]
-}
+// authPath writes the part of an authentication path that lies inside the
+// balanced part into path, lowest sibling first, for the leaf at index of
+// the whole tree. It rebuilds the cached bottom subtree first if the leaf is
+// outside it.
+func (c *balancedCache) authPath(path []byte, t *hasher, ls *leafSecret,
+	index uint64) {
 
-// authPath appends the authentication path of the leaf at index to sig,
-// rebuilding the cached bottom subtree first if the leaf is outside it.
-func (c *nodeCache) authPath(sig []byte, t *hasher, skSeed *node,
-	index uint64, s Structure) []byte {
+	// A shift by 64 yields zero, so the mask is all ones at depth 64.
+	local := index & (1<<c.levels - 1)
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	subIndex := index >> c.bottom
+	subIndex := local >> c.bottom
 	if c.subIndex != subIndex {
-		c.sub = t.fxmssSubtree(skSeed, subIndex, c.split, s)
+		c.sub = t.fxmssSubtree(
+			ls, c.rootIndex<<c.split|subIndex, c.rootDepth+c.split,
+			c.rootDepth+c.levels,
+		)
 		c.subIndex = subIndex
 	}
 
-	for level := range s.Depth {
-		depth := s.Depth - level
-		sibling := (index >> level) ^ 1
+	for level := range c.levels {
+		depth := c.levels - level
+		sibling := (local >> level) ^ 1
 
 		var x *node
 		if depth > c.split {
@@ -210,7 +247,109 @@ func (c *nodeCache) authPath(sig []byte, t *hasher, skSeed *node,
 		} else {
 			x = &c.top[depth][sibling]
 		}
-		sig = append(sig, x[:]...)
+		copy(path[int(level)*n:], x[:])
+	}
+}
+
+// newNodeCache builds the node cache of the layout tr, giving the bottom
+// subtrees of its balanced parts the given height. It computes every leaf of
+// the tree once.
+func newNodeCache(pkSeed *node, ls *leafSecret, tr *Tree,
+	bottom uint8) (*nodeCache, error) {
+
+	c := &nodeCache{
+		fixed:    make(map[nodePos]node),
+		balanced: make(map[nodePos]*balancedCache),
+	}
+
+	root, err := c.build(newHasher(pkSeed), pkSeed, ls, tr, 0, 0, bottom)
+	if err != nil {
+		return nil, err
+	}
+	c.root = root
+
+	return c, nil
+}
+
+// build fills the cache for the layout tr placed with its root at (index,
+// depth) of the whole tree, and returns that root.
+func (c *nodeCache) build(t *hasher, pkSeed *node, ls *leafSecret, tr *Tree,
+	index uint64, depth, bottom uint8) (node, error) {
+
+	if tr.depth == 0 {
+		return t.wotsCPubKey(ls, FXMSSHeight-depth, index), nil
+	}
+
+	if tr.kind == kindBalanced {
+		bc, err := newBalancedCache(
+			pkSeed, ls, index, depth, tr.depth, bottom,
+		)
+		if err != nil {
+			return node{}, err
+		}
+		c.balanced[nodePos{depth, index}] = bc
+
+		return bc.top[0][0], nil
+	}
+
+	l, r := tr.children()
+	left, err := c.build(t, pkSeed, ls, &l, index<<1, depth+1, bottom)
+	if err != nil {
+		return node{}, err
+	}
+	right, err := c.build(t, pkSeed, ls, &r, index<<1+1, depth+1, bottom)
+	if err != nil {
+		return node{}, err
+	}
+	c.fixed[nodePos{depth + 1, index << 1}] = left
+	c.fixed[nodePos{depth + 1, index<<1 + 1}] = right
+
+	adrs := fxmssTreeAddr(FXMSSHeight-depth, index)
+
+	return t.h2(&adrs, &left, &right), nil
+}
+
+// authPath appends the authentication path of leaf to sig. The leaf must be
+// one that tr.Leaf returned, and tr the layout the cache was built for.
+func (c *nodeCache) authPath(sig []byte, t *hasher, ls *leafSecret, tr *Tree,
+	leaf Leaf) []byte {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// The walk from the root meets the siblings in the reverse of the
+	// order a signature lists them, so they are written into place from
+	// the end of the path backwards.
+	start := len(sig)
+	sig = append(sig, make([]byte, int(leaf.depth)*n)...)
+	path := sig[start:]
+
+	var (
+		cur   = *tr
+		index uint64
+	)
+	for depth := uint8(0); depth < leaf.depth; depth++ {
+		// The rest of the path lies inside a balanced part, which
+		// keeps its own nodes.
+		if cur.kind == kindBalanced {
+			bc := c.balanced[nodePos{depth, index}]
+			bc.authPath(path, t, ls, leaf.index)
+
+			break
+		}
+
+		// A shift by 64 or more yields zero, which is the left turn
+		// that every step above the top bit of the index is.
+		l, r := cur.children()
+		sibling := nodePos{depth + 1, index<<1 + 1}
+		cur, index = l, index<<1
+		if leaf.index>>(leaf.depth-depth-1)&1 == 1 {
+			sibling.index, index = index, index+1
+			cur = r
+		}
+
+		x := c.fixed[sibling]
+		copy(path[int(leaf.depth-depth-1)*n:], x[:])
 	}
 
 	return sig
@@ -220,20 +359,20 @@ func (c *nodeCache) authPath(sig []byte, t *hasher, skSeed *node,
 // describes to a key that does not have one, such as a key returned by
 // ParsePrivateKey. It costs as much as generating the key. It checks the
 // computed root against the key and fails with ErrNodeCacheMismatch if they
-// differ, and with ErrNodeCacheUnsupported for a tree too deep to cache. It
-// must not be called while the key is signing.
+// differ, and with ErrNodeCacheUnsupported for a layout with a balanced part
+// too deep to cache. It must not be called while the key is signing.
 func (sk *PrivateKey) BuildNodeCache() error {
-	if sk.cache != nil || !sk.structure.cacheable() {
+	if sk.cache != nil || !sk.tree.cacheable() {
 		return nil
 	}
 
 	c, err := newNodeCache(
-		&sk.pub.pkSeed, &sk.skSeed, sk.structure, cacheBottomLevels,
+		&sk.pub.pkSeed, &sk.leaf, &sk.tree, cacheBottomLevels,
 	)
 	if err != nil {
 		return err
 	}
-	if c.root() != sk.pub.sfRoot {
+	if c.root != sk.pub.sfRoot {
 		return ErrNodeCacheMismatch
 	}
 	sk.cache = c

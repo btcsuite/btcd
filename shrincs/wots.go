@@ -180,14 +180,14 @@ func (t *hasher) wotsCGrind(digest *[32]byte, height uint8,
 }
 
 // wotsCPubKey computes the public key of the WOTS+C leaf at (height, index)
-// in an FXMSS tree of the given shape.
-func (t *hasher) wotsCPubKey(skSeed *node, height uint8, index uint64,
-	s Structure) node {
+// of the FXMSS tree whose leaves derive from ls.
+func (t *hasher) wotsCPubKey(ls *leafSecret, height uint8,
+	index uint64) node {
 
 	var tips [wotsCChainsSize]byte
 	for i := range uint32(wotsCChainCount) {
-		adrs := wotsCPRFAddr(height, index, s.balanced(), s.Depth, i)
-		sk := t.prf(&adrs, skSeed)
+		adrs := wotsCPRFAddr(height, index, ls.structure, i)
+		sk := t.prf(&adrs, &ls.seed)
 		tip := t.wotsCChain(sk, 0, 1<<wotsCChainBits-1, height, index, i)
 		copy(tips[i*n:], tip[:])
 	}
@@ -197,8 +197,8 @@ func (t *hasher) wotsCPubKey(skSeed *node, height uint8, index uint64,
 
 // wotsCSign signs a 32-byte digest with the WOTS+C leaf at (height, index),
 // appending the two-byte counter and the chain values to sig.
-func (t *hasher) wotsCSign(sig []byte, digest *[32]byte, skSeed *node,
-	height uint8, index uint64, s Structure) ([]byte, error) {
+func (t *hasher) wotsCSign(sig []byte, digest *[32]byte, ls *leafSecret,
+	height uint8, index uint64) ([]byte, error) {
 
 	counter, idx, err := t.wotsCGrind(digest, height, index)
 	if err != nil {
@@ -207,8 +207,8 @@ func (t *hasher) wotsCSign(sig []byte, digest *[32]byte, skSeed *node,
 
 	sig = append(sig, byte(counter>>8), byte(counter))
 	for i := range uint32(wotsCChainCount) {
-		adrs := wotsCPRFAddr(height, index, s.balanced(), s.Depth, i)
-		sk := t.prf(&adrs, skSeed)
+		adrs := wotsCPRFAddr(height, index, ls.structure, i)
+		sk := t.prf(&adrs, &ls.seed)
 		x := t.wotsCChain(sk, 0, idx[i], height, index, i)
 		sig = append(sig, x[:]...)
 	}

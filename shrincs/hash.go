@@ -69,14 +69,10 @@ func wotsCHashAddr(height uint8, index uint64, chain, step uint32) address {
 	return newAddress(height, index, sfWOTSCHash, 0, chain, step)
 }
 
-func wotsCPRFAddr(height uint8, index uint64, balanced bool, depth uint8,
+func wotsCPRFAddr(height uint8, index uint64, s Structure,
 	chain uint32) address {
 
-	var word1 uint32
-	if balanced {
-		word1 = 1 << 24
-	}
-	word1 |= uint32(depth) << 16
+	word1 := uint32(s.Shape)<<24 | uint32(s.Depth)<<16
 
 	return newAddress(height, index, sfWOTSCPRF, word1, chain, 0)
 }

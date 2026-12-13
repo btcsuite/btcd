@@ -19,13 +19,23 @@ func seedFor(label string) []byte {
 	return append(a[:], b[:16]...)
 }
 
+// tree returns the layout of a prescribed structure, which must be valid.
+func tree(s shrincs.Structure) shrincs.Tree {
+	t, err := s.Tree()
+	if err != nil {
+		panic(err)
+	}
+
+	return t
+}
+
 // mustKey generates a key or fails the test.
 func mustKey(t testing.TB, label string,
-	s shrincs.Structure) *shrincs.PrivateKey {
+	tr shrincs.Tree) *shrincs.PrivateKey {
 
 	t.Helper()
 
-	sk, err := shrincs.GenerateKey(seedFor(label), s)
+	sk, err := shrincs.GenerateKey(seedFor(label), tr)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -64,11 +74,11 @@ func TestEveryStatefulLeaf(t *testing.T) {
 		{Shape: shrincs.ShapeUnbalanced, Depth: 16},
 	}
 	for _, s := range structures {
-		sk := mustKey(t, "every-leaf", s)
+		sk := mustKey(t, "every-leaf", tree(s))
 		pk := sk.PubKey()
 		msg := []byte("foobar!")
 
-		last, ok := s.MaxStateCounter()
+		last, ok := tree(s).MaxStateCounter()
 		if !ok {
 			t.Fatalf("%+v has no stateful leaves", s)
 		}
@@ -108,9 +118,9 @@ func TestEveryStatefulLeaf(t *testing.T) {
 func TestStatelessSigning(t *testing.T) {
 	t.Parallel()
 
-	sk := mustKey(t, "stateless", shrincs.Structure{
+	sk := mustKey(t, "stateless", tree(shrincs.Structure{
 		Shape: shrincs.ShapeBalanced, Depth: 2,
-	})
+	}))
 	pk := sk.PubKey()
 	msg := []byte("stateless")
 
@@ -144,7 +154,7 @@ func TestInvalidInputs(t *testing.T) {
 
 	good := shrincs.Structure{Shape: shrincs.ShapeUnbalanced, Depth: 1}
 
-	if _, err := shrincs.GenerateKey(make([]byte, 47), good); !errors.Is(
+	if _, err := shrincs.GenerateKey(make([]byte, 47), tree(good)); !errors.Is(
 		err, shrincs.ErrInvalidSeedSize) {
 
 		t.Fatalf("short seed: %v", err)
@@ -156,12 +166,14 @@ func TestInvalidInputs(t *testing.T) {
 		{Shape: shrincs.ShapeBalanced, Depth: shrincs.BXMSSMaxDepth + 1},
 		{Shape: shrincs.ShapeBalanced, Depth: 255},
 	}
-	sk := mustKey(t, "invalid", good)
+	sk := mustKey(t, "invalid", tree(good))
 	skBytes := sk.Serialize()
 	for _, s := range badStructures {
-		_, err := shrincs.GenerateKey(seedFor("x"), s)
+		// No layout exists for these bytes, so there is nothing to
+		// hand to GenerateKey.
+		_, err := s.Tree()
 		if !errors.Is(err, shrincs.ErrInvalidStructure) {
-			t.Fatalf("GenerateKey(%+v): %v", s, err)
+			t.Fatalf("Tree(%+v): %v", s, err)
 		}
 
 		mutated := bytes.Clone(skBytes)
@@ -250,7 +262,7 @@ func TestGenerateKeySeedLayout(t *testing.T) {
 	t.Parallel()
 
 	s := shrincs.Structure{Shape: shrincs.ShapeBalanced, Depth: 0}
-	sk := mustKey(t, "layout", s)
+	sk := mustKey(t, "layout", tree(s))
 	if !bytes.Equal(sk.Serialize()[:48], seedFor("layout")) {
 		t.Fatalf("seed not at the front of the private key")
 	}
@@ -278,9 +290,9 @@ var (
 // with a zero fixture.
 func getFixture() *tamperFixture {
 	fixtureOnce.Do(func() {
-		sk, err := shrincs.GenerateKey(seedFor("tamper"), shrincs.Structure{
+		sk, err := shrincs.GenerateKey(seedFor("tamper"), tree(shrincs.Structure{
 			Shape: shrincs.ShapeUnbalanced, Depth: 12,
-		})
+		}))
 		if err != nil {
 			panic(err)
 		}
@@ -493,32 +505,32 @@ func FuzzVerify(f *testing.F) {
 func BenchmarkGenerateKeyUXMSS255(b *testing.B) {
 	s := shrincs.Structure{Shape: shrincs.ShapeUnbalanced, Depth: 255}
 	for b.Loop() {
-		mustKey(b, "bench", s)
+		mustKey(b, "bench", tree(s))
 	}
 }
 
 func BenchmarkSignStatefulBXMSS8(b *testing.B) {
-	sk := mustKey(b, "bench", shrincs.Structure{
+	sk := mustKey(b, "bench", tree(shrincs.Structure{
 		Shape: shrincs.ShapeBalanced, Depth: 8,
-	})
+	}))
 	for b.Loop() {
 		mustSign(b, sk, []byte("msg"), nil, shrincs.WithStateCounter(7))
 	}
 }
 
 func BenchmarkSignStateless(b *testing.B) {
-	sk := mustKey(b, "bench", shrincs.Structure{
+	sk := mustKey(b, "bench", tree(shrincs.Structure{
 		Shape: shrincs.ShapeBalanced, Depth: 1,
-	})
+	}))
 	for b.Loop() {
 		mustSign(b, sk, []byte("msg"), nil)
 	}
 }
 
 func BenchmarkVerifyStatefulBXMSS8(b *testing.B) {
-	sk := mustKey(b, "bench", shrincs.Structure{
+	sk := mustKey(b, "bench", tree(shrincs.Structure{
 		Shape: shrincs.ShapeBalanced, Depth: 8,
-	})
+	}))
 	sig := mustSign(b, sk, []byte("msg"), nil, shrincs.WithStateCounter(7))
 	pk := sk.PubKey()
 	for b.Loop() {
@@ -527,9 +539,9 @@ func BenchmarkVerifyStatefulBXMSS8(b *testing.B) {
 }
 
 func BenchmarkVerifyStateless(b *testing.B) {
-	sk := mustKey(b, "bench", shrincs.Structure{
+	sk := mustKey(b, "bench", tree(shrincs.Structure{
 		Shape: shrincs.ShapeBalanced, Depth: 1,
-	})
+	}))
 	sig := mustSign(b, sk, []byte("msg"), nil)
 	pk := sk.PubKey()
 	for b.Loop() {

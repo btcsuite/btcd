@@ -89,37 +89,57 @@ func (t *hasher) hypertreeRoot(msg *node, sig []byte, tree uint64,
 	return m
 }
 
-// fxmssNode computes the FXMSS node at (index, height) of a tree with
-// structure s. The height of a node is FXMSSHeight minus its depth.
-func (t *hasher) fxmssNode(skSeed *node, index uint64, height uint8,
-	s Structure) node {
+// fxmssNode computes the root of the layout tr, placed with its root at
+// (index, depth) of the whole FXMSS tree. The height of a node is
+// FXMSSHeight minus its depth.
+func (t *hasher) fxmssNode(ls *leafSecret, tr *Tree, index uint64,
+	depth uint8) node {
 
-	// Leaves sit at the bottom layer, and in an unbalanced tree every
-	// right child is a leaf as well.
-	depth := FXMSSHeight - height
-	if depth == s.Depth || (!s.balanced() && index == 1) {
-		return t.wotsCPubKey(skSeed, height, index, s)
+	height := FXMSSHeight - depth
+	if tr.depth == 0 {
+		return t.wotsCPubKey(ls, height, index)
 	}
 
-	left := t.fxmssNode(skSeed, index<<1, height-1, s)
-	right := t.fxmssNode(skSeed, index<<1+1, height-1, s)
+	l, r := tr.children()
+	left := t.fxmssNode(ls, &l, index<<1, depth+1)
+	right := t.fxmssNode(ls, &r, index<<1+1, depth+1)
 	adrs := fxmssTreeAddr(height, index)
 
 	return t.h2(&adrs, &left, &right)
 }
 
-// fxmssAuthPath appends the authentication path of the leaf at (index,
-// height) to sig, computing every sibling from the secret seed. The leaf
-// must be one s places a leaf at, which leafSelect guarantees.
-func (t *hasher) fxmssAuthPath(sig []byte, skSeed *node, index uint64,
-	height uint8, s Structure) []byte {
+// fxmssAuthPath appends the authentication path of leaf to sig, computing
+// every sibling from the leaf secret. The leaf must be one that tr.Leaf
+// returned.
+func (t *hasher) fxmssAuthPath(sig []byte, ls *leafSecret, tr *Tree,
+	leaf Leaf) []byte {
 
-	depth := FXMSSHeight - height
-	for level := range depth {
-		sibling := t.fxmssNode(
-			skSeed, (index>>level)^1, height+level, s,
-		)
-		sig = append(sig, sibling[:]...)
+	// The walk from the root meets the siblings in the reverse of the
+	// order a signature lists them, so they are written into place from
+	// the end of the path backwards.
+	start := len(sig)
+	sig = append(sig, make([]byte, int(leaf.depth)*n)...)
+	path := sig[start:]
+
+	var (
+		cur   = *tr
+		index uint64
+	)
+	for depth := range leaf.depth {
+		l, r := cur.children()
+
+		// A shift by 64 or more yields zero, which is the left turn
+		// that every step above the top bit of the index is.
+		var sibling node
+		if leaf.index>>(leaf.depth-depth-1)&1 == 0 {
+			sibling = t.fxmssNode(ls, &r, index<<1+1, depth+1)
+			cur, index = l, index<<1
+		} else {
+			sibling = t.fxmssNode(ls, &l, index<<1, depth+1)
+			cur, index = r, index<<1+1
+		}
+
+		copy(path[int(leaf.depth-depth-1)*n:], sibling[:])
 	}
 
 	return sig
