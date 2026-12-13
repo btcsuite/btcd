@@ -244,24 +244,21 @@ func writeAll(h hash.Hash, parts [][]byte) {
 }
 
 // hMsgSL is H_msg_sl. The message is given as parts so that a long message
-// is never copied to prepend its prefixes.
+// is never copied to prepend its prefixes. The outer hash has a fixed
+// 84-byte input, so it is assembled on the stack and hashed in one call.
 func hMsgSL(r, pkSeed, slRoot *node, msg [][]byte) [32]byte {
+	var outer [2*n + sha256.Size + 4]byte
+	copy(outer[:], r[:])
+	copy(outer[n:], pkSeed[:])
+
 	inner := sha256.New()
 	inner.Write(r[:])
 	inner.Write(pkSeed[:])
 	inner.Write(slRoot[:])
 	writeAll(inner, msg)
+	inner.Sum(outer[2*n : 2*n])
 
-	outer := sha256.New()
-	outer.Write(r[:])
-	outer.Write(pkSeed[:])
-	outer.Write(inner.Sum(nil))
-	outer.Write(make([]byte, 4))
-
-	var out [32]byte
-	outer.Sum(out[:0])
-
-	return out
+	return sha256.Sum256(outer[:])
 }
 
 // leafPosition serializes a leaf height and index as the 9 bytes the
@@ -274,11 +271,17 @@ func leafPosition(height uint8, index uint64) [9]byte {
 	return leaf
 }
 
-// hMsgSF is H_msg_sf.
+// hMsgSF is H_msg_sf. As in hMsgSL, the fixed 89-byte outer input is
+// assembled on the stack and hashed in one call.
 func hMsgSF(r, pkSeed, sfRoot *node, height uint8, index uint64,
 	msg [][]byte) [32]byte {
 
 	leaf := leafPosition(height, index)
+
+	var outer [2*n + sha256.Size + len(leaf)]byte
+	copy(outer[:], r[:])
+	copy(outer[n:], pkSeed[:])
+	copy(outer[2*n+sha256.Size:], leaf[:])
 
 	inner := sha256.New()
 	inner.Write(r[:])
@@ -286,17 +289,9 @@ func hMsgSF(r, pkSeed, sfRoot *node, height uint8, index uint64,
 	inner.Write(sfRoot[:])
 	inner.Write(leaf[:])
 	writeAll(inner, msg)
+	inner.Sum(outer[2*n : 2*n])
 
-	outer := sha256.New()
-	outer.Write(r[:])
-	outer.Write(pkSeed[:])
-	outer.Write(inner.Sum(nil))
-	outer.Write(leaf[:])
-
-	var out [32]byte
-	outer.Sum(out[:0])
-
-	return out
+	return sha256.Sum256(outer[:])
 }
 
 // prfMsgSL is PRF_msg_sl. HMAC zero-pads a key shorter than the block, which
