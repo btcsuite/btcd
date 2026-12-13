@@ -106,10 +106,7 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	copy(sk.pub.pkSeed[:], seed[32:48])
 	sk.leaf = newLeafSecret(&sk.skSeed, &sk.tree)
 
-	t := newHasher(&sk.pub.pkSeed)
-	sk.pub.slRoot = t.xmssNode(
-		&sk.skSeed, 0, sphxXMSSHeight, sphxLayerCount-1, 0,
-	)
+	sk.pub.slRoot = slRoot(&sk.pub.pkSeed, &sk.skSeed)
 
 	// Building the node cache computes the stateful root on the way, so
 	// a cached key never computes the tree twice.
@@ -126,6 +123,7 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 		return &sk, nil
 	}
 
+	t := newHasher(&sk.pub.pkSeed)
 	sk.pub.sfRoot = t.fxmssNode(&sk.leaf, &sk.tree, 0, 0)
 
 	return &sk, nil
