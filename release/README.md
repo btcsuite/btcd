@@ -93,6 +93,17 @@ This will then create a directory of the form `btcd-<TAG>` containing archives
 of the release binaries for each supported operating system and architecture,
 and a manifest file containing the hash of each archive.
 
+The script builds in a temporary directory and copies the finished archives
+and manifest into `btcd-<TAG>`. It leaves an existing `vendor` directory alone.
+Run `go version -m` on the extracted binaries to check the revision and
+`vcs.modified=false` before signing. A clean build records the checked-out
+commit, even when you repeat the build in the same checkout.
+
+The script uses the commit time for archive entries and sorts generated
+files. To compare entire archives across builds, use the same packaging
+tools. Different versions of tar, gzip or zip can encode identical files
+differently.
+
 Release binaries are built with the same Go version as CI, the `GO_VERSION` in
 `.github/workflows/main.yml` (see the Go version policy in the
 [README](../README.md#go-version-policy)). `release.sh` refuses to run with any
