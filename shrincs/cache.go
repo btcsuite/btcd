@@ -2,7 +2,6 @@ package shrincs
 
 import (
 	"errors"
-	"runtime"
 	"sync"
 )
 
@@ -121,10 +120,10 @@ func (t Tree) cacheable() bool {
 }
 
 // fxmssSubtree computes every node of the balanced subtree whose root is at
-// (rootIndex, rootDepth) of the whole tree and whose leaves are at leafDepth.
-// Row k of the result holds the 2^k nodes at depth rootDepth+k, left to
-// right.
-func (t *hasher) fxmssSubtree(ls *leafSecret, rootIndex uint64, rootDepth,
+// (rootIndex, rootDepth) of the whole tree and whose leaves are at leafDepth,
+// the leaves on all CPUs. Row k of the result holds the 2^k nodes at depth
+// rootDepth+k, left to right.
+func fxmssSubtree(pkSeed *node, ls *leafSecret, rootIndex uint64, rootDepth,
 	leafDepth uint8) [][]node {
 
 	levels := leafDepth - rootDepth
@@ -132,11 +131,13 @@ func (t *hasher) fxmssSubtree(ls *leafSecret, rootIndex uint64, rootDepth,
 
 	leafHeight := FXMSSHeight - leafDepth
 	first := rootIndex << levels
-	rows[levels] = make([]node, 1<<levels)
-	for i := range rows[levels] {
-		rows[levels][i] = t.wotsCPubKey(ls, leafHeight, first+uint64(i))
-	}
+	rows[levels] = parLeaves(pkSeed, 1<<levels, leafChunk,
+		func(t *hasher, i int) node {
+			return t.wotsCPubKey(ls, leafHeight, first+uint64(i))
+		},
+	)
 
+	t := newHasher(pkSeed)
 	for k := int(levels) - 1; k >= 0; k-- {
 		rows[k] = t.fxmssFold(
 			rows[k+1], rootIndex<<k, rootDepth+uint8(k),
@@ -162,6 +163,12 @@ func (t *hasher) fxmssFold(children []node, first uint64, depth uint8) []node {
 // whose root is at (index, depth) of the whole tree, keeping bottom subtrees
 // of the given height out of its top. It computes every leaf of the part
 // once, on all CPUs.
+//
+// The bottom subtrees are built one after another, each with its leaves on
+// all CPUs, rather than one subtree per CPU. One subtree per CPU leaves CPUs
+// idle whenever a part has fewer bottom subtrees than CPUs, and a part of
+// depth cacheBottomLevels or less has only one. For a part with many bottom
+// subtrees the two orders take the same time.
 func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 	levels, bottom uint8) (*balancedCache, error) {
 
@@ -171,32 +178,18 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 		return nil, ErrNodeCacheUnsupported
 	}
 
-	// The roots of the bottom subtrees are independent of each other, so
-	// each worker takes the next one that has not been started.
 	roots := make([]node, 1<<split)
 	var first [][]node
-	next := make(chan uint64)
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), len(roots)) {
-		wg.Go(func() {
-			t := newHasher(pkSeed)
-			for j := range next {
-				rows := t.fxmssSubtree(
-					ls, index<<split|j, depth+split,
-					depth+levels,
-				)
-				roots[j] = rows[0][0]
-				if j == 0 {
-					first = rows
-				}
-			}
-		})
-	}
 	for j := range roots {
-		next <- uint64(j)
+		rows := fxmssSubtree(
+			pkSeed, ls, index<<split|uint64(j), depth+split,
+			depth+levels,
+		)
+		roots[j] = rows[0][0]
+		if j == 0 {
+			first = rows
+		}
 	}
-	close(next)
-	wg.Wait()
 
 	c := &balancedCache{
 		rootIndex: index,
@@ -220,8 +213,8 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 // authPath writes the part of an authentication path that lies inside the
 // balanced part into path, lowest sibling first, for the leaf at index of
 // the whole tree. It rebuilds the cached bottom subtree first if the leaf is
-// outside it.
-func (c *balancedCache) authPath(path []byte, t *hasher, ls *leafSecret,
+// outside it, with the leaves on all CPUs.
+func (c *balancedCache) authPath(path []byte, pkSeed *node, ls *leafSecret,
 	index uint64) {
 
 	// A shift by 64 yields zero, so the mask is all ones at depth 64.
@@ -229,9 +222,9 @@ func (c *balancedCache) authPath(path []byte, t *hasher, ls *leafSecret,
 
 	subIndex := local >> c.bottom
 	if c.subIndex != subIndex {
-		c.sub = t.fxmssSubtree(
-			ls, c.rootIndex<<c.split|subIndex, c.rootDepth+c.split,
-			c.rootDepth+c.levels,
+		c.sub = fxmssSubtree(
+			pkSeed, ls, c.rootIndex<<c.split|subIndex,
+			c.rootDepth+c.split, c.rootDepth+c.levels,
 		)
 		c.subIndex = subIndex
 	}
@@ -311,8 +304,8 @@ func (c *nodeCache) build(t *hasher, pkSeed *node, ls *leafSecret, tr *Tree,
 
 // authPath appends the authentication path of leaf to sig. The leaf must be
 // one that tr.Leaf returned, and tr the layout the cache was built for.
-func (c *nodeCache) authPath(sig []byte, t *hasher, ls *leafSecret, tr *Tree,
-	leaf Leaf) []byte {
+func (c *nodeCache) authPath(sig []byte, pkSeed *node, ls *leafSecret,
+	tr *Tree, leaf Leaf) []byte {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -333,7 +326,7 @@ func (c *nodeCache) authPath(sig []byte, t *hasher, ls *leafSecret, tr *Tree,
 		// keeps its own nodes.
 		if cur.kind == kindBalanced {
 			bc := c.balanced[nodePos{depth, index}]
-			bc.authPath(path, t, ls, leaf.index)
+			bc.authPath(path, pkSeed, ls, leaf.index)
 
 			break
 		}

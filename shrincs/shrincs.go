@@ -386,7 +386,9 @@ func (sk *PrivateKey) signStateful(msg, ctx []byte, leaf Leaf) ([]byte,
 	}
 
 	if sk.cache != nil {
-		return sk.cache.authPath(sig, t, &sk.leaf, &sk.tree, leaf), nil
+		return sk.cache.authPath(
+			sig, pkSeed, &sk.leaf, &sk.tree, leaf,
+		), nil
 	}
 
 	return t.fxmssAuthPath(sig, &sk.leaf, &sk.tree, leaf), nil
