@@ -96,48 +96,102 @@ type node [n]byte
 // padded pk_seed block: an address followed by WOTS-TW chain tips.
 const maxTweakInput = addressSize + wotsTWChainsSize
 
+// maxPaddedInput is the size of maxTweakInput once the SHA-256 padding (a
+// 0x80 byte, zeros and the 8-byte bit length) rounds it up to whole blocks.
+const maxPaddedInput = (maxTweakInput + 9 + sha256.BlockSize - 1) /
+	sha256.BlockSize * sha256.BlockSize
+
+// sha256Magic and sha256StateSize describe the serialized SHA-256 state the
+// standard library produces: a 4-byte magic, the eight big-endian chaining
+// words, the 64-byte block buffer and the 8-byte length. The encoding is a
+// compatibility promise of the standard library, since a state marshaled by
+// one Go release must unmarshal in the next, so the chaining words always
+// sit at bytes 4 through 35.
+const (
+	sha256Magic     = "sha\x03"
+	sha256StateSize = len(sha256Magic) + sha256.Size + sha256.BlockSize + 8
+)
+
 // hasher evaluates the tweakable hash functions and PRF for one pk_seed.
 // Every one of them hashes pk_seed || zeros(48) first, which is exactly one
 // SHA-256 block, so the hasher saves the state after that block and
 // restores it for each call. A hasher reuses its buffers and is not safe for
 // concurrent use.
+//
+// The hasher pads each input itself and writes only whole blocks, then reads
+// the digest out of the serialized state rather than calling Sum. A write of
+// whole blocks to a digest with an empty buffer goes straight to the block
+// function, and with the padding already absorbed the chaining words are the
+// digest. That skips Sum's copy of the digest, its second write of the
+// padding, and the buffering of a partial block, which together cost more
+// than the compression they wrap.
 type hasher struct {
-	h        hash.Hash
-	midstate []byte
-	buf      [maxTweakInput]byte
-	sum      [sha256.Size]byte
+	w        hash.Hash
+	restore  encoding.BinaryUnmarshaler
+	save     encoding.BinaryAppender
+	midstate [sha256StateSize]byte
+	buf      [maxPaddedInput]byte
+	state    [sha256StateSize]byte
 }
 
 // newHasher returns a hasher keyed to pkSeed.
 func newHasher(pkSeed *node) *hasher {
 	h := sha256.New()
-	h.Write(pkSeed[:])
-	h.Write(make([]byte, 64-n))
 
 	// The standard library's SHA-256 always implements these, so the
-	// assertion cannot fail and the error is always nil.
-	midstate, err := h.(encoding.BinaryMarshaler).MarshalBinary()
-	if err != nil {
-		panic(err)
+	// assertions cannot fail and the error is always nil.
+	t := &hasher{
+		w:       h,
+		restore: h.(encoding.BinaryUnmarshaler),
+		save:    h.(encoding.BinaryAppender),
 	}
 
-	return &hasher{h: h, midstate: midstate}
+	// The first block is pk_seed || zeros(48). The buffer is still all
+	// zeros, so it serves as that block without another allocation.
+	copy(t.buf[:], pkSeed[:])
+	h.Write(t.buf[:sha256.BlockSize])
+	clear(t.buf[:n])
+
+	midstate, _ := t.save.AppendBinary(t.midstate[:0])
+
+	// finish depends on the layout of the serialized state, so check it
+	// once here rather than return a wrong digest.
+	if len(midstate) != sha256StateSize ||
+		string(midstate[:len(sha256Magic)]) != sha256Magic {
+
+		panic("shrincs: unexpected SHA-256 state encoding")
+	}
+
+	return t
 }
 
 // finish restores the midstate, absorbs buf[:size] and returns the first 16
 // bytes of the digest.
+//
+// It appends the SHA-256 padding to buf itself, so that the write covers
+// whole blocks and leaves the digest with an empty buffer. The padding is
+// the one Sum would add: the length counts the 64-byte pk_seed block as well
+// as the input. After the last padded block the chaining words are the
+// digest, and the first n bytes of it are the first four words, which the
+// serialized state holds in big-endian order right after the magic.
 func (t *hasher) finish(size int) node {
-	// The midstate came from MarshalBinary on the same type, so
-	// UnmarshalBinary cannot fail.
-	err := t.h.(encoding.BinaryUnmarshaler).UnmarshalBinary(t.midstate)
-	if err != nil {
+	padded := (size + 9 + sha256.BlockSize - 1) &^ (sha256.BlockSize - 1)
+	t.buf[size] = 0x80
+	clear(t.buf[size+1 : padded-8])
+	binary.BigEndian.PutUint64(
+		t.buf[padded-8:padded], uint64(sha256.BlockSize+size)*8,
+	)
+
+	// The midstate came from the same type, so UnmarshalBinary cannot
+	// fail, and AppendBinary never fails.
+	if err := t.restore.UnmarshalBinary(t.midstate[:]); err != nil {
 		panic(err)
 	}
-	t.h.Write(t.buf[:size])
-	t.h.Sum(t.sum[:0])
+	t.w.Write(t.buf[:padded])
+	state, _ := t.save.AppendBinary(t.state[:0])
 
 	var out node
-	copy(out[:], t.sum[:n])
+	copy(out[:], state[len(sha256Magic):])
 
 	return out
 }
