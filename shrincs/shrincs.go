@@ -282,17 +282,12 @@ func (sk *PrivateKey) signStateless(msg, ctx []byte, auxRand *node) []byte {
 	r := prfMsgSL(&sk.skPRF, optRand, m)
 	forsDigest, tree, leaf := digestMessage(&r, pkSeed, &sk.pub.slRoot, m)
 
-	t := newHasher(pkSeed)
+	sig := make([]byte, StatelessSignatureSize)
+	sig[0] = FXMSSHeight
+	copy(sig[1:], r[:])
+	sphxSign(sig[1+n:], pkSeed, &sk.skSeed, forsDigest[:], tree, leaf)
 
-	sig := make([]byte, 0, StatelessSignatureSize)
-	sig = append(sig, FXMSSHeight)
-	sig = append(sig, r[:]...)
-
-	forsStart := len(sig)
-	sig = t.forsSign(sig, forsDigest[:], &sk.skSeed, 0, tree, leaf)
-	forsPK := t.forsPubKeyFromSig(sig[forsStart:], forsDigest[:], 0, tree, leaf)
-
-	return t.hypertreeSign(sig, &forsPK, &sk.skSeed, tree, leaf)
+	return sig
 }
 
 // digestMessage splits H_msg_sl into the FORS digest, the bottom-layer XMSS

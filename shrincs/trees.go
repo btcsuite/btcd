@@ -20,20 +20,6 @@ func (t *hasher) xmssNode(skSeed *node, index, height uint32, layer uint8,
 	return t.h2(&adrs, &left, &right)
 }
 
-// xmssSign signs a 16-byte message with WOTS-TW keypair `keypair` of the
-// XMSS tree at (layer, tree) and appends the authentication path.
-func (t *hasher) xmssSign(sig []byte, msg, skSeed *node, keypair uint32,
-	layer uint8, tree uint64) []byte {
-
-	sig = t.wotsTWSign(sig, msg, skSeed, layer, tree, keypair)
-	for j := range uint32(sphxXMSSHeight) {
-		sibling := t.xmssNode(skSeed, (keypair>>j)^1, j, layer, tree)
-		sig = append(sig, sibling[:]...)
-	}
-
-	return sig
-}
-
 // xmssRootFromSig recovers the root of the XMSS tree at (layer, tree) from a
 // signature of sphxXMSSSignatureSize bytes.
 func (t *hasher) xmssRootFromSig(keypair uint32, sig []byte, msg *node,
@@ -54,23 +40,6 @@ func (t *hasher) xmssRootFromSig(keypair uint32, sig []byte, msg *node,
 	}
 
 	return x
-}
-
-// hypertreeSign signs a 16-byte message through every hypertree layer,
-// starting from leaf `leaf` of bottom-layer tree `tree`.
-func (t *hasher) hypertreeSign(sig []byte, msg, skSeed *node, tree uint64,
-	leaf uint32) []byte {
-
-	m := *msg
-	for j := range uint8(sphxLayerCount) {
-		start := len(sig)
-		sig = t.xmssSign(sig, &m, skSeed, leaf, j, tree)
-		m = t.xmssRootFromSig(leaf, sig[start:], &m, j, tree)
-		leaf = uint32(tree & (1<<sphxXMSSHeight - 1))
-		tree >>= sphxXMSSHeight
-	}
-
-	return sig
 }
 
 // hypertreeRoot recovers the hypertree root from a signature of
@@ -174,51 +143,6 @@ func (t *hasher) fxmssRootFromSig(index uint64, height uint8, sig []byte,
 	return x, true
 }
 
-// forsNode computes the FORS node at forest-wide (index, height) for FORS
-// keypair `keypair` under the XMSS tree at (layer, tree).
-func (t *hasher) forsNode(skSeed *node, index, height uint32, layer uint8,
-	tree uint64, keypair uint32) node {
-
-	if height == 0 {
-		prfAdrs := forsPRFAddr(layer, tree, keypair, index)
-		sk := t.prf(&prfAdrs, skSeed)
-		leafAdrs := forsTreeAddr(layer, tree, keypair, 0, index)
-
-		return t.f(&leafAdrs, &sk)
-	}
-
-	left := t.forsNode(skSeed, index<<1, height-1, layer, tree, keypair)
-	right := t.forsNode(skSeed, index<<1+1, height-1, layer, tree, keypair)
-	adrs := forsTreeAddr(layer, tree, keypair, height, index)
-
-	return t.h2(&adrs, &left, &right)
-}
-
-// forsSign signs a FORS digest and appends the signature to sig.
-func (t *hasher) forsSign(sig []byte, digest []byte, skSeed *node,
-	layer uint8, tree uint64, keypair uint32) []byte {
-
-	var idx [sphxFORSCount]uint32
-	base2b(digest, sphxFORSHeight, idx[:])
-
-	for i := range uint32(sphxFORSCount) {
-		leaf := i<<sphxFORSHeight + idx[i]
-
-		adrs := forsPRFAddr(layer, tree, keypair, leaf)
-		sk := t.prf(&adrs, skSeed)
-		sig = append(sig, sk[:]...)
-
-		for j := range uint32(sphxFORSHeight) {
-			sibling := t.forsNode(
-				skSeed, (leaf>>j)^1, j, layer, tree, keypair,
-			)
-			sig = append(sig, sibling[:]...)
-		}
-	}
-
-	return sig
-}
-
 // forsPubKeyFromSig recovers a FORS public key from a signature of
 // forsSignatureSize bytes.
 func (t *hasher) forsPubKeyFromSig(sig []byte, digest []byte, layer uint8,
@@ -252,4 +176,139 @@ func (t *hasher) forsPubKeyFromSig(sig []byte, digest []byte, layer uint8,
 
 	adrs := forsRootsAddr(layer, tree, keypair)
 	return t.tweak(&adrs, roots[:])
+}
+
+// forsTreeSigSize is the size of the part of a FORS signature that one FORS
+// tree contributes: its secret leaf and the authentication path.
+const forsTreeSigSize = n * (sphxFORSHeight + 1)
+
+// authPath computes the node at (index, height) of a tree whose leaves leaf
+// returns and whose inner nodes are hashed under the address adrs gives. On
+// the way it writes into auth, at offset (h-1)*n, the sibling at height h-1
+// of the path from leaf `target` up, for every height h up to height. The
+// target must lie under the node. The branch on the target is on a public
+// index, which the signature reveals.
+func (t *hasher) authPath(auth []byte, index, height, target uint32,
+	leaf func(i uint32) node, adrs func(height, index uint32) address) node {
+
+	if height == 0 {
+		return leaf(index)
+	}
+
+	left := t.authPath(auth, index<<1, height-1, target, leaf, adrs)
+	right := t.authPath(auth, index<<1+1, height-1, target, leaf, adrs)
+	switch target >> (height - 1) {
+	case index << 1:
+		copy(auth[(height-1)*n:], right[:])
+	case index<<1 + 1:
+		copy(auth[(height-1)*n:], left[:])
+	}
+	a := adrs(height, index)
+
+	return t.h2(&a, &left, &right)
+}
+
+// forsTreeSign writes the signature of FORS tree i of FORS keypair `keypair`
+// under the bottom-layer XMSS tree `tree` into out, which must be
+// forsTreeSigSize bytes, and returns the tree's root. The signed leaf is
+// given by its forest-wide index.
+func (t *hasher) forsTreeSign(out []byte, skSeed *node, i, leaf uint32,
+	tree uint64, keypair uint32) node {
+
+	adrs := forsPRFAddr(0, tree, keypair, leaf)
+	sk := t.prf(&adrs, skSeed)
+	copy(out, sk[:])
+
+	forsLeaf := func(x uint32) node {
+		prfAdrs := forsPRFAddr(0, tree, keypair, x)
+		sk := t.prf(&prfAdrs, skSeed)
+		leafAdrs := forsTreeAddr(0, tree, keypair, 0, x)
+
+		return t.f(&leafAdrs, &sk)
+	}
+	inner := func(height, index uint32) address {
+		return forsTreeAddr(0, tree, keypair, height, index)
+	}
+
+	return t.authPath(out[n:], i, sphxFORSHeight, leaf, forsLeaf, inner)
+}
+
+// sphxSign writes the FORS and hypertree parts of an SLH-DSA signature, the
+// sphxSignatureSize-n bytes after R, into sig. The FORS keypair is `keypair`
+// of bottom-layer XMSS tree `tree`.
+//
+// Once the tree and keypair indexes are known, no authentication path
+// depends on the message, so every FORS tree and every XMSS leaf is computed
+// first on one pool of workers. The FORS units come first because each is
+// a whole tree and the largest piece of work. The WOTS-TW signatures, which
+// chain each layer's message from the root below, and the folds of the XMSS
+// leaves are serial and cheap, and run afterwards.
+func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
+	tree uint64, keypair uint32) {
+
+	var idx [sphxFORSCount]uint32
+	base2b(forsDigest, sphxFORSHeight, idx[:])
+
+	// The tree and leaf of each hypertree layer: a layer's leaf is the low
+	// bits of the tree index below it.
+	var (
+		trees  [sphxLayerCount]uint64
+		leaves [sphxLayerCount]uint32
+	)
+	trees[0], leaves[0] = tree, keypair
+	for j := 1; j < sphxLayerCount; j++ {
+		leaves[j] = uint32(trees[j-1] & (1<<sphxXMSSHeight - 1))
+		trees[j] = trees[j-1] >> sphxXMSSHeight
+	}
+
+	const xmssLeaves = 1 << sphxXMSSHeight
+	forsSig := sig[:forsSignatureSize]
+	nodes := parLeaves(
+		pkSeed, sphxFORSCount+sphxLayerCount*xmssLeaves, 1,
+		func(t *hasher, i int) node {
+			if i < sphxFORSCount {
+				f := uint32(i)
+				out := forsSig[i*forsTreeSigSize:][:forsTreeSigSize]
+
+				return t.forsTreeSign(
+					out, skSeed, f, f<<sphxFORSHeight+idx[f],
+					tree, keypair,
+				)
+			}
+
+			i -= sphxFORSCount
+			j := i / xmssLeaves
+
+			return t.wotsTWPubKey(
+				skSeed, uint8(j), trees[j], uint32(i%xmssLeaves),
+			)
+		},
+	)
+
+	t := newHasher(pkSeed)
+
+	var roots [sphxFORSCount * n]byte
+	for i, root := range nodes[:sphxFORSCount] {
+		copy(roots[i*n:], root[:])
+	}
+	adrs := forsRootsAddr(0, tree, keypair)
+	m := t.tweak(&adrs, roots[:])
+
+	ht := sig[forsSignatureSize:]
+	for j := range uint8(sphxLayerCount) {
+		layerSig := ht[int(j)*sphxXMSSSignatureSize:][:sphxXMSSSignatureSize]
+
+		// The WOTS-TW signature is appended to an empty slice of the
+		// layer's bytes, so it lands in place.
+		t.wotsTWSign(layerSig[:0], &m, skSeed, j, trees[j], leaves[j])
+
+		xl := nodes[sphxFORSCount+int(j)*xmssLeaves:][:xmssLeaves]
+		m = t.authPath(
+			layerSig[wotsTWChainsSize:], 0, sphxXMSSHeight, leaves[j],
+			func(i uint32) node { return xl[i] },
+			func(height, index uint32) address {
+				return xmssTreeAddr(j, trees[j], height, index)
+			},
+		)
+	}
 }
