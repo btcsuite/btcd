@@ -57,12 +57,9 @@ func wotsTWIndexes(msg *node) [wotsTWChainCount]uint32 {
 func (t *hasher) wotsTWChain(x node, start, stop uint32, layer uint8,
 	tree uint64, keypair, chain uint32) node {
 
-	for j := start; j < stop; j++ {
-		adrs := wotsTWHashAddr(layer, tree, keypair, chain, j)
-		x = t.f(&adrs, &x)
-	}
+	adrs := wotsTWHashAddr(layer, tree, keypair, chain, 0)
 
-	return x
+	return t.fChain(&adrs, x, start, stop)
 }
 
 // wotsTWCompress hashes the chain tips of a WOTS-TW key into its public key.
@@ -129,12 +126,9 @@ func (t *hasher) wotsTWPubKeyFromSig(sig []byte, msg *node, layer uint8,
 func (t *hasher) wotsCChain(x node, start, stop uint32, height uint8,
 	index uint64, chain uint32) node {
 
-	for j := start; j < stop; j++ {
-		adrs := wotsCHashAddr(height, index, chain, j)
-		x = t.f(&adrs, &x)
-	}
+	adrs := wotsCHashAddr(height, index, chain, 0)
 
-	return x
+	return t.fChain(&adrs, x, start, stop)
 }
 
 // wotsCCompress hashes the chain tips of a WOTS+C key into its public key.
