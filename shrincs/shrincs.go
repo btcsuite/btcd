@@ -3,6 +3,7 @@ package shrincs
 import (
 	"encoding/binary"
 	"errors"
+	"sync"
 )
 
 var (
@@ -73,6 +74,15 @@ type PrivateKey struct {
 	// cache, if set, holds the FXMSS nodes stateful signing reads its
 	// authentication paths from. It is never serialized.
 	cache *nodeCache
+
+	// topLeaves holds the leaves of the single XMSS tree of the top
+	// hypertree layer, whose root is sl_root. That tree is the same for
+	// every stateless signature, so the first one computes the leaves
+	// and later ones reuse them. topOnce guards the computation, which
+	// keeps concurrent stateless signing safe. The leaves are public
+	// WOTS-TW keys and are never serialized.
+	topOnce   sync.Once
+	topLeaves []node
 }
 
 // GenerateKey derives a key pair from a 48-byte seed, which must come from a
@@ -285,9 +295,29 @@ func (sk *PrivateKey) signStateless(msg, ctx []byte, auxRand *node) []byte {
 	sig := make([]byte, StatelessSignatureSize)
 	sig[0] = FXMSSHeight
 	copy(sig[1:], r[:])
-	sphxSign(sig[1+n:], pkSeed, &sk.skSeed, forsDigest[:], tree, leaf)
+	sphxSign(
+		sig[1+n:], pkSeed, &sk.skSeed, forsDigest[:], tree, leaf,
+		sk.topLayerLeaves(),
+	)
 
 	return sig
+}
+
+// topLayerLeaves returns the leaves of the top hypertree layer's XMSS tree,
+// computing them on all CPUs the first time it is called.
+func (sk *PrivateKey) topLayerLeaves() []node {
+	sk.topOnce.Do(func() {
+		sk.topLeaves = parLeaves(
+			&sk.pub.pkSeed, 1<<sphxXMSSHeight, 4,
+			func(t *hasher, i int) node {
+				return t.wotsTWPubKey(
+					&sk.skSeed, sphxLayerCount-1, 0, uint32(i),
+				)
+			},
+		)
+	})
+
+	return sk.topLeaves
 }
 
 // digestMessage splits H_msg_sl into the FORS digest, the bottom-layer XMSS

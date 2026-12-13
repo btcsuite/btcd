@@ -235,16 +235,17 @@ func (t *hasher) forsTreeSign(out []byte, skSeed *node, i, leaf uint32,
 
 // sphxSign writes the FORS and hypertree parts of an SLH-DSA signature, the
 // sphxSignatureSize-n bytes after R, into sig. The FORS keypair is `keypair`
-// of bottom-layer XMSS tree `tree`.
+// of bottom-layer XMSS tree `tree`. top holds the leaves of the top layer's
+// single XMSS tree, which every signature of a key shares.
 //
 // Once the tree and keypair indexes are known, no authentication path
-// depends on the message, so every FORS tree and every XMSS leaf is computed
-// first on one pool of workers. The FORS units come first because each is
+// depends on the message, so every FORS tree and every XMSS leaf below the
+// top layer is computed first on one pool of workers. The FORS units come first because each is
 // a whole tree and the largest piece of work. The WOTS-TW signatures, which
 // chain each layer's message from the root below, and the folds of the XMSS
 // leaves are serial and cheap, and run afterwards.
 func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
-	tree uint64, keypair uint32) {
+	tree uint64, keypair uint32, top []node) {
 
 	var idx [sphxFORSCount]uint32
 	base2b(forsDigest, sphxFORSHeight, idx[:])
@@ -261,10 +262,13 @@ func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
 		trees[j] = trees[j-1] >> sphxXMSSHeight
 	}
 
+	// The pool computes the leaves of every layer but the top one. The
+	// top layer's tree index is always zero, since the digest gives only
+	// the tree index bits of the layers below it.
 	const xmssLeaves = 1 << sphxXMSSHeight
 	forsSig := sig[:forsSignatureSize]
 	nodes := parLeaves(
-		pkSeed, sphxFORSCount+sphxLayerCount*xmssLeaves, 1,
+		pkSeed, sphxFORSCount+(sphxLayerCount-1)*xmssLeaves, 1,
 		func(t *hasher, i int) node {
 			if i < sphxFORSCount {
 				f := uint32(i)
@@ -302,7 +306,10 @@ func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
 		// layer's bytes, so it lands in place.
 		t.wotsTWSign(layerSig[:0], &m, skSeed, j, trees[j], leaves[j])
 
-		xl := nodes[sphxFORSCount+int(j)*xmssLeaves:][:xmssLeaves]
+		xl := top
+		if j < sphxLayerCount-1 {
+			xl = nodes[sphxFORSCount+int(j)*xmssLeaves:][:xmssLeaves]
+		}
 		m = t.authPath(
 			layerSig[wotsTWChainsSize:], 0, sphxXMSSHeight, leaves[j],
 			func(i uint32) node { return xl[i] },
