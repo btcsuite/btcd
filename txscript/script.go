@@ -92,6 +92,12 @@ func IsPayToTaproot(script []byte) bool {
 	return isWitnessTaprootScript(script)
 }
 
+// IsPayToMerkleRoot returns true if the passed script is a standard BIP-360
+// pay-to-merkle-root (P2MR) script, and false otherwise.
+func IsPayToMerkleRoot(script []byte) bool {
+	return isWitnessP2MRScript(script)
+}
+
 // IsWitnessProgram returns true if the passed script is a valid witness
 // program which is encoded according to the passed witness program version. A
 // witness program must be a small integer (from 0-16), followed by 2-40 bytes
@@ -515,6 +521,10 @@ func getWitnessSigOps(pkScript []byte, witness wire.TxWitness) int {
 	// Taproot signature operations don't count towards the block-wide sig
 	// op limit, instead a distinct weight-based accounting method is used.
 	case TaprootWitnessVersion:
+		return 0
+
+	// The same holds for the tapscript leaves of BIP-360 P2MR outputs.
+	case P2MRWitnessVersion:
 		return 0
 	}
 

@@ -64,8 +64,9 @@ func encodeAddress(hash160 []byte, netID byte) string {
 	return base58.CheckEncode(hash160[:ripemd160.Size], netID)
 }
 
-// encodeSegWitAddress creates a bech32 (or bech32m for SegWit v1) encoded
-// address string representation from witness version and witness program.
+// encodeSegWitAddress creates a bech32 (or bech32m for SegWit v1 and v2)
+// encoded address string representation from witness version and witness
+// program.
 func encodeSegWitAddress(hrp string, witnessVersion byte, witnessProgram []byte) (string, error) {
 	// Group the address bytes into 5 bit groups, as this is what is used to
 	// encode each character in the address string.
@@ -85,7 +86,7 @@ func encodeSegWitAddress(hrp string, witnessVersion byte, witnessProgram []byte)
 	case 0:
 		bech, err = bech32.Encode(hrp, combined)
 
-	case 1:
+	case 1, 2:
 		bech, err = bech32.EncodeM(hrp, combined)
 
 	default:
@@ -172,14 +173,27 @@ func DecodeAddress(addr string, defaultNet *chaincfg.Params) (Address, error) {
 			}
 
 			// We currently only support P2WPKH and P2WSH, which is
-			// witness version 0 and P2TR which is witness version
-			// 1.
-			if witnessVer != 0 && witnessVer != 1 {
+			// witness version 0, P2TR which is witness version 1,
+			// and P2MR which is witness version 2.
+			if witnessVer > 2 {
 				return nil, UnsupportedWitnessVerError(witnessVer)
 			}
 
 			// The HRP is everything before the found '1'.
 			hrp := prefix[:len(prefix)-1]
+
+			// The only witness version 2 program we know is the
+			// 32-byte P2MR Merkle root. Other lengths are reserved
+			// for future upgrades.
+			if witnessVer == 2 {
+				if len(witnessProg) != 32 {
+					return nil, UnsupportedWitnessProgLenError(
+						len(witnessProg),
+					)
+				}
+
+				return newAddressP2MR(hrp, witnessProg)
+			}
 
 			switch len(witnessProg) {
 			case 2:
@@ -567,8 +581,8 @@ type AddressSegWit struct {
 	witnessProgram []byte
 }
 
-// EncodeAddress returns the bech32 (or bech32m for SegWit v1) string encoding
-// of an AddressSegWit.
+// EncodeAddress returns the bech32 (or bech32m for SegWit v1+) string
+// encoding of an AddressSegWit.
 //
 // NOTE: This method is part of the Address interface.
 func (a *AddressSegWit) EncodeAddress() string {
@@ -605,8 +619,8 @@ func (a *AddressSegWit) String() string {
 	return a.EncodeAddress()
 }
 
-// Hrp returns the human-readable part of the bech32 (or bech32m for SegWit v1)
-// encoded AddressSegWit.
+// Hrp returns the human-readable part of the bech32 (or bech32m for SegWit
+// v1+) encoded AddressSegWit.
 func (a *AddressSegWit) Hrp() string {
 	return a.hrp
 }
@@ -738,6 +752,44 @@ func newAddressTaproot(hrp string,
 			hrp:            strings.ToLower(hrp),
 			witnessVersion: 0x01,
 			witnessProgram: witnessProg,
+		},
+	}
+
+	return addr, nil
+}
+
+// AddressP2MR is an Address for a pay-to-merkle-root (P2MR) output. A P2MR
+// output is a witness version 2 output whose 32-byte witness program is the
+// Merkle root of a tapscript tree. It has no internal key and no key path
+// spend. See BIP 360 for further details.
+type AddressP2MR struct {
+	AddressSegWit
+}
+
+// NewAddressP2MR returns a new AddressP2MR for the given 32-byte script tree
+// Merkle root.
+func NewAddressP2MR(merkleRoot []byte,
+	net *chaincfg.Params) (*AddressP2MR, error) {
+
+	return newAddressP2MR(net.Bech32HRPSegwit, merkleRoot)
+}
+
+// newAddressP2MR is an internal helper function to create an AddressP2MR with
+// a known human-readable part, rather than looking it up through its
+// parameters.
+func newAddressP2MR(hrp string, merkleRoot []byte) (*AddressP2MR, error) {
+	// Check for valid program length for witness version 2, which is 32
+	// for P2MR.
+	if len(merkleRoot) != 32 {
+		return nil, errors.New("witness program must be 32 bytes for " +
+			"p2mr")
+	}
+
+	addr := &AddressP2MR{
+		AddressSegWit{
+			hrp:            strings.ToLower(hrp),
+			witnessVersion: 0x02,
+			witnessProgram: merkleRoot,
 		},
 	}
 

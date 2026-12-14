@@ -86,6 +86,21 @@ func newAddressTaproot(scriptHash []byte) address.Address {
 	return addr
 }
 
+// newAddressP2MR returns a new mainnet address.AddressP2MR from the provided
+// Merkle root.  It panics if an error occurs.  This is only used in the tests
+// as a helper since the only way it can fail is if there is an error in the
+// test source code.
+func newAddressP2MR(merkleRoot []byte) address.Address {
+	addr, err := address.NewAddressP2MR(
+		merkleRoot, &chaincfg.MainNetParams,
+	)
+	if err != nil {
+		panic("invalid merkle root in test source")
+	}
+
+	return addr
+}
+
 // TestExtractPkScriptAddrs ensures that extracting the type, addresses, and
 // number of required signatures from PkScripts works as intended.
 func TestExtractPkScriptAddrs(t *testing.T) {
@@ -335,6 +350,26 @@ func TestExtractPkScriptAddrs(t *testing.T) {
 					"37f8b046e389b636766bdc7d1f676f8"))},
 			reqSigs: 1,
 			class:   WitnessV1TaprootTy,
+		},
+		{
+			// BIP-360 vector p2mr_single_leaf_script_tree.
+			name: "v2 p2mr pay-to-merkle-root",
+			script: hexToBytes("5220c525714a7f49c28aedbbba78c00593" +
+				"1a81c234b2f6c99a73e4d06082adc8bf2b"),
+			addrs: []address.Address{newAddressP2MR(
+				hexToBytes("c525714a7f49c28aedbbba78c005931a81" +
+					"c234b2f6c99a73e4d06082adc8bf2b"))},
+			reqSigs: 1,
+			class:   WitnessV2P2MRTy,
+		},
+		{
+			// Witness version 2 with a 20-byte program is not P2MR.
+			name: "v2 20-byte witness program",
+			script: hexToBytes("52141d0f172a0ecb48aee1be1f2687d296" +
+				"3ae33f71a1"),
+			addrs:   nil,
+			reqSigs: 0,
+			class:   NonStandardTy,
 		},
 		{
 			name: "1 of 3 multisig with invalid pubkeys 2",
@@ -674,6 +709,13 @@ func TestPayToAddrScript(t *testing.T) {
 			err)
 	}
 
+	p2mr, err := address.NewAddressP2MR(hexToBytes("c525714a7f49c28aedbbba78c"+
+		"005931a81c234b2f6c99a73e4d06082adc8bf2b"), &chaincfg.MainNetParams)
+	if err != nil {
+		t.Fatalf("Unable to create p2mr address: %v",
+			err)
+	}
+
 	p2wpkh, err := address.NewAddressWitnessPubKeyHash(hexToBytes("748e50366adb8"+
 		"ae4b0255e406a28f99d24b73cbc"), &chaincfg.MainNetParams)
 	if err != nil {
@@ -741,6 +783,13 @@ func TestPayToAddrScript(t *testing.T) {
 				"fe96497eb51b440e75232709",
 			nil,
 		},
+		// pay-to-merkle-root address on mainnet.
+		{
+			p2mr,
+			"OP_2 DATA_32 0xc525714a7f49c28aedbbba78c005931a81c234b2" +
+				"f6c99a73e4d06082adc8bf2b",
+			nil,
+		},
 		// pay-to-witness-pubkey-hash address on mainnet.
 		{
 			p2wpkh,
@@ -755,6 +804,7 @@ func TestPayToAddrScript(t *testing.T) {
 		{(*address.AddressWitnessPubKeyHash)(nil), "", errUnsupportedAddress},
 		{(*address.AddressWitnessScriptHash)(nil), "", errUnsupportedAddress},
 		{(*address.AddressTaproot)(nil), "", errUnsupportedAddress},
+		{(*address.AddressP2MR)(nil), "", errUnsupportedAddress},
 
 		// Unsupported address type.
 		{&bogusAddress{}, "", errUnsupportedAddress},
@@ -1108,6 +1158,37 @@ var scriptClassTests = []struct {
 		script: "0 DATA_32 0x9f96ade4b41d5433f4eda31e1738ec2b36f6e7d1420d94a6af99801a88f7f7ff",
 		class:  WitnessV0ScriptHashTy,
 	},
+	{
+		// A BIP-360 pay to merkle root pk script.
+		name:   "Pay To Merkle Root",
+		script: "2 DATA_32 0xc525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+		class:  WitnessV2P2MRTy,
+	},
+	{
+		// Witness version 2 with a 31-byte program.
+		name:   "witness v2 31-byte program",
+		script: "2 DATA_31 0xc525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf",
+		class:  NonStandardTy,
+	},
+	{
+		// Witness version 2 with a 33-byte program.
+		name:   "witness v2 33-byte program",
+		script: "2 DATA_33 0xc525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b00",
+		class:  NonStandardTy,
+	},
+	{
+		// A non-minimal push of the 32-byte program is not a witness
+		// program.
+		name:   "witness v2 non-minimal push",
+		script: "2 PUSHDATA1 0x20 0xc525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+		class:  NonStandardTy,
+	},
+	{
+		// Witness version 3 with a 32-byte program.
+		name:   "witness v3 32-byte program",
+		script: "3 DATA_32 0xc525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+		class:  NonStandardTy,
+	},
 }
 
 // TestScriptClass ensures all the scripts in scriptClassTests have the expected
@@ -1175,6 +1256,11 @@ func TestStringifyClass(t *testing.T) {
 			name:     "nulldataty",
 			class:    NullDataTy,
 			stringed: "nulldata",
+		},
+		{
+			name:     "witnessv2p2mr",
+			class:    WitnessV2P2MRTy,
+			stringed: "witness_v2_p2mr",
 		},
 		{
 			name:     "broken",

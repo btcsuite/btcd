@@ -1,0 +1,386 @@
+{
+  "version": 1,
+  "test_vectors": [
+    {
+      "id": "btcd_p2mr_compact_size_fd",
+      "objective": "Leaf scripts of 252, 253 and 300 bytes: the script length in the TapLeaf hash takes 1, then 3 bytes (CompactSize 0xfd prefix).",
+      "given": {
+        "scriptTree": [
+          {
+            "id": 0,
+            "script": "4cf8abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab7551",
+            "leafVersion": 192
+          },
+          [
+            {
+              "id": 1,
+              "script": "4cf9ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab7551",
+              "leafVersion": 192
+            },
+            {
+              "id": 2,
+              "script": "4d2801abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab7551",
+              "leafVersion": 192
+            }
+          ]
+        ]
+      },
+      "intermediary": {
+        "leafHashes": [
+          "7084507e9ff6d2643173dbbfcc0041c24f0ac9ff93e8364a24f5ff8c3e77a581",
+          "9c467d1eb0c1a1523e7d1dc94b587977c3f30912a08dd705a4ba96d0fd624a83",
+          "71fcc37d2b35b33d6a2348fc03ad043dae6b6a73c895c4f3501efe24c1504bcb"
+        ],
+        "merkleRoot": "602a8dd8d11c296b5fc50a47fec1570a44b1ef5cce6529a6c244c55741c9be0f"
+      },
+      "expected": {
+        "scriptPubKey": "5220602a8dd8d11c296b5fc50a47fec1570a44b1ef5cce6529a6c244c55741c9be0f",
+        "bip350Address": "bc1zvq4gmkx3rs5kkh79pfrlas2hpfztrm6ueejjnfkzgnz4wswfhc8srl0wqq",
+        "scriptPathControlBlocks": [
+          "c15c382a9b0db2334016cdef7c2d34dfeb052d3d522dce5f3c9ed4d95dcdbecc2c",
+          "c171fcc37d2b35b33d6a2348fc03ad043dae6b6a73c895c4f3501efe24c1504bcb7084507e9ff6d2643173dbbfcc0041c24f0ac9ff93e8364a24f5ff8c3e77a581",
+          "c19c467d1eb0c1a1523e7d1dc94b587977c3f30912a08dd705a4ba96d0fd624a837084507e9ff6d2643173dbbfcc0041c24f0ac9ff93e8364a24f5ff8c3e77a581"
+        ]
+      }
+    },
+    {
+      "id": "btcd_p2mr_unbalanced_depth_16",
+      "objective": "An unbalanced tree with leaves at every depth from 1 to 16: control blocks of 33 to 513 bytes.",
+      "given": {
+        "scriptTree": [
+          {
+            "id": 0,
+            "script": "07636861696e20307551",
+            "leafVersion": 192
+          },
+          [
+            {
+              "id": 1,
+              "script": "07636861696e20317551",
+              "leafVersion": 192
+            },
+            [
+              {
+                "id": 2,
+                "script": "07636861696e20327551",
+                "leafVersion": 192
+              },
+              [
+                {
+                  "id": 3,
+                  "script": "07636861696e20337551",
+                  "leafVersion": 192
+                },
+                [
+                  {
+                    "id": 4,
+                    "script": "07636861696e20347551",
+                    "leafVersion": 192
+                  },
+                  [
+                    {
+                      "id": 5,
+                      "script": "07636861696e20357551",
+                      "leafVersion": 192
+                    },
+                    [
+                      {
+                        "id": 6,
+                        "script": "07636861696e20367551",
+                        "leafVersion": 192
+                      },
+                      [
+                        {
+                          "id": 7,
+                          "script": "07636861696e20377551",
+                          "leafVersion": 192
+                        },
+                        [
+                          {
+                            "id": 8,
+                            "script": "07636861696e20387551",
+                            "leafVersion": 192
+                          },
+                          [
+                            {
+                              "id": 9,
+                              "script": "07636861696e20397551",
+                              "leafVersion": 192
+                            },
+                            [
+                              {
+                                "id": 10,
+                                "script": "08636861696e2031307551",
+                                "leafVersion": 192
+                              },
+                              [
+                                {
+                                  "id": 11,
+                                  "script": "08636861696e2031317551",
+                                  "leafVersion": 192
+                                },
+                                [
+                                  {
+                                    "id": 12,
+                                    "script": "08636861696e2031327551",
+                                    "leafVersion": 192
+                                  },
+                                  [
+                                    {
+                                      "id": 13,
+                                      "script": "08636861696e2031337551",
+                                      "leafVersion": 192
+                                    },
+                                    [
+                                      {
+                                        "id": 14,
+                                        "script": "08636861696e2031347551",
+                                        "leafVersion": 192
+                                      },
+                                      [
+                                        {
+                                          "id": 15,
+                                          "script": "08636861696e2031357551",
+                                          "leafVersion": 192
+                                        },
+                                        {
+                                          "id": 16,
+                                          "script": "08636861696e2031367551",
+                                          "leafVersion": 192
+                                        }
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      },
+      "intermediary": {
+        "leafHashes": [
+          "4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e",
+          "dcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a",
+          "ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60af",
+          "e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96",
+          "18a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747",
+          "6a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d1593",
+          "eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca8",
+          "5c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908",
+          "18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd21060",
+          "f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d",
+          "42329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014",
+          "5c774f1617a80f708f0f1cb36afb39b4fae74e1987bf4e02316ce5dd447f2eb3",
+          "e1fa017ebc418bc3d15d2dcf0bb57434f66539530dee3943ccf4e07d25d399ff",
+          "feb2895d1e102337a8036abf4747453a3b4ded8e5b3718e56a978472fa602765",
+          "57bbd0dd86774f326140186c4e37156990d19929a106a6f51b3ac9fb99c45ad1",
+          "b25e5645faafbee24ee1378b58dbb55468b536742e6ed28added515bb5a30502"
+        ],
+        "merkleRoot": "0c16fd89cbed9c9166d11d95903f5f1054a1f781feeea039a51721dbbce087bf"
+      },
+      "expected": {
+        "scriptPubKey": "52200c16fd89cbed9c9166d11d95903f5f1054a1f781feeea039a51721dbbce087bf",
+        "bip350Address": "bc1zpst0mzwtakwfzek3rk2eq06lzp22rauplmh2qwd9zusah08qs7lsq76790",
+        "scriptPathControlBlocks": [
+          "c16a54906baac81eac176e08c0488e4379d67e4c7cd74ec68c2fe4067188801553",
+          "c1992c8e1f7ba705679585fb3caf80bf037cfc489bcab6a7818eb53b9f5a77fefd4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c135a3e0998743ddb9168adbf89926bb63a9a23b3951f1889bef64b564ea29ec2546b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1ec6501ef0eadd7c9be0a5f9c081c7604d0e9d63b1c26b7a9364ce2820e25ed75dcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c17f4dc6f7c036518f93f4a0a6a1ceb52b365b4c807f0683c0a1c9b4aba5cbdaf7ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c18903924f584e9cb7a8a2c2c1ddf839b50f94ad61f40d3a57823f394541bda055e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c11b111c826e87443a68db0643f6f00c306e7172cac0b7ac9cebcad832c520a67d18a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1260a6935a7d70ffd3931dfdd006590732714e2cf66faa994907e6826445894a96a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1ee8bc906659e46a55c913849835149fd086ac2c34dca03c19410ff0e4e2f1187eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c194f175c5c2d53205dcba0580f3fcc6eceac44216e150974fc15a4ae831bbdc7c5c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c13b3b6de88e9a03c42af9c35444f5783a2a043f128fadabac7dbbd1c7266e8d0718a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c191301eb2e61d96645f7bcf54046d8bfcabeb37921bd19b97098ed87f5a34bb34f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c17c117f3dd68b0192cc7969da1c351e28f4d309d8f7bcbe3ec2f809c9abbb669d42329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1a39f39c8fc449c2fd4a5bfee9b4eaf60805c7bb9afa54ffa1f441118c50744245c774f1617a80f708f0f1cb36afb39b4fae74e1987bf4e02316ce5dd447f2eb342329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1ed04609b05928dc1d2a83da24cd8c0de7431877f777f252c365d9fd7c5ec8571e1fa017ebc418bc3d15d2dcf0bb57434f66539530dee3943ccf4e07d25d399ff5c774f1617a80f708f0f1cb36afb39b4fae74e1987bf4e02316ce5dd447f2eb342329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c1b25e5645faafbee24ee1378b58dbb55468b536742e6ed28added515bb5a30502feb2895d1e102337a8036abf4747453a3b4ded8e5b3718e56a978472fa602765e1fa017ebc418bc3d15d2dcf0bb57434f66539530dee3943ccf4e07d25d399ff5c774f1617a80f708f0f1cb36afb39b4fae74e1987bf4e02316ce5dd447f2eb342329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15",
+          "c157bbd0dd86774f326140186c4e37156990d19929a106a6f51b3ac9fb99c45ad1feb2895d1e102337a8036abf4747453a3b4ded8e5b3718e56a978472fa602765e1fa017ebc418bc3d15d2dcf0bb57434f66539530dee3943ccf4e07d25d399ff5c774f1617a80f708f0f1cb36afb39b4fae74e1987bf4e02316ce5dd447f2eb342329e64b654916f0fa9001ed75d38611dd0e179fb0c2a458f1e77040e5ed014f34ec692a236492f36e4afefba9878657ee29006f6e040c034f6dadfdd35df3d18a4672ba78f1d80b080e65c977f71fa351c6b5d380238d81dfb740bccd210605c966ac71f0afedf28174cbbde091279c58833394c8935f75dcaff79958ea908eb8562fda5363d01041edc764bf211401f0947b3d359a55753b156d207ecfca86a6b68bca7e05086c1ae3b3005bb6b4c36bbdfdae2b0bf105961dcd9683d159318a7875be90f82b5cc6fb82ab09106b8abed264be20e8aaed62c705ffffec747e1cb26ee69209d3aa573707000f2382682d4fd632733e98c541e0ab7fa73eb96ae8977d2c651e3e8eb18dedf1c67a0238b1dd8c144c4e7bb2c9ce4f40f1f60afdcbfe001a3a105b928e8f82f541dca557ef4a6fc5e3c01604b9c6eb671efbd5a46b2df1ccbfbc89f3fe1a812cbed548794a21b9fd2e53c538a9d0e129f2c1f1e4578ed93505074fb90d8a6fa8ca3f5e530df6bbad88bc6e3e6b403b068562f15"
+        ]
+      }
+    },
+    {
+      "id": "btcd_p2mr_assemble_six_leaves",
+      "objective": "The shape btcd's AssembleTaprootScriptTree gives six leaves, in which the last pair ends up on the left of the root.",
+      "given": {
+        "scriptTree": [
+          [
+            {
+              "id": 0,
+              "script": "066c65616620347551",
+              "leafVersion": 192
+            },
+            {
+              "id": 1,
+              "script": "066c65616620357551",
+              "leafVersion": 192
+            }
+          ],
+          [
+            [
+              {
+                "id": 2,
+                "script": "066c65616620307551",
+                "leafVersion": 192
+              },
+              {
+                "id": 3,
+                "script": "066c65616620317551",
+                "leafVersion": 192
+              }
+            ],
+            [
+              {
+                "id": 4,
+                "script": "066c65616620327551",
+                "leafVersion": 192
+              },
+              {
+                "id": 5,
+                "script": "066c65616620337551",
+                "leafVersion": 192
+              }
+            ]
+          ]
+        ]
+      },
+      "intermediary": {
+        "leafHashes": [
+          "1bcac7f4454955fcd7df97c70d6c3fb5109d9f347bacdddc0e32bdd29ebe6939",
+          "497bc630cea0869f2c67299b0baebf82944fa5bc3c4b3636e8a4c7742d607bf6",
+          "6749930d8658ee3d9fca2f5f26decd388a1087bc7102f328eedb4784487ae295",
+          "41a7b12003ef5d910f27ea8678c575cc1ebbfaf35b98daf2139dec684abdf236",
+          "0f653bdf5eddaba0e485014f9faa715402e5b3441624e279168fc0b958ab8d0c",
+          "52b3ff6046fd5da6fecab513d528a02dd3dcbe256d9c358d2ff4a1ea987f9f3e"
+        ],
+        "merkleRoot": "1f1e37cf1b8a58927f2110b5b81ecd82867320460d19dad6c548a9fc8b90c241"
+      },
+      "expected": {
+        "scriptPubKey": "52201f1e37cf1b8a58927f2110b5b81ecd82867320460d19dad6c548a9fc8b90c241",
+        "bip350Address": "bc1zru0r0ncm3fvfylepzz6ms8kds2r8xgzxp5va44k9fz5lezuscfqs3q0e25",
+        "scriptPathControlBlocks": [
+          "c1497bc630cea0869f2c67299b0baebf82944fa5bc3c4b3636e8a4c7742d607bf6a432728cd9643cc75f9b1397d61976edb4b0b5848e2d3953cda180beb8957833",
+          "c11bcac7f4454955fcd7df97c70d6c3fb5109d9f347bacdddc0e32bdd29ebe6939a432728cd9643cc75f9b1397d61976edb4b0b5848e2d3953cda180beb8957833",
+          "c141a7b12003ef5d910f27ea8678c575cc1ebbfaf35b98daf2139dec684abdf236705cd48c0c99fd6e26e8b0dd695c0cc5d7d1ae03c564aa894ca6ad992f67e843d114bb6e211c8c6e493a1e2e7b4986c90497fdb14193b0cf20b59c72055f591b",
+          "c16749930d8658ee3d9fca2f5f26decd388a1087bc7102f328eedb4784487ae295705cd48c0c99fd6e26e8b0dd695c0cc5d7d1ae03c564aa894ca6ad992f67e843d114bb6e211c8c6e493a1e2e7b4986c90497fdb14193b0cf20b59c72055f591b",
+          "c152b3ff6046fd5da6fecab513d528a02dd3dcbe256d9c358d2ff4a1ea987f9f3e0d1c2c447404b47efa55d73402f1e9911954fd20aa67d6831cec60ed196cfcccd114bb6e211c8c6e493a1e2e7b4986c90497fdb14193b0cf20b59c72055f591b",
+          "c10f653bdf5eddaba0e485014f9faa715402e5b3441624e279168fc0b958ab8d0c0d1c2c447404b47efa55d73402f1e9911954fd20aa67d6831cec60ed196cfcccd114bb6e211c8c6e493a1e2e7b4986c90497fdb14193b0cf20b59c72055f591b"
+        ]
+      }
+    },
+    {
+      "id": "btcd_p2mr_duplicate_leaves_different_depths",
+      "objective": "The same leaf at depths 1, 2 and 3: each copy has its own control block.",
+      "given": {
+        "scriptTree": [
+          {
+            "id": 0,
+            "script": "01617551",
+            "leafVersion": 192
+          },
+          [
+            {
+              "id": 1,
+              "script": "01627551",
+              "leafVersion": 192
+            },
+            [
+              {
+                "id": 2,
+                "script": "01617551",
+                "leafVersion": 192
+              },
+              {
+                "id": 3,
+                "script": "01617551",
+                "leafVersion": 192
+              }
+            ]
+          ]
+        ]
+      },
+      "intermediary": {
+        "leafHashes": [
+          "b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97",
+          "f35079c742d94136b585906d1fc6c24414866d8c446150395d6569bbdf503d30",
+          "b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97",
+          "b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97"
+        ],
+        "merkleRoot": "bbaa89ce917dc208c41e6268c6d5b56a793d5e812f602bb845feb564c1e7c8a2"
+      },
+      "expected": {
+        "scriptPubKey": "5220bbaa89ce917dc208c41e6268c6d5b56a793d5e812f602bb845feb564c1e7c8a2",
+        "bip350Address": "bc1zhw4gnn530hpq33q7vf5vd4d4dfun6h5p9aszhwz9l66kfs08ez3q5lsrp3",
+        "scriptPathControlBlocks": [
+          "c1f7499e511f805d0e37e4ca089cb7861870b0a3753562eea130788c81984ef737",
+          "c1a7430bb1bfaa885aa5e657b87c140c2ad2cb4b45ec35a816ba7f7da0faa6c105b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97",
+          "c1b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97f35079c742d94136b585906d1fc6c24414866d8c446150395d6569bbdf503d30b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97",
+          "c1b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97f35079c742d94136b585906d1fc6c24414866d8c446150395d6569bbdf503d30b4c55d1dc50acb689735161876ed1806dce85cb041c7d778da8a52e5e3244a97"
+        ]
+      }
+    },
+    {
+      "id": "btcd_p2mr_leaf_version_0x50",
+      "objective": "Leaf version 0x50, which BIP 341 forbids for taproot because its control byte could start with the annex tag 0x50. A P2MR control byte always has its low bit set (0x51), so there is no ambiguity. Plus leaf versions 0x66 and 0xfe.",
+      "given": {
+        "scriptTree": [
+          [
+            {
+              "id": 0,
+              "script": "037635307551",
+              "leafVersion": 80
+            },
+            {
+              "id": 1,
+              "script": "037636367551",
+              "leafVersion": 102
+            }
+          ],
+          [
+            {
+              "id": 2,
+              "script": "037666657551",
+              "leafVersion": 254
+            },
+            {
+              "id": 3,
+              "script": "037663307551",
+              "leafVersion": 192
+            }
+          ]
+        ]
+      },
+      "intermediary": {
+        "leafHashes": [
+          "1e4bf00cdbc42a90b5450a59a18a128f60ce43cacd43930bf7f92611c094bf8d",
+          "36bb20076e58e53860b91b70d7f843ac1501842c712c845ef33ca95224af5a09",
+          "896c009c3d7e25bb5602b49d032e95e113605fe9b60a88dbc54d6e2b194ac205",
+          "a2d1b96f5a5403db4feb77804587471bc03bc16106780864e81b4213df32d3b3"
+        ],
+        "merkleRoot": "2d0732785b9226042e14342a3ed30f05da9a1742bb38f4753a200067c2e6cfe4"
+      },
+      "expected": {
+        "scriptPubKey": "52202d0732785b9226042e14342a3ed30f05da9a1742bb38f4753a200067c2e6cfe4",
+        "bip350Address": "bc1z95rny7zmjgnqgts5xs4ra5c0qhdf596zhvu0gaf6yqqx0shxeljqhwzj3d",
+        "scriptPathControlBlocks": [
+          "5136bb20076e58e53860b91b70d7f843ac1501842c712c845ef33ca95224af5a09ef88e7f74363de984075559666506932568b57ff3e66ec2377bf77e2016da4fc",
+          "671e4bf00cdbc42a90b5450a59a18a128f60ce43cacd43930bf7f92611c094bf8def88e7f74363de984075559666506932568b57ff3e66ec2377bf77e2016da4fc",
+          "ffa2d1b96f5a5403db4feb77804587471bc03bc16106780864e81b4213df32d3b343460d3c48601d2a9c4000db255bd3759328c6c1f5eb8611300953d08f702e9c",
+          "c1896c009c3d7e25bb5602b49d032e95e113605fe9b60a88dbc54d6e2b194ac20543460d3c48601d2a9c4000db255bd3759328c6c1f5eb8611300953d08f702e9c"
+        ]
+      }
+    }
+  ]
+}

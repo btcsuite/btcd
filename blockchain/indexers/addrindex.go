@@ -69,6 +69,12 @@ const (
 	// related to the segwit v1 that are encoded in the bech32m format.
 	addrKeyTypeTaprootPubKey = 4
 
+	// addrKeyTypeP2MR is the address type in an address key that
+	// represents a BIP-360 pay-to-merkle-root address. A P2MR witness
+	// program is a 32-byte Merkle root, which could equal the 32-byte key
+	// of a taproot output, so it needs a type of its own.
+	addrKeyTypeP2MR = 5
+
 	// Size of a transaction entry.  It consists of 4 bytes block id + 4
 	// bytes offset + 4 bytes length.
 	txEntrySize = 4 + 4 + 4
@@ -587,6 +593,15 @@ func addrToKey(addr address.Address) ([addrKeySize]byte, error) {
 		// Taproot outputs are actually just the 32-byte public key.
 		// Similar to the P2WSH outputs, we'll map these to 20-bytes
 		// via the hash160.
+		copy(result[1:], address.Hash160(addr.ScriptAddress()))
+		return result, nil
+
+	case *address.AddressP2MR:
+		var result [addrKeySize]byte
+		result[0] = addrKeyTypeP2MR
+
+		// P2MR outputs commit to a 32-byte Merkle root. As with P2WSH
+		// and taproot, we map it to 20 bytes via the hash160.
 		copy(result[1:], address.Hash160(addr.ScriptAddress()))
 		return result, nil
 	}

@@ -166,12 +166,23 @@ const (
 	// to always be active.
 	DeploymentTestDummyAlwaysActive
 
+	// DeploymentP2MR defines the rule change deployment ID for BIP-360
+	// pay-to-merkle-root (P2MR) outputs. BIP-360 does not define a
+	// deployment yet, so on the public networks it is defined but never
+	// starts; on regtest and simnet it is always active, for testing.
+	DeploymentP2MR
+
 	// NOTE: DefinedDeployments must always come last since it is used to
 	// determine how many defined deployments there currently are.
 
 	// DefinedDeployments is the number of currently defined deployments.
 	DefinedDeployments
 )
+
+// p2mrNeverStarts is the start time of the P2MR deployment on the public
+// networks. BIP-360 does not define activation parameters, so the deployment
+// stays in the defined state: the median time past never reaches it.
+var p2mrNeverStarts = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
 // Params defines a Bitcoin network by its parameters.  These parameters may be
 // used by Bitcoin applications to differentiate networks as well as addresses
@@ -429,6 +440,15 @@ var MainNetParams = Params{
 				time.Unix(1510704000, 0), // November 15, 2017 UTC.
 			),
 		},
+		DeploymentP2MR: {
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				p2mrNeverStarts, // No activation defined.
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires.
+			),
+		},
 		DeploymentTaproot: {
 			BitNumber: 2,
 			DeploymentStarter: NewMedianTimeDeploymentStarter(
@@ -544,6 +564,16 @@ var RegressionNetParams = Params{
 		},
 		DeploymentSegwit: {
 			BitNumber: 1,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires.
+			),
+			AlwaysActiveHeight: 1,
+		},
+		DeploymentP2MR: {
+			BitNumber: 3,
 			DeploymentStarter: NewMedianTimeDeploymentStarter(
 				time.Time{}, // Always available for vote
 			),
@@ -699,6 +729,15 @@ var TestNet3Params = Params{
 				time.Unix(1493596800, 0), // May 1, 2017 UTC.
 			),
 		},
+		DeploymentP2MR: {
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				p2mrNeverStarts, // No activation defined.
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires.
+			),
+		},
 		DeploymentTaproot: {
 			BitNumber: 2,
 			DeploymentStarter: NewMedianTimeDeploymentStarter(
@@ -823,6 +862,15 @@ var TestNet4Params = Params{
 			),
 			AlwaysActiveHeight: 1,
 		},
+		DeploymentP2MR: {
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				p2mrNeverStarts, // No activation defined.
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires.
+			),
+		},
 		DeploymentTaproot: {
 			BitNumber: 2,
 			DeploymentStarter: NewMedianTimeDeploymentStarter(
@@ -936,6 +984,16 @@ var SimNetParams = Params{
 			DeploymentEnder: NewMedianTimeDeploymentEnder(
 				time.Time{}, // Never expires.
 			),
+		},
+		DeploymentP2MR: {
+			BitNumber: 3,
+			DeploymentStarter: NewMedianTimeDeploymentStarter(
+				time.Time{}, // Always available for vote
+			),
+			DeploymentEnder: NewMedianTimeDeploymentEnder(
+				time.Time{}, // Never expires.
+			),
+			AlwaysActiveHeight: 1,
 		},
 		DeploymentTaproot: {
 			BitNumber: 2,
@@ -1083,6 +1141,15 @@ func CustomSignetParams(challenge []byte, dnsSeeds []DNSSeed) Params {
 				),
 				DeploymentEnder: NewMedianTimeDeploymentEnder(
 					time.Time{}, // Never expires
+				),
+			},
+			DeploymentP2MR: {
+				BitNumber: 3,
+				DeploymentStarter: NewMedianTimeDeploymentStarter(
+					p2mrNeverStarts, // No activation defined.
+				),
+				DeploymentEnder: NewMedianTimeDeploymentEnder(
+					time.Time{}, // Never expires.
 				),
 			},
 			DeploymentTaproot: {

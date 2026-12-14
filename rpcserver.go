@@ -1192,6 +1192,36 @@ func handleGetBlock(s *rpcServer, cmd interface{}, closeChan <-chan struct{}) (i
 	return blockReply, nil
 }
 
+// deploymentForkName returns the name getblockchaininfo reports for a BIP0009
+// deployment, and false for an unknown deployment ID.
+func deploymentForkName(deployment int) (string, bool) {
+	switch deployment {
+	case chaincfg.DeploymentTestDummy:
+		return "dummy", true
+
+	case chaincfg.DeploymentTestDummyMinActivation:
+		return "dummy-min-activation", true
+
+	case chaincfg.DeploymentTestDummyAlwaysActive:
+		return "dummy-always-active", true
+
+	case chaincfg.DeploymentCSV:
+		return "csv", true
+
+	case chaincfg.DeploymentSegwit:
+		return "segwit", true
+
+	case chaincfg.DeploymentTaproot:
+		return "taproot", true
+
+	case chaincfg.DeploymentP2MR:
+		return "p2mr", true
+
+	default:
+		return "", false
+	}
+}
+
 // softForkStatus converts a ThresholdState state into a human readable string
 // corresponding to the particular state.
 func softForkStatus(state blockchain.ThresholdState) (string, error) {
@@ -1271,27 +1301,8 @@ func handleGetBlockChainInfo(s *rpcServer, cmd interface{}, closeChan <-chan str
 	for deployment, deploymentDetails := range params.Deployments {
 		// Map the integer deployment ID into a human readable
 		// fork-name.
-		var forkName string
-		switch deployment {
-		case chaincfg.DeploymentTestDummy:
-			forkName = "dummy"
-
-		case chaincfg.DeploymentTestDummyMinActivation:
-			forkName = "dummy-min-activation"
-
-		case chaincfg.DeploymentTestDummyAlwaysActive:
-			forkName = "dummy-always-active"
-
-		case chaincfg.DeploymentCSV:
-			forkName = "csv"
-
-		case chaincfg.DeploymentSegwit:
-			forkName = "segwit"
-
-		case chaincfg.DeploymentTaproot:
-			forkName = "taproot"
-
-		default:
+		forkName, ok := deploymentForkName(deployment)
+		if !ok {
 			return nil, &btcjson.RPCError{
 				Code: btcjson.ErrRPCInternal.Code,
 				Message: fmt.Sprintf("Unknown deployment %v "+
