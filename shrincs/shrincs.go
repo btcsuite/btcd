@@ -88,9 +88,19 @@ type PrivateKey struct {
 
 // GenerateKey derives a key pair from a 48-byte seed, which must come from a
 // cryptographically secure random source, and the layout of its FXMSS tree.
-// The cost grows with the number of leaves in the layout.
+// The cost grows with the number of leaves in the layout. The key can sign
+// on both paths; GenerateStatefulKey and GenerateStatelessKey make keys
+// with one path disabled.
 func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	error) {
+
+	return generateKey(seed, tree, ModeBoth, opts)
+}
+
+// generateKey derives a key of the given mode. A disabled path keeps the
+// disabled root, and its half of the key is never computed.
+func generateKey(seed []byte, tree Tree, mode Mode,
+	opts []KeyOption) (*PrivateKey, error) {
 
 	var o keyOptions
 	for _, opt := range opts {
@@ -102,12 +112,17 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 	}
 
 	sk := PrivateKey{tree: tree}
-	copy(sk.skSeed[:], seed[0:16])
+	sk.skSeed = modeSeed(seed[0:16], mode)
 	copy(sk.skPRF[:], seed[16:32])
 	copy(sk.pub.pkSeed[:], seed[32:48])
 	sk.leaf = newLeafSecret(&sk.skSeed, &sk.tree)
 
-	sk.pub.slRoot = slRoot(&sk.pub.pkSeed, sk.topLayerLeaves())
+	if mode == ModeStatelessOnly {
+		sk.pub.slRoot = slRoot(&sk.pub.pkSeed, sk.topLayerLeaves())
+		sk.pub.sfRoot = disabledRoot
+
+		return &sk, nil
+	}
 
 	// Building the node cache computes the stateful root on the way, so
 	// a cached key never computes the tree twice.
@@ -120,12 +135,18 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 		}
 		sk.pub.sfRoot = c.root
 		sk.cache = c
-
-		return &sk, nil
+	} else {
+		t := newHasher(&sk.pub.pkSeed)
+		sk.pub.sfRoot = t.fxmssNode(
+			&sk.pub.pkSeed, &sk.leaf, &sk.tree, 0, 0,
+		)
 	}
 
-	t := newHasher(&sk.pub.pkSeed)
-	sk.pub.sfRoot = t.fxmssNode(&sk.pub.pkSeed, &sk.leaf, &sk.tree, 0, 0)
+	if mode == ModeStatefulOnly {
+		sk.pub.slRoot = disabledRoot
+	} else {
+		sk.pub.slRoot = slRoot(&sk.pub.pkSeed, sk.topLayerLeaves())
+	}
 
 	return &sk, nil
 }
@@ -135,7 +156,9 @@ func GenerateKey(seed []byte, tree Tree, opts ...KeyOption) (*PrivateKey,
 // Join has the flag ShapeCustom in its structure bytes and the encoding of
 // its tree after the 82nd byte. ParsePrivateKey rejects a key whose layout
 // is invalid, and one whose structure bytes disagree with its tree. It does
-// not recompute the roots, so it trusts the key to be self-consistent.
+// not recompute the roots, so it trusts the key to be self-consistent. The
+// key's mode is read from its public key, as PublicKey.Mode does, so a key
+// with a path disabled needs no extra bytes.
 func ParsePrivateKey(b []byte) (*PrivateKey, error) {
 	if len(b) < PrivateKeySize {
 		return nil, ErrInvalidKeySize
@@ -207,6 +230,11 @@ func (sk *PrivateKey) Tree() Tree {
 	return sk.tree
 }
 
+// Mode returns which paths sk can sign with.
+func (sk *PrivateKey) Mode() Mode {
+	return sk.pub.Mode()
+}
+
 // Structure returns the two structure bytes of the serialized key.
 func (sk *PrivateKey) Structure() Structure {
 	return sk.tree.Structure()
@@ -223,7 +251,8 @@ type SignOption func(*signOptions)
 
 // WithStateCounter requests a stateful signature using state counter ctr,
 // the number of stateful signatures the key has issued so far. If ctr
-// selects no leaf, Sign falls back to a stateless signature.
+// selects no leaf, Sign falls back to a stateless signature, or fails with
+// ErrStatelessDisabled for a stateful-only key.
 //
 // Signing two different messages with the same counter lets anyone forge
 // signatures. The caller must persist the incremented counter before
@@ -252,7 +281,9 @@ func contextPrefix(ctx []byte) []byte {
 
 // Sign signs msg under context ctx. With WithStateCounter it produces a
 // compact stateful signature when the counter selects a leaf, and otherwise
-// a StatelessSignatureSize-byte stateless signature.
+// a StatelessSignatureSize-byte stateless signature. A key with a path
+// disabled never signs on it: Sign fails with ErrStatelessDisabled or
+// ErrStatefulDisabled instead.
 func (sk *PrivateKey) Sign(msg, ctx []byte, opts ...SignOption) ([]byte,
 	error) {
 
@@ -265,10 +296,18 @@ func (sk *PrivateKey) Sign(msg, ctx []byte, opts ...SignOption) ([]byte,
 		opt(&o)
 	}
 
+	mode := sk.Mode()
 	if o.stateCtr != nil {
+		if mode == ModeStatelessOnly {
+			return nil, ErrStatefulDisabled
+		}
 		if leaf, ok := sk.tree.Leaf(*o.stateCtr); ok {
 			return sk.signStateful(msg, ctx, leaf)
 		}
+	}
+
+	if mode == ModeStatefulOnly {
+		return nil, ErrStatelessDisabled
 	}
 
 	return sk.signStateless(msg, ctx, o.auxRand), nil

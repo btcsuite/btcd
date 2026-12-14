@@ -35,6 +35,26 @@
 // specification's (see ShapeCustom), and its one-time keys are derived from
 // a seed that depends on the whole layout.
 //
+// # Keys with one path
+//
+// Each path checks its signature against its own root and only hashes the
+// other root into the message, so a key can have one path disabled by
+// setting that path's root to sixteen zero bytes. GenerateStatefulKey and
+// GenerateStatelessKey build such keys, and Sign refuses to sign on a
+// disabled path. PublicKey.Mode reads the roots, so a third party can
+// confirm from the public key alone that a path is disabled. Signing on
+// that path would take an authentication path that hashes to zero, a
+// preimage search of about 2^128 tries even for the key's own maker; this
+// is argued from the hash, not proven.
+//
+// A key with one path is this package's extension. Its public key and
+// signatures are ordinary, so a verifier that follows the specification
+// accepts them. Its secret key has the specification's form, but a signer
+// that does not know about modes would sign on the disabled path, and
+// those signatures would not verify. Its sk_seed is derived from the seed
+// with a tag for its mode, so it shares no secret tree with a key of
+// another mode made from the same seed.
+//
 // # State
 //
 // The stateful path signs with one-time WOTS+C keys selected by a state
