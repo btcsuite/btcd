@@ -20,6 +20,8 @@ Changes in 0.28.0-rc1 (release candidate)
   - RPC and client changes
     - Require administrator access for invalidateblock, reconsiderblock
       and getnetworkhashps.
+    - Round the getnetworkhashps result once after dividing the total
+      work by the elapsed seconds.
     - Drain WebSocket handlers before reconnecting and restore filters
       before re-registering notifications (#2697).
   - Developer and build changes

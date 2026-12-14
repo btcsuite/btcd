@@ -221,7 +221,8 @@ func testGetNetworkHashPS(r *rpctest.Harness, t *testing.T) {
 	expectedNetworkHashPS := calculateHashesPerSecBetweenBlockHeights(r, t, 28, 148)
 
 	if networkHashPS != expectedNetworkHashPS {
-		t.Fatalf("Network hashes per second should be %f but received: %f", expectedNetworkHashPS, networkHashPS)
+		t.Fatalf("Expected %g hashes per second, got %g",
+			expectedNetworkHashPS, networkHashPS)
 	}
 }
 
@@ -257,7 +258,8 @@ func testGetNetworkHashPS2(r *rpctest.Harness, t *testing.T) {
 		expectedNetworkHashPS := calculateHashesPerSecBetweenBlockHeights(r, t, expectedStartHeight, expectedEndHeight)
 
 		if networkHashPS != expectedNetworkHashPS {
-			t.Fatalf("Network hashes per second should be %f but received: %f", expectedNetworkHashPS, networkHashPS)
+			t.Fatalf("Expected %g hashes per second, got %g",
+				expectedNetworkHashPS, networkHashPS)
 		}
 	}
 }
@@ -319,7 +321,8 @@ func testGetNetworkHashPS3(r *rpctest.Harness, t *testing.T) {
 		expectedNetworkHashPS := calculateHashesPerSecBetweenBlockHeights(r, t, expectedStartHeight, expectedEndHeight)
 
 		if networkHashPS != expectedNetworkHashPS {
-			t.Fatalf("Network hashes per second should be %f but received: %f", expectedNetworkHashPS, networkHashPS)
+			t.Fatalf("Expected %g hashes per second, got %g",
+				expectedNetworkHashPS, networkHashPS)
 		}
 	}
 }

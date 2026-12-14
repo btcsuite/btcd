@@ -2534,16 +2534,20 @@ func handleGetNetworkHashPS(s *rpcServer, cmd interface{}, closeChan <-chan stru
 		}
 	}
 
-	// Calculate the difference in seconds between the min and max block
-	// timestamps and avoid division by zero in the case where there is no
-	// time difference.
-	timeDiff := maxTimestamp.Sub(minTimestamp).Seconds()
-	if timeDiff == 0 {
-		return timeDiff, nil
+	seconds := maxTimestamp.Unix() - minTimestamp.Unix()
+	return hashesPerSecond(totalWork, seconds), nil
+}
+
+// hashesPerSecond returns the average hash rate over the sampled blocks.
+func hashesPerSecond(work *big.Int, seconds int64) float64 {
+	if seconds == 0 {
+		return 0
 	}
 
-	hashesPerSec, _ := new(big.Float).Quo(new(big.Float).SetInt(totalWork), new(big.Float).SetFloat64(timeDiff)).Float64()
-	return hashesPerSec, nil
+	// Keep the quotient exact until we round it to the RPC's float64.
+	rate := new(big.Rat).SetFrac(work, big.NewInt(seconds))
+	hashes, _ := rate.Float64()
+	return hashes
 }
 
 // handleGetNodeAddresses implements the getnodeaddresses command.

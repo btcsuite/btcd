@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"path/filepath"
 	"testing"
 
@@ -82,6 +83,19 @@ func TestLimitedUserCannotScanNetworkHashrate(t *testing.T) {
 		&admin))
 	require.Nil(t, admin.Error)
 	require.Equal(t, "0", string(admin.Result))
+}
+
+// TestHashesPerSecond checks that the RPC rounds the work ratio only once.
+func TestHashesPerSecond(t *testing.T) {
+	// These simnet inputs round one float64 step too low if the quotient
+	// is first rounded to a 64-bit mantissa.
+	work := big.NewInt(296)
+	require.Equal(t, 296.0/395986629, hashesPerSecond(work, 395986629))
+	require.Equal(t, 0.0, hashesPerSecond(work, 0))
+
+	// The work can exceed float64 precision even when the rate is exact.
+	work = big.NewInt(1<<53 + 1)
+	require.Equal(t, 3002399751580331.0, hashesPerSecond(work, 3))
 }
 
 // TestHandleTestMempoolAcceptFailDecode checks that when invalid hex string is
