@@ -1406,26 +1406,26 @@ func (sm *SyncManager) handleBlockchainNotification(notification *blockchain.Not
 
 	// A block has been connected to the main block chain.
 	case blockchain.NTBlockConnected:
-		// Don't attempt to update the mempool if we're not current.
-		// The mempool is empty and the fee estimator is useless unless
-		// we're caught up.
-		if !sm.current() {
-			return
-		}
-
 		block, ok := notification.Data.(*btcutil.Block)
 		if !ok {
 			log.Warnf("Chain connected notification is not a block.")
 			break
 		}
 
-		// Remove all of the transactions (except the coinbase) in the
-		// connected block from the transaction pool.  Secondly, remove any
-		// transactions which are now double spends as a result of these
-		// new transactions.  Finally, remove any transaction that is
-		// no longer an orphan. Transactions which depend on a confirmed
-		// transaction are NOT removed recursively because they are still
-		// valid.
+		// A disconnect can repopulate the pool before we catch up.
+		isCurrent := sm.current()
+		if !isCurrent && sm.txMemPool.IsEmpty() {
+			return
+		}
+
+		// Remove all of the transactions (except the coinbase)
+		// in the connected block from the transaction pool.
+		// Secondly, remove any transactions which are now
+		// double spends as a result of these new transactions.
+		// Finally, remove any transaction that is no longer an
+		// orphan. Transactions which depend on a confirmed
+		// transaction are NOT removed recursively because they
+		// are still valid.
 		for _, tx := range block.Transactions()[1:] {
 			sm.txMemPool.RemoveTransaction(tx, false)
 			sm.txMemPool.RemoveDoubleSpends(tx)
@@ -1435,13 +1435,14 @@ func (sm *SyncManager) handleBlockchainNotification(notification *blockchain.Not
 			sm.peerNotifier.AnnounceNewTransactions(acceptedTxs)
 		}
 
-		// Register block with the fee estimator, if it exists.
-		if sm.feeEstimator != nil {
+		// Register block with the fee estimator only when caught up;
+		// during catch-up or IBD the estimator sample is not useful.
+		if isCurrent && sm.feeEstimator != nil {
 			err := sm.feeEstimator.RegisterBlock(block)
 
-			// If an error is somehow generated then the fee estimator
-			// has entered an invalid state. Since it doesn't know how
-			// to recover, create a new one.
+			// If an error is somehow generated then the fee
+			// estimator has entered an invalid state. Since it
+			// doesn't know how to recover, create a new one.
 			if err != nil {
 				sm.feeEstimator = mempool.NewFeeEstimator(
 					mempool.DefaultEstimateFeeMaxRollback,
