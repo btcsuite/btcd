@@ -14,9 +14,10 @@ import (
 //
 // Tree is the type of a layout. Its fields are unexported and its only
 // constructors are Unbalanced, Balanced and Join, each of which either
-// returns a layout the verifier can address or fails. Every Tree value is
-// therefore valid: no code that receives one needs to check it again, and a
-// layout that cannot be signed for cannot be written down.
+// returns a layout the verifier can address or fails. Huffman builds its
+// layouts with them. Every Tree value is therefore valid: no code that
+// receives one needs to check it again, and a layout that cannot be signed
+// for cannot be written down.
 
 // treeKind says how a Tree places its leaves.
 type treeKind uint8

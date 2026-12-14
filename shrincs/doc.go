@@ -20,13 +20,18 @@
 // verifier never learns the layout: it recomputes the root from one leaf,
 // its position and its authentication path.
 //
-// A layout is a Tree, and a Tree can only be built by three constructors.
+// A layout is a Tree, and a Tree can only be built by its constructors.
 // Unbalanced and Balanced return the two layouts the specification
 // prescribes. Join puts two layouts under one root, which is how a signer
 // gets a layout of its own, for example a large balanced tree for routine
 // signatures beside a short unbalanced chain whose few signatures are
 // smaller. Each constructor returns a layout that can be signed for or
 // fails, so GenerateKey has no layout to reject.
+//
+// A layout is a prefix code over its leaves, so a signer that can weigh its
+// state counters can ask for the layout with the smallest expected
+// signature. Huffman takes one weight per counter and returns that layout,
+// built with Join and Balanced and no deeper than 64 levels.
 //
 // The specification prescribes only the two shapes and asks for more study
 // of others before they are used in production. A key with a joined layout

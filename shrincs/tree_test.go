@@ -11,7 +11,7 @@ import (
 // drawTree draws a layout with at most the given depth, small enough that a
 // key can be generated for it in a test.
 func drawTree(t *rapid.T, maxDepth int, label string) Tree {
-	kind := rapid.IntRange(0, 2).Draw(t, label+"/kind")
+	kind := rapid.IntRange(0, 3).Draw(t, label+"/kind")
 	if maxDepth == 0 {
 		return Tree{}
 	}
@@ -28,6 +28,16 @@ func drawTree(t *rapid.T, maxDepth int, label string) Tree {
 		tr, err := Balanced(uint8(depth))
 		if err != nil {
 			t.Fatalf("Balanced(%d): %v", depth, err)
+		}
+
+		return tr
+
+	case 2:
+		// A Huffman layout of n leaves is at most n-1 deep.
+		weights := drawWeights(t, 2, maxDepth+1)
+		tr, err := Huffman(weights)
+		if err != nil {
+			t.Fatalf("Huffman(%v): %v", weights, err)
 		}
 
 		return tr
