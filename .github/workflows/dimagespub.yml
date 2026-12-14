@@ -16,6 +16,15 @@ env:
 
 jobs:
   build-push:
+    # Keep manual builds available in any repository. For upstream tags,
+    # set RELEASE_PUBLISHER_ACTOR to the publisher's login (including
+    # [bot] for an App) or SKIP_TAG_DOCKER_BUILD=true to pause all
+    # automatic image builds.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'btcsuite/btcd' &&
+       vars.SKIP_TAG_DOCKER_BUILD != 'true' &&
+       github.actor != vars.RELEASE_PUBLISHER_ACTOR)
     runs-on: ubuntu-latest
     permissions:
       contents: read
