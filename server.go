@@ -289,6 +289,9 @@ type server struct {
 	banPeers             chan *serverPeer
 	query                chan interface{}
 	relayInv             chan relayMsg
+	relayBlocksMu        sync.Mutex
+	relayBlocks          []relayMsg
+	relayBlocksSending   bool
 	broadcast            chan broadcastMsg
 	peerHeightsUpdate    chan updatePeerHeightsMsg
 	wg                   sync.WaitGroup
@@ -2578,10 +2581,56 @@ func (s *server) BanPeer(sp *serverPeer) {
 	s.banPeers <- sp
 }
 
-// RelayInventory relays the passed inventory vector to all connected peers
-// that are not already known to have it.
+// RelayInventory queues inventory for connected peers that do not already
+// know it. Block announcements are preserved in order, while transaction
+// announcements are dropped when the relay queue is full.
 func (s *server) RelayInventory(invVect *wire.InvVect, data interface{}) {
-	s.relayInv <- relayMsg{invVect: invVect, data: data}
+	// Peer handling can wait for the sync manager while the sync manager
+	// relays inventory. Do not wait for the peer handler on a full queue.
+	msg := relayMsg{invVect: invVect, data: data}
+	if invVect.Type == wire.InvTypeBlock ||
+		invVect.Type == wire.InvTypeWitnessBlock {
+
+		s.relayBlocksMu.Lock()
+		s.relayBlocks = append(s.relayBlocks, msg)
+		if !s.relayBlocksSending {
+			s.relayBlocksSending = true
+			go s.sendRelayBlocks()
+		}
+		s.relayBlocksMu.Unlock()
+		return
+	}
+
+	select {
+	case s.relayInv <- msg:
+	default:
+	}
+}
+
+// sendRelayBlocks preserves block announcement order without holding the sync
+// manager when the peer handler's relay queue is full.
+func (s *server) sendRelayBlocks() {
+	for {
+		s.relayBlocksMu.Lock()
+		if len(s.relayBlocks) == 0 {
+			s.relayBlocksSending = false
+			s.relayBlocksMu.Unlock()
+			return
+		}
+		msg := s.relayBlocks[0]
+		s.relayBlocksMu.Unlock()
+
+		select {
+		case s.relayInv <- msg:
+		case <-s.quit:
+			return
+		}
+
+		s.relayBlocksMu.Lock()
+		s.relayBlocks[0] = relayMsg{}
+		s.relayBlocks = s.relayBlocks[1:]
+		s.relayBlocksMu.Unlock()
+	}
 }
 
 // BroadcastMessage sends msg to all peers currently connected to the server
@@ -3093,6 +3142,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		HashCache:        s.hashCache,
 		Prune:            cfg.Prune * 1024 * 1024,
 		UtxoCacheMaxSize: uint64(cfg.UtxoCacheMaxSizeMiB) * 1024 * 1024,
+		RebuildUtxoSet:   cfg.RebuildUtxoSet,
 	})
 	if err != nil {
 		return nil, err

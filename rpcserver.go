@@ -58,6 +58,9 @@ const (
 	// is closed.
 	rpcAuthTimeoutSeconds = 10
 
+	// maxRPCRequestSize bounds the body of an authenticated RPC request.
+	maxRPCRequestSize = 32 << 20
+
 	// uint256Size is the number of bytes needed to represent an unsigned
 	// 256-bit integer.
 	uint256Size = 32
@@ -280,12 +283,9 @@ var rpcLimited = map[string]struct{}{
 	"getheaders":            {},
 	"getinfo":               {},
 	"getnettotals":          {},
-	"getnetworkhashps":      {},
 	"getrawmempool":         {},
 	"getrawtransaction":     {},
 	"gettxout":              {},
-	"invalidateblock":       {},
-	"reconsiderblock":       {},
 	"searchrawtransactions": {},
 	"sendrawtransaction":    {},
 	"submitblock":           {},
@@ -4358,9 +4358,17 @@ func (s *rpcServer) jsonRPCRead(w http.ResponseWriter, r *http.Request, isAdmin 
 	}
 
 	// Read and close the JSON-RPC request body from the caller.
-	body, err := io.ReadAll(r.Body)
-	r.Body.Close()
+	requestBody := http.MaxBytesReader(w, r.Body, maxRPCRequestSize)
+	body, err := io.ReadAll(requestBody)
+	requestBody.Close()
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, "413 request body too large",
+				http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		errCode := http.StatusBadRequest
 		http.Error(w, fmt.Sprintf("%d error reading JSON message: %v",
 			errCode, err), errCode)

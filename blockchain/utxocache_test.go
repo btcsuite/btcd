@@ -476,7 +476,7 @@ func TestUtxoCacheFlush(t *testing.T) {
 	}
 
 	// Flush.
-	err = chain.db.Update(func(dbTx database.Tx) error {
+	err = chain.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return cache.flush(dbTx, FlushRequired, chain.stateSnapshot)
 	})
 	if err != nil {
@@ -539,7 +539,7 @@ func TestUtxoCacheFlush(t *testing.T) {
 	}
 
 	// Flush.
-	err = chain.db.Update(func(dbTx database.Tx) error {
+	err = chain.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return cache.flush(dbTx, FlushRequired, chain.stateSnapshot)
 	})
 	if err != nil {
@@ -576,7 +576,7 @@ func TestUtxoCacheFlush(t *testing.T) {
 	}
 
 	// Attempt to flush with flush periodic.  Shouldn't flush.
-	err = chain.db.Update(func(dbTx database.Tx) error {
+	err = chain.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return cache.flush(dbTx, FlushPeriodic, chain.stateSnapshot)
 	})
 	if err != nil {
@@ -591,7 +591,7 @@ func TestUtxoCacheFlush(t *testing.T) {
 	cache.lastFlushTime = time.Now().Add(-time.Minute * 6)
 
 	// Attempt to flush with flush periodic.  Should flush now.
-	err = chain.db.Update(func(dbTx database.Tx) error {
+	err = chain.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return cache.flush(dbTx, FlushPeriodic, chain.stateSnapshot)
 	})
 	if err != nil {

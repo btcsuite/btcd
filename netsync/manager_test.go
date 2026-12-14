@@ -392,7 +392,9 @@ func TestBuildBlockRequestSkipsInflightBlocks(t *testing.T) {
 			for _, h := range tc.inflightHeights {
 				hash, err := sm.chain.HeaderHashByHeight(h)
 				require.NoError(t, err)
-				sm.requestedBlocks[*hash] = struct{}{}
+				sm.requestedBlocks[*hash] = inFlightRequest{
+					peer: syncPeer, requestedAt: time.Now(),
+				}
 				syncPeerState.requestedBlocks[*hash] = struct{}{}
 			}
 
@@ -677,8 +679,7 @@ func generateTestBlocks(
 //
 // The "stalled sync peer recovery" case tests recovery mid-block-download: a
 // sync peer stops responding after some blocks, handleStallSample detects the
-// inactivity, the stalled peer is disconnected, and a replacement peer
-// finishes IBD.
+// inactivity, and a replacement peer advertises and serves its own branch.
 //
 // The "stall mid headers then stall on blocks" case combines both failure
 // modes: one peer stalls during headers (peer 2 takes over and finishes
@@ -895,7 +896,10 @@ func syncSendHeaders(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	require.Equal(t, wantRequested, sm.peerStates[syncPeer].requestedBlocks)
 }
 
@@ -946,6 +950,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	best := sm.chain.BestSnapshot()
 	require.Equal(t, int32(stallAfter), best.Height)
 	require.True(t, sm.ibdMode)
+	stalledState := sm.peerStates[stalledPeer]
+	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
+	for hash := range stalledState.requestedBlocks {
+		stalledRequested = append(stalledRequested, hash)
+	}
+	require.NotEmpty(t, stalledRequested,
+		"stalled peer should have outstanding requested blocks")
 
 	// Trigger stall detection.
 	sm.lastProgressTime = time.Now().Add(
@@ -966,22 +977,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 		t.Fatal("Disconnect() was not called on stalled peer")
 	}
 
-	// Snapshot the stalled peer's outstanding requested blocks before
-	// disconnection so we can verify they are cleaned up.
-	stalledState := sm.peerStates[stalledPeer]
-	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
-	for hash := range stalledState.requestedBlocks {
-		stalledRequested = append(stalledRequested, hash)
-	}
-	require.NotEmpty(t, stalledRequested,
-		"stalled peer should have outstanding requested blocks")
+	require.Empty(t, stalledState.requestedBlocks,
+		"stall cleanup should release the old peer's requests")
 
 	// In production, Disconnect() triggers handleDonePeerMsg
 	// asynchronously via the peer goroutine.  Call it directly to
-	// complete the removal.  Note: handleDonePeerMsg first clears the
-	// stalled peer's requested blocks from the global map via
-	// clearRequestedState, then updateSyncPeer → startSync immediately
-	// re-requests them for the replacement peer.
+	// complete the removal. The stall sample already released the old
+	// requests and selected the replacement peer.
 	sm.handleDonePeerMsg(stalledPeer)
 
 	_, stalledTracked := sm.peerStates[stalledPeer]
@@ -994,6 +996,15 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	// Verify that the replacement peer re-requested the exact same
 	// blocks that were outstanding from the stalled peer.
 	replacementState := sm.peerStates[replacementPeer]
+	require.True(t, replacementState.invDrivenSync)
+	require.Empty(t, replacementState.requestedBlocks)
+	inv := wire.NewMsgInv()
+	for _, block := range blocks[stallAfter:] {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: replacementPeer})
 	require.Equal(t, len(stalledRequested),
 		len(replacementState.requestedBlocks),
 		"replacement peer should request same number of blocks")
@@ -1101,14 +1112,16 @@ func syncStalledHeaderRecovery(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	replacementState := sm.peerStates[replacementPeer]
 	require.Equal(t, wantRequested, replacementState.requestedBlocks)
 }
 
-// TestStartSyncBlockFallback verifies the startSync fallback path where
-// headers are already caught up but the block chain lags behind.  In this
-// case startSync should skip header download and directly request blocks.
+// TestStartSyncBlockFallback verifies that a peer can supply blocks when
+// stored headers are ahead of the validated chain, with no known source.
 func TestStartSyncBlockFallback(t *testing.T) {
 	t.Parallel()
 
@@ -1144,8 +1157,17 @@ func TestStartSyncBlockFallback(t *testing.T) {
 
 	require.NotNil(t, sm.syncPeer,
 		"sync peer should be set for block download")
-	require.NotEmpty(t, sm.requestedBlocks,
-		"blocks should be requested via fetchHeaderBlocks")
+	require.True(t, sm.peerStates[syncPeer].invDrivenSync)
+	require.Empty(t, sm.requestedBlocks,
+		"stored headers should not be attributed to the new peer")
+	inv := wire.NewMsgInv()
+	for _, block := range blocks {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: syncPeer})
+	require.Len(t, sm.requestedBlocks, numBlocks)
 }
 
 // TestStallNoDisconnectAtSameHeight verifies that handleStallSample does
