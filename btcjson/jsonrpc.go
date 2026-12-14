@@ -118,7 +118,7 @@ func (request *Request) UnmarshalJSON(b []byte) error {
 	}
 
 	// Step 3: Unmarshal the data into the anonymous struct.
-	err := json.Unmarshal(b, &aux)
+	err := json.Unmarshal(b, aux)
 	if err != nil {
 		return err
 	}

@@ -259,8 +259,9 @@ func dbRemoveTxIndexEntry(dbTx database.Tx, txHash *chainhash.Hash) error {
 	txIndex := dbTx.Metadata().Bucket(txIndexKey)
 	serializedData := txIndex.Get(txHash[:])
 	if len(serializedData) == 0 {
-		return fmt.Errorf("can't remove non-existent transaction %s "+
-			"from the transaction index", txHash)
+		// A newer block with the same transaction hash overwrote this
+		// entry, and its disconnect already removed it.
+		return nil
 	}
 
 	return txIndex.Delete(txHash[:])
@@ -455,19 +456,6 @@ func (idx *TxIndex) TxBlockRegion(hash *chainhash.Hash) (*database.BlockRegion, 
 // seamlessly maintained along with the chain.
 func NewTxIndex(db database.DB) *TxIndex {
 	return &TxIndex{db: db}
-}
-
-// dropBlockIDIndex drops the internal block id index.
-func dropBlockIDIndex(db database.DB) error {
-	return db.Update(func(dbTx database.Tx) error {
-		meta := dbTx.Metadata()
-		err := meta.DeleteBucket(idByHashIndexBucketName)
-		if err != nil {
-			return err
-		}
-
-		return meta.DeleteBucket(hashByIDIndexBucketName)
-	})
 }
 
 // DropTxIndex drops the transaction index from the provided database if it

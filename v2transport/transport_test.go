@@ -3,8 +3,11 @@ package v2transport
 import (
 	"bytes"
 	"encoding/hex"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ellswift"
@@ -25,6 +28,220 @@ func setHex(hexString string) *btcec.FieldVal {
 const (
 	mainNet = 0xd9b4bef9
 )
+
+// blockingReadWriter reports bytes up to blockAfter, then blocks the next read
+// until the test releases it.
+type blockingReadWriter struct {
+	blockAfter int
+	offset     int
+	requestCap int
+	blocked    chan struct{}
+	release    chan struct{}
+}
+
+// Read implements io.Reader.
+func (r *blockingReadWriter) Read(p []byte) (int, error) {
+	if r.offset < r.blockAfter {
+		n := min(len(p), r.blockAfter-r.offset)
+		r.offset += n
+		return n, nil
+	}
+
+	r.requestCap = cap(p)
+	close(r.blocked)
+	<-r.release
+
+	return 0, io.EOF
+}
+
+// Write implements io.Writer.
+func (r *blockingReadWriter) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+
+func TestReceiveProgressiveAllocation(t *testing.T) {
+	const receiveSize = 8*1024*1024 + headerLen +
+		chachapoly1305Expansion
+
+	tests := []struct {
+		name       string
+		size       int
+		blockAfter int
+	}{
+		{
+			name: "length only",
+			size: receiveSize,
+		},
+		{
+			name:       "partial initial buffer",
+			size:       receiveSize,
+			blockAfter: 1,
+		},
+		{
+			name:       "partial initial buffer for a 24 KiB read",
+			size:       24 * 1024,
+			blockAfter: 12 * 1024,
+		},
+		{
+			name:       "filled initial buffer",
+			size:       receiveSize,
+			blockAfter: initialReceiveBufferSize,
+		},
+		{
+			name:       "partial grown buffer",
+			size:       receiveSize,
+			blockAfter: initialReceiveBufferSize + 1,
+		},
+		{
+			name:       "before final buffer",
+			size:       receiveSize,
+			blockAfter: receiveSize / 2,
+		},
+		{
+			name:       "start of final buffer",
+			size:       receiveSize,
+			blockAfter: receiveSize - receiveSize/2,
+		},
+		{
+			name:       "eight MiB body",
+			size:       receiveSize,
+			blockAfter: 8 * 1024 * 1024,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rw := &blockingReadWriter{
+				blockAfter: test.blockAfter,
+				blocked:    make(chan struct{}),
+				release:    make(chan struct{}),
+			}
+			defer close(rw.release)
+			peer := NewPeer()
+			peer.UseReadWriter(rw)
+
+			type receiveResult struct {
+				n   int
+				err error
+			}
+			result := make(chan receiveResult, 1)
+			go func() {
+				_, n, err := peer.Receive(test.size)
+				result <- receiveResult{n: n, err: err}
+			}()
+
+			select {
+			case <-rw.blocked:
+			case <-time.After(time.Second):
+				t.Fatal("receive did not reach the blocking read")
+			}
+
+			allocatedCapacity := rw.offset + rw.requestCap
+			maxCapacity := initialReceiveBufferSize
+			if rw.offset >= initialReceiveBufferSize {
+				maxCapacity = rw.offset * 2
+			}
+			if allocatedCapacity > maxCapacity {
+				t.Fatalf("receive capacity exceeds progressive bound: "+
+					"got %d, max %d after %d bytes", allocatedCapacity,
+					maxCapacity, rw.offset)
+			}
+
+			rw.release <- struct{}{}
+
+			var received receiveResult
+			select {
+			case received = <-result:
+			case <-time.After(time.Second):
+				t.Fatal("receive did not return after releasing read")
+			}
+			if received.err != io.EOF {
+				t.Fatalf("expected EOF, got %v", received.err)
+			}
+			if received.n != test.blockAfter {
+				t.Fatalf("unexpected received byte count: got %d, "+
+					"want %d", received.n, test.blockAfter)
+			}
+		})
+	}
+}
+
+// TestReceiveFinalData checks complete and short reads ending with data and EOF.
+func TestReceiveFinalData(t *testing.T) {
+	for _, size := range []int{1, 64, initialReceiveBufferSize,
+		initialReceiveBufferSize + 1, 4*initialReceiveBufferSize + 1} {
+
+		data := bytes.Repeat([]byte{0x42}, size)
+		for _, want := range []int{size, size + 1} {
+			peer := NewPeer()
+			peer.UseReadWriter(struct {
+				io.Reader
+				io.Writer
+			}{
+				Reader: iotest.DataErrReader(bytes.NewReader(data)),
+				Writer: io.Discard,
+			})
+
+			got, n, err := peer.Receive(want)
+			if n != size {
+				t.Errorf("requested %d bytes, counted %d, want %d",
+					want, n, size)
+			}
+			if want == size {
+				if err != nil || !bytes.Equal(got, data) {
+					t.Errorf("complete read of %d bytes: got %d "+
+						"bytes, err %v", size, len(got), err)
+				}
+			} else if err != io.EOF || got != nil {
+				t.Errorf("short read of %d bytes: got %d bytes, "+
+					"err %v", want, len(got), err)
+			}
+		}
+	}
+}
+
+// TestReceiveFragmented checks that switching buffers preserves the stream
+// boundary even when reads return fewer bytes than requested.
+func TestReceiveFragmented(t *testing.T) {
+	want := bytes.Repeat([]byte("btcd"), initialReceiveBufferSize+1)
+	reader := bytes.NewReader(append(bytes.Clone(want), 0xff))
+	peer := NewPeer()
+	peer.UseReadWriter(struct {
+		io.Reader
+		io.Writer
+	}{iotest.HalfReader(reader), io.Discard})
+
+	got, n, err := peer.Receive(len(want))
+	if err != nil || n != len(want) || !bytes.Equal(got, want) {
+		t.Fatalf("fragmented read returned %d bytes, err %v", n, err)
+	}
+	if next, err := reader.ReadByte(); err != nil || next != 0xff {
+		t.Fatalf("unexpected next byte %x, err %v", next, err)
+	}
+}
+
+func TestReceiveProgressiveAllocationComplete(t *testing.T) {
+	want := make([]byte, maxContentLen+headerLen+chachapoly1305Expansion)
+	state := uint32(1)
+	for i := range want {
+		state = state*1664525 + 1013904223
+		want[i] = byte(state >> 24)
+	}
+	peer := NewPeer()
+	peer.UseReadWriter(bytes.NewBuffer(want))
+
+	got, n, err := peer.Receive(len(want))
+	if err != nil {
+		t.Fatalf("unable to receive complete buffer: %v", err)
+	}
+	if n != len(want) {
+		t.Fatalf("unexpected received byte count: got %d, want %d", n,
+			len(want))
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("received bytes do not match input")
+	}
+}
 
 func TestPacketEncodingVectors(t *testing.T) {
 	tests := []struct {

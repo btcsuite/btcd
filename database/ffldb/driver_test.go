@@ -300,13 +300,13 @@ func TestPrune(t *testing.T) {
 		}
 
 		err = db.Update(func(tx database.Tx) error {
-			_, err := tx.PruneBlocks(1024)
+			_, err := tx.PruneBlocks(1024, nil)
 			if err == nil {
 				return fmt.Errorf("Expected an error when attempting to prune" +
 					"below the maxFileSize")
 			}
 
-			_, err = tx.PruneBlocks(0)
+			_, err = tx.PruneBlocks(0, nil)
 			if err == nil {
 				return fmt.Errorf("Expected an error when attempting to prune" +
 					"below the maxFileSize")
@@ -351,7 +351,7 @@ func TestPrune(t *testing.T) {
 
 		// This should leave 3 files on disk.
 		err = db.Update(func(tx database.Tx) error {
-			deletedBlocks, err = tx.PruneBlocks(blockFileSize * 3)
+			deletedBlocks, err = tx.PruneBlocks(blockFileSize*3, nil)
 			if err != nil {
 				return err
 			}

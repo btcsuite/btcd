@@ -23,6 +23,10 @@ const (
 	// maxOrphanBlocks is the maximum number of orphan blocks that can be
 	// queued.
 	maxOrphanBlocks = 100
+
+	// minPruneBlocksToKeep is the minimum number of recent best-chain blocks
+	// whose block files remain available to support reorganizations.
+	minPruneBlocksToKeep = 288
 )
 
 // BlockLocator is used to help locate a specific block.  The algorithm for
@@ -617,13 +621,19 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 	)
 
 	// Atomically insert info into the database.
-	err = b.db.Update(func(dbTx database.Tx) error {
+	err = b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		// If the pruneTarget isn't 0, we should attempt to delete older blocks
 		// from the database.
 		if b.pruneTarget != 0 {
 			// When the total block size is under the prune target, prune blocks is
 			// a no-op and the deleted hashes are nil.
-			deletedHashes, err := dbTx.PruneBlocks(b.pruneTarget)
+			retainHeight := node.height - (minPruneBlocksToKeep - 1)
+			if retainHeight < 0 {
+				retainHeight = 0
+			}
+			retainNode := node.Ancestor(retainHeight)
+			deletedHashes, err := dbTx.PruneBlocks(
+				b.pruneTarget, &retainNode.hash)
 			if err != nil {
 				return err
 			}
@@ -715,7 +725,7 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 
 	// Since we may have changed the UTXO cache, we make sure it didn't exceed its
 	// maximum size.  If we're pruned and have flushed already, this will be a no-op.
-	return b.db.Update(func(dbTx database.Tx) error {
+	return b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return b.utxoCache.flush(dbTx, FlushIfNeeded, state)
 	})
 }
@@ -761,7 +771,7 @@ func (b *BlockChain) disconnectBlock(node *blockNode, block *btcutil.Block, view
 	state := newBestState(prevNode, blockSize, blockWeight, numTxns,
 		newTotalTxns, CalcPastMedianTime(prevNode))
 
-	err = b.db.Update(func(dbTx database.Tx) error {
+	err = b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		// Update best block state.
 		err := dbPutBestState(dbTx, state, prevNode.workSum)
 		if err != nil {
@@ -1102,6 +1112,20 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 
 		// Store the loaded block for later.
 		attachBlocks = append(attachBlocks, block)
+		if b.chainParams.SignetChallenge != nil {
+			err = checkSignetBlockSolution(block,
+				b.chainParams.SignetChallenge)
+			if err != nil {
+				b.index.SetStatusFlags(n, statusValidateFailed)
+				b.index.UnsetStatusFlags(n, statusValid)
+				for de := e.Next(); de != nil; de = de.Next() {
+					dn := de.Value.(*blockNode)
+					b.index.SetStatusFlags(dn, statusInvalidAncestor)
+					b.index.UnsetStatusFlags(dn, statusValid)
+				}
+				return nil, nil, nil, err
+			}
+		}
 
 		// Skip checks if node has already been fully validated. Although
 		// checkConnectBlock gets skipped, we still need to update the UTXO
@@ -1142,6 +1166,51 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 	}
 
 	return detachBlocks, attachBlocks, detachSpentTxOuts, nil
+}
+
+// resetBestHeaderIfInvalid marks descendants of failed blocks invalid and
+// removes them from the best header chain. This function must be called with
+// the chain lock held.
+func (b *BlockChain) resetBestHeaderIfInvalid() {
+	for _, tip := range b.index.InactiveTips(b.bestChain) {
+		var invalidAncestor *blockNode
+		for node := tip; node != nil && !b.bestChain.Contains(node); node = node.parent {
+			if b.index.NodeStatus(node).KnownInvalid() {
+				invalidAncestor = node
+			}
+		}
+		if invalidAncestor == nil {
+			continue
+		}
+
+		for node := tip; node != invalidAncestor; node = node.parent {
+			if !b.index.NodeStatus(node).KnownInvalid() {
+				b.index.SetStatusFlags(node, statusInvalidAncestor)
+			}
+		}
+	}
+
+	var invalidAncestor *blockNode
+	for node := b.bestHeader.Tip(); node != nil; node = node.parent {
+		if b.index.NodeStatus(node).KnownInvalid() {
+			invalidAncestor = node
+		}
+	}
+	if invalidAncestor == nil {
+		return
+	}
+
+	for node := b.bestHeader.Tip(); node != invalidAncestor; node = node.parent {
+		b.index.SetStatusFlags(node, statusInvalidAncestor)
+	}
+
+	bestValid := b.bestChain.Tip()
+	if parent := invalidAncestor.parent; parent != nil &&
+		parent.workSum.Cmp(bestValid.workSum) > 0 {
+
+		bestValid = parent
+	}
+	b.bestHeader.SetTip(bestValid)
 }
 
 // connectBestChain handles connecting the passed block to the chain while
@@ -1201,6 +1270,7 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 				b.index.SetStatusFlags(node, statusValid)
 			} else if _, ok := err.(RuleError); ok {
 				b.index.SetStatusFlags(node, statusValidateFailed)
+				b.resetBestHeaderIfInvalid()
 			} else {
 				return false, err
 			}
@@ -1230,6 +1300,7 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 				b.index.SetStatusFlags(
 					node, statusValidateFailed,
 				)
+				b.resetBestHeaderIfInvalid()
 			}
 
 			flushIndexState()
@@ -1282,6 +1353,9 @@ func (b *BlockChain) connectBestChain(node *blockNode, block *btcutil.Block, fla
 	// Reorganize the chain.
 	log.Infof("REORGANIZE: Block %v is causing a reorganize.", node.hash)
 	err := b.reorganizeChain(detachNodes, attachNodes)
+	if err != nil {
+		b.resetBestHeaderIfInvalid()
+	}
 
 	// Either getReorganizeNodes or reorganizeChain could have made unsaved
 	// changes to the block index, so flush regardless of whether there was an
@@ -2213,6 +2287,10 @@ type Config struct {
 	// will target for with block files.  Prune at 0 specifies that no
 	// blocks will be deleted.
 	Prune uint64
+
+	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
+	// from retained best-chain blocks before optional indexes initialize.
+	RebuildUtxoSet bool
 }
 
 // New returns a BlockChain instance using the provided configuration details.
@@ -2293,9 +2371,19 @@ func New(config *Config) (*BlockChain, error) {
 	if err := b.initChainState(); err != nil {
 		return nil, err
 	}
+	if err := b.verifyStoredSignetBlocks(config.Interrupt); err != nil {
+		return nil, err
+	}
 
 	// Perform any upgrades to the various chain-specific buckets as needed.
 	if err := b.maybeUpgradeDbBuckets(config.Interrupt); err != nil {
+		return nil, err
+	}
+	if err := b.verifyUnreachedCheckpointScripts(config.Interrupt); err != nil {
+		return nil, err
+	}
+	err := b.maybeRebuildUtxoSet(config.RebuildUtxoSet, config.Interrupt)
+	if err != nil {
 		return nil, err
 	}
 

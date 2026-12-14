@@ -924,41 +924,43 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 				return err
 			}
 		}
+	}
 
-		// Query for the Version Bits state for the segwit soft-fork
-		// deployment. If segwit is active, we'll switch over to
-		// enforcing all the new rules.
-		segwitState, err := b.deploymentState(prevNode,
-			chaincfg.DeploymentSegwit)
-		if err != nil {
+	// Query for the Version Bits state for the segwit soft-fork
+	// deployment. Witness bytes are not committed by the block header,
+	// so checkpoint fast-add must not bypass these checks.
+	segwitState, err := b.deploymentState(prevNode,
+		chaincfg.DeploymentSegwit)
+	if err != nil {
+		return err
+	}
+
+	// If segwit is active, validate the witness commitment and weight.
+	if segwitState == ThresholdActive {
+		if err := ValidateWitnessCommitment(block); err != nil {
 			return err
 		}
 
-		// If segwit is active, then we'll need to fully validate the
-		// new witness commitment for adherence to the rules.
-		if segwitState == ThresholdActive {
-			// Validate the witness commitment (if any) within the
-			// block.  This involves asserting that if the coinbase
-			// contains the special commitment output, then this
-			// merkle root matches a computed merkle root of all
-			// the wtxid's of the transactions within the block. In
-			// addition, various other checks against the
-			// coinbase's witness stack.
-			if err := ValidateWitnessCommitment(block); err != nil {
-				return err
+		blockWeight := GetBlockWeight(block)
+		if blockWeight > MaxBlockWeight {
+			str := fmt.Sprintf("block's weight metric is "+
+				"too high - got %v, max %v",
+				blockWeight, MaxBlockWeight)
+			return ruleError(ErrBlockWeightTooHigh, str)
+		}
+	} else {
+		for _, tx := range block.MsgBlock().Transactions {
+			if tx.HasWitness() {
+				return ruleError(ErrUnexpectedWitness,
+					"block contains witness data before segwit activation")
 			}
+		}
+	}
 
-			// Once the witness commitment, witness nonce, and sig
-			// op cost have been validated, we can finally assert
-			// that the block's weight doesn't exceed the current
-			// consensus parameter.
-			blockWeight := GetBlockWeight(block)
-			if blockWeight > MaxBlockWeight {
-				str := fmt.Sprintf("block's weight metric is "+
-					"too high - got %v, max %v",
-					blockWeight, MaxBlockWeight)
-				return ruleError(ErrBlockWeightTooHigh, str)
-			}
+	if b.chainParams.SignetChallenge != nil {
+		if err := checkSignetBlockSolution(block,
+			b.chainParams.SignetChallenge); err != nil {
+			return err
 		}
 	}
 
@@ -1111,6 +1113,48 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 	return txFeeInSatoshi, nil
 }
 
+// blockScriptFlags returns the script rules active for node's block. The same
+// rules are used for new blocks and stored-chain checks.
+func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, error) {
+	var flags txscript.ScriptFlags
+	if node.timestamp >= txscript.Bip16Activation.Unix() {
+		flags |= txscript.ScriptBip16
+	}
+
+	if node.version >= 3 && node.height >= b.chainParams.BIP0066Height {
+		flags |= txscript.ScriptVerifyDERSignatures
+	}
+	if node.version >= 4 && node.height >= b.chainParams.BIP0065Height {
+		flags |= txscript.ScriptVerifyCheckLockTimeVerify
+	}
+
+	csvState, err := b.deploymentState(node.parent, chaincfg.DeploymentCSV)
+	if err != nil {
+		return 0, err
+	}
+	if csvState == ThresholdActive {
+		flags |= txscript.ScriptVerifyCheckSequenceVerify
+	}
+
+	segwitState, err := b.deploymentState(node.parent, chaincfg.DeploymentSegwit)
+	if err != nil {
+		return 0, err
+	}
+	if segwitState == ThresholdActive {
+		flags |= txscript.ScriptVerifyWitness | txscript.ScriptStrictMultiSig
+	}
+
+	taprootState, err := b.deploymentState(node.parent, chaincfg.DeploymentTaproot)
+	if err != nil {
+		return 0, err
+	}
+	if taprootState == ThresholdActive {
+		flags |= txscript.ScriptVerifyTaproot
+	}
+
+	return flags, nil
+}
+
 // checkConnectBlock performs several checks to confirm connecting the passed
 // block to the chain represented by the passed view does not violate any rules.
 // In addition, the passed view is updated to spend all of the referenced
@@ -1176,29 +1220,20 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		return err
 	}
 
-	// BIP0016 describes a pay-to-script-hash type that is considered a
-	// "standard" type.  The rules for this BIP only apply to transactions
-	// after the timestamp defined by txscript.Bip16Activation.  See
-	// https://en.bitcoin.it/wiki/BIP_0016 for more details.
-	enforceBIP0016 := node.timestamp >= txscript.Bip16Activation.Unix()
-
-	// Query for the Version Bits state for the segwit soft-fork
-	// deployment. If segwit is active, we'll switch over to enforcing all
-	// the new rules.
-	segwitState, err := b.deploymentState(node.parent, chaincfg.DeploymentSegwit)
+	scriptFlags, err := b.blockScriptFlags(node)
 	if err != nil {
 		return err
 	}
-	enforceSegWit := segwitState == ThresholdActive
+	enforceBIP0016 := scriptFlags&txscript.ScriptBip16 != 0
+	enforceSegWit := scriptFlags&txscript.ScriptVerifyWitness != 0
 
-	// The number of signature operations must be less than the maximum
-	// allowed per block.  Note that the preliminary sanity checks on a
-	// block also include a check similar to this one, but this check
-	// expands the count to include a precise count of pay-to-script-hash
-	// signature operations in each of the input transaction public key
-	// scripts.
+	// Count signature operations and check inputs in block order. This makes
+	// outputs available only after their creating transaction is checked.
+	// The preliminary block sanity checks count signature operations without
+	// the input scripts; the check here includes pay-to-script-hash inputs.
 	transactions := block.Transactions()
 	totalSigOpCost := 0
+	var totalFees int64
 	for i, tx := range transactions {
 		// Since the first (and only the first) transaction has
 		// already been verified to be a coinbase transaction,
@@ -1222,17 +1257,8 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 				totalSigOpCost, MaxBlockSigOpsCost)
 			return ruleError(ErrTooManySigOps, str)
 		}
-	}
 
-	// Perform several checks on the inputs for each transaction.  Also
-	// accumulate the total fees.  This could technically be combined with
-	// the loop above instead of running another loop over the transactions,
-	// but by separating it we can avoid running the more expensive (though
-	// still relatively cheap as compared to running the scripts) checks
-	// against all the inputs when the signature operations are out of
-	// bounds.
-	var totalFees int64
-	for _, tx := range transactions {
+		// Check the transaction inputs and accumulate the total fees.
 		txFee, err := CheckTransactionInputs(tx, node.height, view,
 			b.chainParams)
 		if err != nil {
@@ -1276,50 +1302,13 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		return ruleError(ErrBadCoinbaseValue, str)
 	}
 
-	// Don't run scripts if this node is before the latest known good
-	// checkpoint since the validity is verified via the checkpoints (all
-	// transactions are included in the merkle root hash and any changes
-	// will therefore be detected by the next checkpoint).  This is a huge
-	// optimization because running the scripts is the most time consuming
-	// portion of block handling.
-	checkpoint := b.LatestCheckpoint()
-	runScripts := true
-	if checkpoint != nil && node.height <= checkpoint.Height {
-		runScripts = false
-	}
+	// Skip scripts only when the best header chain proves this block is an
+	// ancestor of a configured checkpoint. A checkpoint at a higher height
+	// does not validate an off-checkpoint branch that has not reached it.
+	runScripts := !b.canFastAdd(&node.hash)
 
-	// Blocks created after the BIP0016 activation time need to have the
-	// pay-to-script-hash checks enabled.
-	var scriptFlags txscript.ScriptFlags
-	if enforceBIP0016 {
-		scriptFlags |= txscript.ScriptBip16
-	}
-
-	// Enforce DER signatures for block versions 3+ once the historical
-	// activation threshold has been reached.  This is part of BIP0066.
-	blockHeader := &block.MsgBlock().Header
-	if blockHeader.Version >= 3 && node.height >= b.chainParams.BIP0066Height {
-		scriptFlags |= txscript.ScriptVerifyDERSignatures
-	}
-
-	// Enforce CHECKLOCKTIMEVERIFY for block versions 4+ once the historical
-	// activation threshold has been reached.  This is part of BIP0065.
-	if blockHeader.Version >= 4 && node.height >= b.chainParams.BIP0065Height {
-		scriptFlags |= txscript.ScriptVerifyCheckLockTimeVerify
-	}
-
-	// Enforce CHECKSEQUENCEVERIFY during all block validation checks once
-	// the soft-fork deployment is fully active.
-	csvState, err := b.deploymentState(node.parent, chaincfg.DeploymentCSV)
-	if err != nil {
-		return err
-	}
-	if csvState == ThresholdActive {
-		// If the CSV soft-fork is now active, then modify the
-		// scriptFlags to ensure that the CSV op code is properly
-		// validated during the script checks below.
-		scriptFlags |= txscript.ScriptVerifyCheckSequenceVerify
-
+	// Enforce sequence locks once CSV is active.
+	if scriptFlags&txscript.ScriptVerifyCheckSequenceVerify != 0 {
 		// We obtain the MTP of the *previous* block in order to
 		// determine if transactions in the current block are final.
 		medianTime := CalcPastMedianTime(node.parent)
@@ -1345,25 +1334,6 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 				return ruleError(ErrUnfinalizedTx, str)
 			}
 		}
-	}
-
-	// Enforce the segwit soft-fork package once the soft-fork has shifted
-	// into the "active" version bits state.
-	if enforceSegWit {
-		scriptFlags |= txscript.ScriptVerifyWitness
-		scriptFlags |= txscript.ScriptStrictMultiSig
-	}
-
-	// Before we execute the main scripts, we'll also check to see if
-	// taproot is active or not.
-	taprootState, err := b.deploymentState(
-		node.parent, chaincfg.DeploymentTaproot,
-	)
-	if err != nil {
-		return err
-	}
-	if taprootState == ThresholdActive {
-		scriptFlags |= txscript.ScriptVerifyTaproot
 	}
 
 	// Now that the inexpensive checks are done and have passed, verify the
