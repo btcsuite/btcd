@@ -1455,6 +1455,21 @@ func setupMaturedSpendChain(t *testing.T, chain *blockchain.BlockChain,
 	return &prevHash, spendTx
 }
 
+// processTestHeaders advances the verified header chain without connecting
+// the corresponding blocks. A peer's advertised height alone cannot make
+// the sync manager non-current.
+func processTestHeaders(t *testing.T, chain *blockchain.BlockChain,
+	blocks ...*btcutil.Block) {
+
+	t.Helper()
+	for _, block := range blocks {
+		_, err := chain.ProcessBlockHeader(
+			&block.MsgBlock().Header, blockchain.BFNone, false,
+		)
+		require.NoError(t, err)
+	}
+}
+
 // TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent verifies that
 // connecting a replacement block during a multi-block reorg while !sm.current()
 // evicts transactions reinserted by NTBlockDisconnected, while keeping fee
@@ -1505,9 +1520,13 @@ func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
 		&params,
 	)
 
-	// Mark a syncPeer strictly ahead of both branch heights so
-	// sm.current() remains false throughout the reorganization.
-	sm.syncPeer = newSyncCandidate(t, sm, maturity+10)
+	// Keep the verified headers one block ahead through the reorg.
+	branchB3 := buildMaturedBlockWithTx(
+		t, maturity+4, branchB2.Hash(),
+		baseTime.Add(time.Duration(maturity+5)*time.Second),
+		&params,
+	)
+	processTestHeaders(t, chain, branchB1, branchB2, branchB3)
 	require.False(t, sm.current())
 
 	// The sync manager processes each notification before this observer.
@@ -1554,9 +1573,8 @@ func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
 func TestNTBlockConnectedSkipsEmptyMempoolFastPath(t *testing.T) {
 	t.Parallel()
 
-	// Arrange: Build a matured coinbase chain while synced, then set a sync
-	// candidate ahead of the next block so sm.current() is false when a
-	// block carrying a non-coinbase tx connects with an empty mempool.
+	// Keep the header chain ahead while a block with a non-coinbase
+	// transaction connects with an empty pool.
 	params := chaincfg.RegressionNetParams
 	params.Checkpoints = nil
 	notifier := &mockPeerNotifier{}
@@ -1574,16 +1592,20 @@ func TestNTBlockConnectedSkipsEmptyMempoolFastPath(t *testing.T) {
 	)
 	prevHash, spendTx := setupMaturedSpendChain(t, chain, &params, baseTime)
 
-	sm.syncPeer = newSyncCandidate(t, sm, maturity+10)
-	require.False(t, sm.current())
-	require.True(t, txMemPool.IsEmpty())
-	feeHeightBefore := feeEstimator.LastKnownHeight()
-
 	block := buildMaturedBlockWithTx(
 		t, maturity+2, prevHash,
 		baseTime.Add(time.Duration(maturity+2)*time.Second), &params,
 		spendTx,
 	)
+	next := buildMaturedBlockWithTx(
+		t, maturity+3, block.Hash(),
+		baseTime.Add(time.Duration(maturity+3)*time.Second),
+		&params,
+	)
+	processTestHeaders(t, chain, block, next)
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	feeHeightBefore := feeEstimator.LastKnownHeight()
 
 	// Act: Connect the non-coinbase block while non-current with an empty
 	// mempool.
