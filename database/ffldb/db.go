@@ -174,6 +174,11 @@ type cursor struct {
 	dbIter      iterator.Iterator
 	pendingIter iterator.Iterator
 	currentIter iterator.Iterator
+
+	// The pending iterator can change direction independently of the
+	// database iterator.  Its direction determines how Next resumes
+	// after deleting a pending key.
+	pendingBackwards bool
 }
 
 // Enforce cursor implements the database.Cursor interface.
@@ -304,6 +309,7 @@ func (c *cursor) First() bool {
 	// choose the iterator that is both valid and has the smaller key.
 	c.dbIter.First()
 	c.pendingIter.First()
+	c.pendingBackwards = false
 	return c.chooseIterator(true)
 }
 
@@ -321,6 +327,7 @@ func (c *cursor) Last() bool {
 	// choose the iterator that is both valid and has the larger key.
 	c.dbIter.Last()
 	c.pendingIter.Last()
+	c.pendingBackwards = true
 	return c.chooseIterator(false)
 }
 
@@ -339,9 +346,19 @@ func (c *cursor) Next() bool {
 		return false
 	}
 
-	// Move the current iterator to the next entry and choose the iterator
-	// that is both valid and has the smaller key.
-	c.currentIter.Next()
+	if c.currentIter == c.pendingIter && c.pendingBackwards &&
+		c.bucket.tx.pendingRemove.Has(c.currentIter.Key()) {
+
+		// When reversing direction, the merged iterator seeks to the
+		// current key and advances.  The seek already finds the next
+		// key when the current key has been deleted.
+		c.pendingIter.Seek(c.rawKey())
+	} else {
+		c.currentIter.Next()
+	}
+	if c.currentIter == c.pendingIter {
+		c.pendingBackwards = false
+	}
 	return c.chooseIterator(true)
 }
 
@@ -363,6 +380,9 @@ func (c *cursor) Prev() bool {
 	// Move the current iterator to the previous entry and choose the
 	// iterator that is both valid and has the larger key.
 	c.currentIter.Prev()
+	if c.currentIter == c.pendingIter {
+		c.pendingBackwards = true
+	}
 	return c.chooseIterator(false)
 }
 
@@ -381,6 +401,7 @@ func (c *cursor) Seek(seek []byte) bool {
 	seekKey := bucketizedKey(c.bucket.id, seek)
 	c.dbIter.Seek(seekKey)
 	c.pendingIter.Seek(seekKey)
+	c.pendingBackwards = false
 	return c.chooseIterator(true)
 }
 

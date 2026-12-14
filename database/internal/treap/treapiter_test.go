@@ -722,6 +722,125 @@ func TestImmutableEmptyIterator(t *testing.T) {
 	}
 }
 
+// TestIteratorRepositionAfterReseek ensures that positioning an iterator with
+// First, Last, or Seek after a forced reseek makes the following Next or Prev
+// move from the new position.
+func TestIteratorRepositionAfterReseek(t *testing.T) {
+	t.Parallel()
+
+	first := func(iter *Iterator) bool { return iter.First() }
+	last := func(iter *Iterator) bool { return iter.Last() }
+	next := func(iter *Iterator) bool { return iter.Next() }
+	prev := func(iter *Iterator) bool { return iter.Prev() }
+	seek := func(key uint32) func(*Iterator) bool {
+		return func(iter *Iterator) bool {
+			return iter.Seek(serializeUint32(key))
+		}
+	}
+
+	tests := []struct {
+		name       string
+		initial    func(*Iterator) bool
+		reposition func(*Iterator) bool
+		move       func(*Iterator) bool
+		want       uint32
+	}{
+		{"First then Next", last, first, next, 4},
+		{"Last then Prev", first, last, prev, 7},
+		{"Seek then Next", first, seek(7), next, 11},
+		{"Seek then Prev", last, seek(4), prev, 2},
+	}
+
+	ranges := []struct {
+		name     string
+		startKey []byte
+		limitKey []byte
+	}{
+		{"no limits", nil, nil},
+		{"limits", serializeUint32(1), serializeUint32(12)},
+	}
+
+	for _, r := range ranges {
+		for _, test := range tests {
+			// Create a treap with the keys (2, 4, 7, 11) and position
+			// an iterator over it.
+			testTreap := NewMutable()
+			for _, key := range []uint32{2, 4, 7, 11} {
+				testTreap.Put(serializeUint32(key), nil)
+			}
+			iter := testTreap.Iterator(r.startKey, r.limitKey)
+			if !test.initial(iter) {
+				t.Errorf("%s, %s: unexpected exhausted iterator "+
+					"before the update", r.name, test.name)
+				continue
+			}
+
+			// Add a key and force a reseek, then position the
+			// iterator.  The keys are now (2, 4, 5, 7, 11).
+			testTreap.Put(serializeUint32(5), nil)
+			iter.ForceReseek()
+			if !test.reposition(iter) {
+				t.Errorf("%s, %s: unexpected exhausted iterator "+
+					"after repositioning", r.name, test.name)
+				continue
+			}
+
+			// Ensure the move starts from the new position.
+			if !test.move(iter) {
+				t.Errorf("%s, %s: unexpected exhausted iterator "+
+					"after the move", r.name, test.name)
+				continue
+			}
+			wantKey := serializeUint32(test.want)
+			if gotKey := iter.Key(); !bytes.Equal(gotKey, wantKey) {
+				t.Errorf("%s, %s: unexpected key - got %x, want %x",
+					r.name, test.name, gotKey, wantKey)
+			}
+		}
+	}
+}
+
+// TestIteratorSeekDeletedKeyAfterReseek ensures that seeking to the deleted key
+// an iterator was positioned at discards the pending reseek so the following
+// Next moves past the key Seek landed on instead of repeating it.
+func TestIteratorSeekDeletedKeyAfterReseek(t *testing.T) {
+	t.Parallel()
+
+	// Create a treap with the keys (2, 4, 5, 7, 11) and position an
+	// iterator at 5.
+	testTreap := NewMutable()
+	for _, key := range []uint32{2, 4, 5, 7, 11} {
+		testTreap.Put(serializeUint32(key), nil)
+	}
+	iter := testTreap.Iterator(nil, nil)
+	if !iter.Seek(serializeUint32(5)) {
+		t.Fatal("Seek: unexpected exhausted iterator before the delete")
+	}
+
+	// Delete the current key, force a reseek, and seek to the deleted key.
+	// This positions the iterator at 7.
+	testTreap.Delete(serializeUint32(5))
+	iter.ForceReseek()
+	if !iter.Seek(serializeUint32(5)) {
+		t.Fatal("Seek: unexpected exhausted iterator after the delete")
+	}
+	wantSeekKey := serializeUint32(7)
+	if gotKey := iter.Key(); !bytes.Equal(gotKey, wantSeekKey) {
+		t.Fatalf("Seek: unexpected key - got %x, want %x", gotKey,
+			wantSeekKey)
+	}
+
+	// Ensure Next advances from 7 to 11 rather than returning 7 again.
+	if !iter.Next() {
+		t.Fatal("Next: unexpected exhausted iterator")
+	}
+	wantNextKey := serializeUint32(11)
+	if gotKey := iter.Key(); !bytes.Equal(gotKey, wantNextKey) {
+		t.Fatalf("Next: unexpected key - got %x, want %x", gotKey,
+			wantNextKey)
+	}
+}
+
 // TestIteratorSingleLimit ensures that iterators created with only a start key
 // or only a limit key stay within their range for both mutable and immutable
 // treaps.
