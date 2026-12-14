@@ -1455,7 +1455,7 @@ func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
 		-time.Duration(maturity+20) * time.Second,
 	)
 	prevHash, spendTx := setupMaturedSpendChain(t, chain, &params, baseTime)
-	utilSpendTx := btcutil.NewTx(spendTx)
+	txHash := btcutil.NewTx(spendTx).Hash()
 
 	// Confirm spendTx on the initial branch while synced so the transaction
 	// resides on chain with an empty mempool.
@@ -1488,6 +1488,25 @@ func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
 	sm.syncPeer = newSyncCandidate(t, sm, maturity+10)
 	require.False(t, sm.current())
 
+	// The sync manager processes each notification before this observer.
+	var reinserted, removedOnConnect bool
+	chain.Subscribe(func(n *blockchain.Notification) {
+		switch n.Type {
+		case blockchain.NTBlockDisconnected:
+			if *n.Data.(*btcutil.Block).Hash() == *branchA.Hash() {
+				reinserted = txMemPool.IsTransactionInPool(
+					txHash,
+				)
+			}
+		case blockchain.NTBlockConnected:
+			if *n.Data.(*btcutil.Block).Hash() == *branchB1.Hash() {
+				removedOnConnect = !txMemPool.HaveTransaction(
+					txHash,
+				)
+			}
+		}
+	})
+
 	// Act: Process the competing fork blocks to trigger a real multi-block
 	// chain reorganization while !sm.current() is true.
 	_, _, err = chain.ProcessBlock(branchB1, blockchain.BFNone)
@@ -1495,12 +1514,15 @@ func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
 	_, _, err = chain.ProcessBlock(branchB2, blockchain.BFNone)
 	require.NoError(t, err)
 
+	require.True(t, reinserted)
+	require.True(t, removedOnConnect)
+
 	// Assert: Confirmed spendTx is evicted from txMemPool even though
 	// sm.current() is false, while feeEstimator rolls back branchA to
 	// maturity+1 and skips registering branchB1/branchB2.
 	require.False(t, sm.current())
 	require.True(t, txMemPool.IsEmpty())
-	require.False(t, txMemPool.HaveTransaction(utilSpendTx.Hash()))
+	require.False(t, txMemPool.HaveTransaction(txHash))
 	require.Equal(t, feeHeightBeforeSync-1, feeEstimator.LastKnownHeight())
 }
 
