@@ -23,6 +23,7 @@ Changes in 0.28.0-rc1 (release candidate)
     - Drain WebSocket handlers before reconnecting and restore filters
       before re-registering notifications (#2697).
   - Developer and build changes
+    - Build with Go 1.27.5 and require Go 1.26.12 or newer.
     - Update database.Tx.PruneBlocks to accept a retainFrom block hash.
       External database implementations must update their method signature.
     - Add chaincfg.Params.SignetChallenge for custom signet networks.

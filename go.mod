@@ -1,6 +1,6 @@
 module github.com/btcsuite/btcd
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/btcsuite/btcd/address/v2 v2.0.1
