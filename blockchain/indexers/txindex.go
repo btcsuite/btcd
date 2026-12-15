@@ -482,6 +482,17 @@ func DropTxIndex(db database.DB, interrupt <-chan struct{}) error {
 	return dropIndex(db, txIndexKey, txIndexName, interrupt)
 }
 
+// DropTxIndexWithDataDir drops the transaction index and removes any dependent
+// address fast-build staging under dataDir.
+func DropTxIndexWithDataDir(db database.DB, dataDir string,
+	interrupt <-chan struct{}) error {
+
+	if err := DropAddrIndexWithDataDir(db, dataDir, interrupt); err != nil {
+		return err
+	}
+	return dropIndex(db, txIndexKey, txIndexName, interrupt)
+}
+
 // TxIndexInitialized returns true if the tx index has been created previously.
 func TxIndexInitialized(db database.DB) bool {
 	var exists bool
