@@ -986,3 +986,132 @@ func TestListenerInboundLimit(t *testing.T) {
 		t.Fatal("released inbound slot was not reused")
 	}
 }
+
+// errListener is a fake listener whose Accept always fails immediately with
+// the configured error, counting how many times it was called.
+type errListener struct {
+	err   error
+	calls int64
+}
+
+func (l *errListener) Accept() (net.Conn, error) {
+	atomic.AddInt64(&l.calls, 1)
+	return nil, l.err
+}
+
+func (l *errListener) Close() error { return nil }
+
+func (l *errListener) Addr() net.Addr {
+	return &mockAddr{"tcp", "127.0.0.1:8333"}
+}
+
+// newErrListenerManager returns a connection manager (not started) whose
+// only listener is l, so tests can run listenHandler directly.
+func newErrListenerManager(t *testing.T, l net.Listener) *ConnManager {
+	t.Helper()
+	cmgr, err := New(&Config{
+		Listeners: []net.Listener{l},
+		OnAccept:  func(net.Conn) {},
+		Dial:      mockDialer,
+	})
+	if err != nil {
+		t.Fatalf("New error: %v", err)
+	}
+	return cmgr
+}
+
+// TestListenHandlerAcceptBackoff ensures a persistent temporary Accept
+// failure is retried with backoff instead of in a tight loop.
+func TestListenHandlerAcceptBackoff(t *testing.T) {
+	listener := &errListener{err: errors.New("temporary accept error")}
+	cmgr := newErrListenerManager(t, listener)
+
+	cmgr.wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		cmgr.listenHandler(listener)
+		close(done)
+	}()
+
+	// Without backoff this would be millions of calls; with the
+	// 5ms-doubling-to-1s backoff only a handful fit in 200ms
+	// (at roughly 0, 5, 15, 35, 75 and 155ms).
+	time.Sleep(200 * time.Millisecond)
+	cmgr.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("listenHandler did not return after Stop")
+	}
+
+	calls := atomic.LoadInt64(&listener.calls)
+	if calls < 2 || calls > 20 {
+		t.Fatalf("Accept called %d times in 200ms, want a small "+
+			"backoff-limited number", calls)
+	}
+}
+
+// TestListenHandlerClosedListener ensures listenHandler exits instead of
+// retrying forever when the listener has been closed.
+func TestListenHandlerClosedListener(t *testing.T) {
+	listener := &errListener{
+		err: fmt.Errorf("accept tcp: %w", net.ErrClosed),
+	}
+	cmgr := newErrListenerManager(t, listener)
+
+	cmgr.wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		cmgr.listenHandler(listener)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("listenHandler did not exit on closed listener")
+	}
+
+	if calls := atomic.LoadInt64(&listener.calls); calls != 1 {
+		t.Fatalf("Accept called %d times, want exactly 1", calls)
+	}
+}
+
+// TestListenHandlerShutdownDuringBackoff ensures Stop interrupts a backoff
+// wait promptly instead of waiting out the full delay.
+func TestListenHandlerShutdownDuringBackoff(t *testing.T) {
+	listener := &errListener{err: errors.New("temporary accept error")}
+	cmgr := newErrListenerManager(t, listener)
+
+	cmgr.wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		cmgr.listenHandler(listener)
+		close(done)
+	}()
+
+	// Wait until the backoff has grown large (the delay after the 8th
+	// failure is 640ms), then stop and require a prompt return.
+	deadline := time.After(5 * time.Second)
+	for atomic.LoadInt64(&listener.calls) < 8 {
+		select {
+		case <-deadline:
+			t.Fatal("Accept was not retried enough times")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	start := time.Now()
+	cmgr.Stop()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listenHandler did not return after Stop")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("listenHandler took %v to stop during backoff, "+
+			"want it to return promptly", elapsed)
+	}
+}

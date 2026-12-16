@@ -575,15 +575,58 @@ func (cm *ConnManager) Remove(id uint64) {
 // run as a goroutine.
 func (cm *ConnManager) listenHandler(listener net.Listener) {
 	log.Infof("Server listening on %s", listener.Addr())
+
+	// tempDelay is the current backoff delay after a failed Accept,
+	// mirroring net/http's Server.Serve: it starts at 5ms, doubles on
+	// each successive failure up to a 1s cap, and resets on success.
+	// Without it, a persistent Accept failure (e.g. file-descriptor
+	// exhaustion) retries in a tight loop, burning CPU and flooding
+	// the log.
+	var tempDelay time.Duration
+
+out:
 	for atomic.LoadInt32(&cm.stop) == 0 {
 		conn, err := listener.Accept()
 		if err != nil {
-			// Only log the error if not forcibly shutting down.
-			if atomic.LoadInt32(&cm.stop) == 0 {
+			// Don't log or retry if forcibly shutting down.
+			if atomic.LoadInt32(&cm.stop) != 0 {
+				break
+			}
+
+			// A closed listener will never accept again (for
+			// example, the host program closed it while btcd is
+			// used as a library), so stop instead of retrying
+			// forever.  Other errors, such as EMFILE from
+			// file-descriptor exhaustion, are treated as
+			// temporary and retried after the backoff below.
+			if errors.Is(err, net.ErrClosed) {
 				log.Errorf("Can't accept connection: %v", err)
+				break
+			}
+
+			if tempDelay == 0 {
+				tempDelay = 5 * time.Millisecond
+			} else {
+				tempDelay *= 2
+			}
+			if maxDelay := time.Second; tempDelay > maxDelay {
+				tempDelay = maxDelay
+			}
+			log.Errorf("Can't accept connection: %v; "+
+				"retrying in %v", err, tempDelay)
+
+			// Wait out the backoff, but return promptly if the
+			// connection manager is shutting down.
+			timer := time.NewTimer(tempDelay)
+			select {
+			case <-timer.C:
+			case <-cm.quit:
+				timer.Stop()
+				break out
 			}
 			continue
 		}
+		tempDelay = 0
 
 		conn, ok := cm.limitInbound(conn)
 		if !ok {
