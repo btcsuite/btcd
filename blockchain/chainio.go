@@ -1222,7 +1222,7 @@ func (b *BlockChain) initChainState() error {
 	if !hasBlockIndex {
 		err := migrateBlockIndex(b.db)
 		if err != nil {
-			return nil
+			return err
 		}
 	}
 
