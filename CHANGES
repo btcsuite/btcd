@@ -3,7 +3,7 @@ User visible changes for btcd
   A full-node bitcoin implementation written in Go
 ============================================================================
 
-Changes in 0.28.0-rc1 (release candidate)
+Changes in 0.28.0
   - Chain validation and synchronization
     - Verify signet challenges and checkpoint ancestry during block
       validation. Resume interrupted downloads across checkpoints.
@@ -29,7 +29,7 @@ Changes in 0.28.0-rc1 (release candidate)
     - Update database.Tx.PruneBlocks to accept a retainFrom block hash.
       External database implementations must update their method signature.
     - Add chaincfg.Params.SignetChallenge for custom signet networks.
-    - Correct nearest-satoshi rounding in btcutil (#2688).
+    - Use btcutil/v2 v2.0.3 for correct nearest-satoshi rounding (#2688).
     - Check PSBT input consistency and preserve CompactSize key types.
     - Grow v2 transport buffers as packet data arrives.
     - Normalize release archives and restrict automatic Docker image
@@ -37,6 +37,7 @@ Changes in 0.28.0-rc1 (release candidate)
   - Contributors (alphabetical order)
     - allocz
     - Aman
+    - Calvin Kim
     - Olaoluwa Osuntokun
     - yyforyongyu
     - ziggie
