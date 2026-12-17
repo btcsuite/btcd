@@ -12,3 +12,8 @@ The `*.tsv` vectors are generated from the same commit by the extraction
 harness in the `test-vector-extraction` branch of that repository, which prints
 the properties, the encoded scripts and the descriptor-level results the crate
 computes.
+
+`limits.txt` and `limits_tap.txt` are BIP379's limit vectors, copied from
+`bip-0379/` in https://github.com/bitcoin/bips at `01b72c1d`. Each line holds an
+expression at a resource limit or one past it, the limit, and `within` or
+`over`.
