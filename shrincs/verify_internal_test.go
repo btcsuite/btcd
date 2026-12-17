@@ -63,18 +63,15 @@ func TestVerifyRejectsCounterWithoutConstantSum(t *testing.T) {
 	forged := bytes.Clone(good)
 	binary.BigEndian.PutUint16(forged[counterAt:], bad)
 
-	var tips [wotsCChainsSize]byte
-	for i := range uint32(wotsCChainCount) {
-		adrs := wotsCPRFAddr(height, index, sk.leaf.structure, i)
-		x := h.prf(&adrs, &sk.leaf.seed)
-		x = h.wotsCChain(x, 0, idx[i], height, index, i)
-		copy(forged[counterAt+2+int(i)*n:], x[:])
+	var x [wotsCChainsSize]byte
+	prfAdrs := wotsCPRFAddr(height, index, sk.leaf.structure, 0)
+	h.chainSecrets(&prfAdrs, &sk.leaf.seed, x[:])
+	adrs := wotsCHashAddr(height, index, 0, 0)
+	h.chains(&adrs, x[:], chainStarts[:wotsCChainCount], idx[:])
+	copy(forged[counterAt+2:], x[:])
 
-		tip := h.wotsCChain(
-			x, idx[i], 1<<wotsCChainBits-1, height, index, i,
-		)
-		copy(tips[i*n:], tip[:])
-	}
+	tips := x
+	h.chains(&adrs, tips[:], idx[:], chainEnds[:wotsCChainCount])
 
 	// The chains complete to the leaf's real public key, so the signature
 	// is consistent in every respect but the sum.
@@ -106,19 +103,37 @@ func TestHasherIgnoresEarlierCalls(t *testing.T) {
 
 		return h
 	}
-	calls := map[string]func(h *hasher) node{
-		"f":   func(h *hasher) node { return h.f(&adrs, &x) },
-		"h2":  func(h *hasher) node { return h.h2(&adrs, &x, &y) },
-		"prf": func(h *hasher) node { return h.prf(&adrs, &x) },
-		"fChain": func(h *hasher) node {
-			return h.fChain(&adrs, x, 3, 9)
+	calls := map[string]func(h *hasher) []byte{
+		"f": func(h *hasher) []byte {
+			r := h.f(&adrs, &x)
+			return r[:]
 		},
-		"hGrind": func(h *hasher) node {
-			return h.hGrind(&adrs, &digest, 7)
+		"h2": func(h *hasher) []byte {
+			r := h.h2(&adrs, &x, &y)
+			return r[:]
+		},
+		"prf": func(h *hasher) []byte {
+			r := h.prf(&adrs, &x)
+			return r[:]
+		},
+		"hGrind": func(h *hasher) []byte {
+			r := h.hGrind(&adrs, &digest, 7)
+			return r[:]
+		},
+		// Five chains of different lengths fill every lane and leave
+		// one lane to take a second chain.
+		"chains": func(h *hasher) []byte {
+			xs := bytes.Repeat(x[:], 5)
+			a := wotsCHashAddr(200, 9, 0, 0)
+			h.chains(
+				&a, xs, []uint32{0, 3, 1, 0, 2},
+				[]uint32{9, 15, 4, 1, 2},
+			)
+			return xs
 		},
 	}
 	for name, call := range calls {
-		if call(dirty()) != call(newHasher(&seed)) {
+		if !bytes.Equal(call(dirty()), call(newHasher(&seed))) {
 			t.Fatalf("%s depends on an earlier call", name)
 		}
 	}

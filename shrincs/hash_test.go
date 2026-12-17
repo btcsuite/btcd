@@ -136,6 +136,45 @@ func TestHasherEveryLength(t *testing.T) {
 	}
 }
 
+// fChain applies F to x for each step from start up to stop, with the step
+// written into the last payload word of adrs, and returns the chain value
+// at step stop. Both WOTS chain address types keep the step there, so for
+// either one this equals calling f once per step with that address. The
+// address prefix and the padding do not change along a chain, so they are
+// written to the buffer once, and each step rewrites only the step word and
+// the node. The step word of adrs itself is left unchanged. The package itself
+// hashes chains side by side with chains, and fChain is the reference that the
+// tests compare it against.
+func (t *hasher) fChain(adrs *address, x node, start, stop uint32) node {
+	copy(t.buf[:], adrs[:])
+	padded := t.pad(addressSize + n)
+
+	for j := start; j < stop; j++ {
+		binary.BigEndian.PutUint32(t.buf[addressSize-4:addressSize], j)
+		copy(t.buf[addressSize:], x[:])
+
+		// This is the body of finish, repeated for the reason given
+		// there.
+		if err := t.restore.UnmarshalBinary(t.midstate[:]); err != nil {
+			panic(err)
+		}
+		t.w.Write(t.buf[:padded])
+		state, _ := t.save.AppendBinary(t.state[:0])
+		copy(x[:], state[len(sha256Magic):])
+	}
+
+	return x
+}
+
+// wotsTWChain iterates a WOTS-TW chain from step start to step stop.
+func (t *hasher) wotsTWChain(x node, start, stop uint32, layer uint8,
+	tree uint64, keypair, chain uint32) node {
+
+	adrs := wotsTWHashAddr(layer, tree, keypair, chain, 0)
+
+	return t.fChain(&adrs, x, start, stop)
+}
+
 // TestFChainMatchesF checks that fChain equals one call of f per step with
 // the step word set, for both WOTS chain address types and every range of
 // steps a 4-bit chain uses, including the empty range.

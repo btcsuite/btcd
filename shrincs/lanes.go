@@ -166,3 +166,20 @@ func (t *hasher) chains(adrs *address, x []byte, from, to []uint32) {
 		}
 	}
 }
+
+// chainSecrets derives the secret start of each chain in x, which holds a
+// whole number of nodes, from skSeed. The address is that of chain 0.
+func (t *hasher) chainSecrets(adrs *address, skSeed *node, x []byte) {
+	l := &t.lanes
+	l.setPrefix(adrs)
+	for base := 0; base < len(x)/n; base += laneCount {
+		count := min(laneCount, len(x)/n-base)
+		for i := range count {
+			l.set(i, uint16(base+i), 0, skSeed, nil)
+		}
+		t.compress(count)
+		for i := range count {
+			copy(x[(base+i)*n:], l.out[i][:])
+		}
+	}
+}

@@ -155,3 +155,20 @@ func BenchmarkCompress(b *testing.B) {
 		"ns/compression",
 	)
 }
+
+// BenchmarkHasherChains measures the 35 full chains of a WOTS-TW key.
+func BenchmarkHasherChains(b *testing.B) {
+	t := newHasher(&benchSeed)
+	adrs := wotsTWHashAddr(2, 5, 9, 0, 0)
+	var x [wotsTWChainsSize]byte
+
+	b.ReportAllocs()
+	for b.Loop() {
+		t.chains(&adrs, x[:], chainStarts[:], chainEnds[:])
+	}
+	b.ReportMetric(
+		float64(b.Elapsed().Nanoseconds())/
+			float64(b.N*wotsTWChainCount*15),
+		"ns/compression",
+	)
+}

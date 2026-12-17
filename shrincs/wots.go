@@ -8,15 +8,19 @@ import "errors"
 // 2**-350; callers may treat it as unreachable.
 var ErrGrindExhausted = errors.New("shrincs: WOTS+C grinding exhausted")
 
-// chainEnds is the last step of every chain of a one-time key. Both schemes have
-// the same chain length, and WOTS+C uses the first wotsCChainCount entries.
-var chainEnds = func() (ends [wotsTWChainCount]uint32) {
-	for i := range ends {
-		ends[i] = 1<<wotsTWChainBits - 1
-	}
+// chainStarts and chainEnds are the first and last step of every chain of a
+// one-time key. Both schemes have the same chain length, and WOTS+C uses the
+// first wotsCChainCount entries.
+var (
+	chainStarts [wotsTWChainCount]uint32
+	chainEnds   = func() (ends [wotsTWChainCount]uint32) {
+		for i := range ends {
+			ends[i] = 1<<wotsTWChainBits - 1
+		}
 
-	return ends
-}()
+		return ends
+	}()
+)
 
 // base2b decomposes x into len(out) groups of b bits each, most significant
 // first. Bits missing past the end of x read as zero. It matches base_2b in
@@ -63,15 +67,6 @@ func wotsTWIndexes(msg *node) [wotsTWChainCount]uint32 {
 	return idx
 }
 
-// wotsTWChain iterates a WOTS-TW chain from step start to step stop.
-func (t *hasher) wotsTWChain(x node, start, stop uint32, layer uint8,
-	tree uint64, keypair, chain uint32) node {
-
-	adrs := wotsTWHashAddr(layer, tree, keypair, chain, 0)
-
-	return t.fChain(&adrs, x, start, stop)
-}
-
 // wotsTWCompress hashes the chain tips of a WOTS-TW key into its public key.
 func (t *hasher) wotsTWCompress(tips *[wotsTWChainsSize]byte, layer uint8,
 	tree uint64, keypair uint32) node {
@@ -85,14 +80,10 @@ func (t *hasher) wotsTWPubKey(skSeed *node, layer uint8, tree uint64,
 	keypair uint32) node {
 
 	var tips [wotsTWChainsSize]byte
-	for i := range uint32(wotsTWChainCount) {
-		adrs := wotsTWPRFAddr(layer, tree, keypair, i)
-		sk := t.prf(&adrs, skSeed)
-		tip := t.wotsTWChain(
-			sk, 0, 1<<wotsTWChainBits-1, layer, tree, keypair, i,
-		)
-		copy(tips[i*n:], tip[:])
-	}
+	prfAdrs := wotsTWPRFAddr(layer, tree, keypair, 0)
+	t.chainSecrets(&prfAdrs, skSeed, tips[:])
+	adrs := wotsTWHashAddr(layer, tree, keypair, 0, 0)
+	t.chains(&adrs, tips[:], chainStarts[:], chainEnds[:])
 
 	return t.wotsTWCompress(&tips, layer, tree, keypair)
 }
@@ -103,14 +94,14 @@ func (t *hasher) wotsTWSign(sig []byte, msg, skSeed *node, layer uint8,
 	tree uint64, keypair uint32) []byte {
 
 	idx := wotsTWIndexes(msg)
-	for i := range uint32(wotsTWChainCount) {
-		adrs := wotsTWPRFAddr(layer, tree, keypair, i)
-		sk := t.prf(&adrs, skSeed)
-		x := t.wotsTWChain(sk, 0, idx[i], layer, tree, keypair, i)
-		sig = append(sig, x[:]...)
-	}
 
-	return sig
+	var x [wotsTWChainsSize]byte
+	prfAdrs := wotsTWPRFAddr(layer, tree, keypair, 0)
+	t.chainSecrets(&prfAdrs, skSeed, x[:])
+	adrs := wotsTWHashAddr(layer, tree, keypair, 0, 0)
+	t.chains(&adrs, x[:], chainStarts[:], idx[:])
+
+	return append(sig, x[:]...)
 }
 
 // wotsTWPubKeyFromSig recovers a WOTS-TW public key from a signature, which
@@ -125,15 +116,6 @@ func (t *hasher) wotsTWPubKeyFromSig(sig []byte, msg *node, layer uint8,
 	t.chains(&adrs, tips[:], idx[:], chainEnds[:])
 
 	return t.wotsTWCompress(&tips, layer, tree, keypair)
-}
-
-// wotsCChain iterates a WOTS+C chain from step start to step stop.
-func (t *hasher) wotsCChain(x node, start, stop uint32, height uint8,
-	index uint64, chain uint32) node {
-
-	adrs := wotsCHashAddr(height, index, chain, 0)
-
-	return t.fChain(&adrs, x, start, stop)
 }
 
 // wotsCCompress hashes the chain tips of a WOTS+C key into its public key.
@@ -184,12 +166,13 @@ func (t *hasher) wotsCPubKey(ls *leafSecret, height uint8,
 	index uint64) node {
 
 	var tips [wotsCChainsSize]byte
-	for i := range uint32(wotsCChainCount) {
-		adrs := wotsCPRFAddr(height, index, ls.structure, i)
-		sk := t.prf(&adrs, &ls.seed)
-		tip := t.wotsCChain(sk, 0, 1<<wotsCChainBits-1, height, index, i)
-		copy(tips[i*n:], tip[:])
-	}
+	prfAdrs := wotsCPRFAddr(height, index, ls.structure, 0)
+	t.chainSecrets(&prfAdrs, &ls.seed, tips[:])
+	adrs := wotsCHashAddr(height, index, 0, 0)
+	t.chains(
+		&adrs, tips[:], chainStarts[:wotsCChainCount],
+		chainEnds[:wotsCChainCount],
+	)
 
 	return t.wotsCCompress(tips[:], height, index)
 }
@@ -205,14 +188,14 @@ func (t *hasher) wotsCSign(sig []byte, digest *[32]byte, ls *leafSecret,
 	}
 
 	sig = append(sig, byte(counter>>8), byte(counter))
-	for i := range uint32(wotsCChainCount) {
-		adrs := wotsCPRFAddr(height, index, ls.structure, i)
-		sk := t.prf(&adrs, &ls.seed)
-		x := t.wotsCChain(sk, 0, idx[i], height, index, i)
-		sig = append(sig, x[:]...)
-	}
 
-	return sig, nil
+	var x [wotsCChainsSize]byte
+	prfAdrs := wotsCPRFAddr(height, index, ls.structure, 0)
+	t.chainSecrets(&prfAdrs, &ls.seed, x[:])
+	adrs := wotsCHashAddr(height, index, 0, 0)
+	t.chains(&adrs, x[:], chainStarts[:wotsCChainCount], idx[:])
+
+	return append(sig, x[:]...), nil
 }
 
 // wotsCPubKeyFromSig recovers a WOTS+C public key from a signature of

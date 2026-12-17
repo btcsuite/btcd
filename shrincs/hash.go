@@ -183,8 +183,8 @@ func newHasher(pkSeed *node) *hasher {
 // After the last padded block the chaining words are the digest, and its
 // first n bytes are the first four words, which the serialized state holds
 // in big-endian order right after the magic. The body is kept in one
-// function, and fChain and compress repeat it, because moving it into a helper
-// the compiler will not inline measured about 6 ns slower on F, a sixth of its
+// function, and compress repeats it, because moving it into a helper the
+// compiler will not inline measured about 6 ns slower on F, a sixth of its
 // cost.
 func (t *hasher) finish(size int) node {
 	padded := t.pad(size)
@@ -231,34 +231,6 @@ func (t *hasher) tweak(adrs *address, m []byte) node {
 // f is the tweakable hash F on a single node.
 func (t *hasher) f(adrs *address, m *node) node {
 	return t.tweak(adrs, m[:])
-}
-
-// fChain applies F to x for each step from start up to stop, with the step
-// written into the last payload word of adrs, and returns the chain value
-// at step stop. Both WOTS chain address types keep the step there, so for
-// either one this equals calling f once per step with that address. The
-// address prefix and the padding do not change along a chain, so they are
-// written to the buffer once, and each step rewrites only the step word and
-// the node. The step word of adrs itself is left unchanged.
-func (t *hasher) fChain(adrs *address, x node, start, stop uint32) node {
-	copy(t.buf[:], adrs[:])
-	padded := t.pad(addressSize + n)
-
-	for j := start; j < stop; j++ {
-		binary.BigEndian.PutUint32(t.buf[addressSize-4:addressSize], j)
-		copy(t.buf[addressSize:], x[:])
-
-		// This is the body of finish, repeated for the reason given
-		// there.
-		if err := t.restore.UnmarshalBinary(t.midstate[:]); err != nil {
-			panic(err)
-		}
-		t.w.Write(t.buf[:padded])
-		state, _ := t.save.AppendBinary(t.state[:0])
-		copy(x[:], state[len(sha256Magic):])
-	}
-
-	return x
 }
 
 // h2 is the tweakable hash H on a pair of child nodes.
