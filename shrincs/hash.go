@@ -132,6 +132,11 @@ type hasher struct {
 	midstate [sha256StateSize]byte
 	buf      [maxPaddedInput]byte
 	state    [sha256StateSize]byte
+
+	// chaining holds the chaining words of the midstate, and lanes the
+	// inputs and outputs of compress.
+	chaining [8]uint32
+	lanes    lanes
 }
 
 // newHasher returns a hasher keyed to pkSeed.
@@ -161,6 +166,11 @@ func newHasher(pkSeed *node) *hasher {
 
 		panic("shrincs: unexpected SHA-256 state encoding")
 	}
+	for i := range t.chaining {
+		t.chaining[i] = binary.BigEndian.Uint32(
+			midstate[len(sha256Magic)+4*i:],
+		)
+	}
 
 	return t
 }
@@ -173,8 +183,8 @@ func newHasher(pkSeed *node) *hasher {
 // After the last padded block the chaining words are the digest, and its
 // first n bytes are the first four words, which the serialized state holds
 // in big-endian order right after the magic. The body is kept in one
-// function, and fChain repeats it, because moving it into a helper the
-// compiler will not inline measured about 6 ns slower on F, a sixth of its
+// function, and fChain and compress repeat it, because moving it into a helper
+// the compiler will not inline measured about 6 ns slower on F, a sixth of its
 // cost.
 func (t *hasher) finish(size int) node {
 	padded := t.pad(size)

@@ -134,3 +134,24 @@ func BenchmarkPRFMsgSF(b *testing.B) {
 		benchSink = prfMsgSF(&benchSeed, &benchSeed, 3, 7, benchMsg)
 	}
 }
+
+// BenchmarkCompress measures one call of compress on every lane, with each
+// output fed back into its lane as a WOTS chain does.
+func BenchmarkCompress(b *testing.B) {
+	t := newHasher(&benchSeed)
+	for i := range laneCount {
+		t.lanes.set(i, uint16(i), 0, &benchSeed, nil)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		t.compress(laneCount)
+		for i := range laneCount {
+			copy(t.lanes.tail[i][laneMsg:], t.lanes.out[i][:])
+		}
+	}
+	b.ReportMetric(
+		float64(b.Elapsed().Nanoseconds())/float64(b.N*laneCount),
+		"ns/compression",
+	)
+}
