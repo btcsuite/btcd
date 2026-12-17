@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -1436,4 +1437,205 @@ func TestDecodeLargeScripts(t *testing.T) {
 
 	_, err := DecodeInsane(script, P2TR, keys)
 	require.ErrorContains(t, err, "maximum script size of 10000")
+}
+
+// TestDecodeRustVectors decodes the scripts of testdata/decoded_from_rust.tsv
+// and decoded_from_rust_tap.tsv, which hold what rust-miniscript decodes them
+// to (see testdata/README.md), and expects the same expression and the same
+// sanity, or a refusal where rust refuses.
+func TestDecodeRustVectors(t *testing.T) {
+	t.Parallel()
+
+	files := []struct {
+		ctx  Context
+		path string
+	}{
+		{ctx: P2WSH, path: "testdata/decoded_from_rust.tsv"},
+		{ctx: P2TR, path: "testdata/decoded_from_rust_tap.tsv"},
+	}
+	for _, file := range files {
+		keys := corpusKeySource(file.ctx)
+
+		content, err := os.ReadFile(file.path)
+		require.NoError(t, err)
+
+		decoded, refused := 0, 0
+		lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+		for _, line := range lines {
+			fields := strings.Split(line, "\t")
+			script, err := hex.DecodeString(fields[0])
+			require.NoError(t, err, line)
+
+			node, err := DecodeInsane(script, file.ctx, keys)
+			if len(fields) == 2 && fields[1] == "ERR" {
+				require.Error(t, err, line)
+				refused++
+
+				continue
+			}
+			require.Len(t, fields, 3, line)
+			require.NoError(t, err, line)
+
+			want, err := ParseInsane(fields[1], file.ctx)
+			require.NoError(t, err, line)
+			require.Equal(t, want.String(), node.String(), line)
+
+			_, err = Decode(script, file.ctx, keys)
+			require.Equal(
+				t, fields[2] == "sane", err == nil,
+				"%s: %v", line, err,
+			)
+			decoded++
+		}
+		require.NotZero(t, decoded)
+		require.NotZero(t, refused)
+	}
+}
+
+// TestDecodeCoreVectors decodes the scripts of the fixed tests of Core's
+// miniscript_tests.cpp (testdata/tests_from_core.tsv) in both contexts. Core
+// decodes the script of every valid one and checks that it encodes back to
+// the same script, and so does this test. Where Core gives the script, the
+// one Script builds must be the same.
+func TestDecodeCoreVectors(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("testdata/tests_from_core.tsv")
+	require.NoError(t, err)
+
+	hexKey := regexp.MustCompile(`\b0[23][0-9a-f]{64}\b`)
+	decoded := 0
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		require.Len(t, fields, 4, line)
+		expr, modes := fields[0], "|"+fields[3]+"|"
+
+		for _, ctx := range []Context{P2WSH, P2TR} {
+			want, invalid := fields[1], "|P2WSH_INVALID|"
+			if ctx == P2TR {
+				invalid = "|TAPSCRIPT_INVALID|"
+				if fields[2] != "=" {
+					want = fields[2]
+				}
+			}
+			if !strings.Contains(modes, "|VALID|") ||
+				strings.Contains(modes, invalid) {
+
+				continue
+			}
+
+			// Core's keys are compressed, and stand for their
+			// x-only form in Tapscript.
+			lookupVar := func(identifier string) ([]byte, error) {
+				if !hexKey.MatchString(identifier) {
+					return nil, nil
+				}
+				key, err := hex.DecodeString(identifier)
+				if err != nil || ctx != P2TR {
+					return key, err
+				}
+
+				return key[1:], nil
+			}
+			byHash := make(map[string][]byte)
+			for _, id := range hexKey.FindAllString(expr, -1) {
+				key, err := lookupVar(id)
+				require.NoError(t, err)
+				byHash[string(address.Hash160(key))] = key
+			}
+			keys := KeySource{
+				LookupPubKey: func(hash []byte) ([]byte, bool) {
+					key, ok := byHash[string(hash)]
+					return key, ok
+				},
+			}
+
+			// ApplyVars refuses the one test that repeats a key in
+			// two multi, whose script Core gives.
+			parsed, err := ParseInsane(expr, ctx)
+			require.NoError(t, err, expr)
+			if err := parsed.ApplyVars(lookupVar); err != nil {
+				script, err := hex.DecodeString(want)
+				require.NoError(t, err, expr)
+				_, err = Decode(script, ctx, keys)
+				require.ErrorContains(
+					t, err, "duplicate key", expr,
+				)
+				node, err := DecodeInsane(script, ctx, keys)
+				require.NoError(t, err, expr)
+				decodedScript, err := node.Script()
+				require.NoError(t, err, expr)
+				require.Equal(t, script, decodedScript, expr)
+				decoded++
+
+				continue
+			}
+
+			script, err := parsed.Script()
+			require.NoError(t, err, expr)
+			if want != "?" {
+				require.Equal(
+					t, want, hex.EncodeToString(script),
+					expr,
+				)
+			}
+
+			node, err := DecodeInsane(script, ctx, keys)
+			require.NoError(t, err, expr)
+			decodedScript, err := node.Script()
+			require.NoError(t, err, expr)
+			require.Equal(t, script, decodedScript, expr)
+
+			_, parseErr := Parse(expr, ctx)
+			_, decodeErr := Decode(script, ctx, keys)
+			require.Equal(
+				t, parseErr == nil, decodeErr == nil,
+				"%s: Parse says %v, Decode says %v", expr,
+				parseErr, decodeErr,
+			)
+			decoded++
+		}
+	}
+	require.NotZero(t, decoded)
+}
+
+// TestDecodeRustCases decodes the scripts of rust-miniscript's own decoding
+// test, deserialize in src/miniscript/mod.rs at 698b97f, most of which its
+// fuzzer found. rust decodes them with decode_consensus, which skips the
+// sanity checks, as DecodeInsane does.
+func TestDecodeRustCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		script string
+		ok     bool
+	}{
+		{script: "", ok: false},
+		{script: "00", ok: true},
+		{script: "51", ok: true},
+		{script: "69", ok: false},
+		{script: "0000", ok: false},
+		{script: "1001", ok: false},
+		{script: "03990300b2", ok: false},
+		{script: "8559b2", ok: false},
+		{script: "4c0169b2", ok: false},
+		{script: "0000af0000ae85", ok: false},
+		{script: "0000000000af", ok: false},
+		{script: "04009a2970af00", ok: false},
+		{
+			script: "2102ffffffffffffffefefefefefefefefefefef394c" +
+				"0fe5b711179e124008584753ac6900",
+			ok: false,
+		},
+	}
+	for _, test := range tests {
+		script, err := hex.DecodeString(test.script)
+		require.NoError(t, err)
+
+		_, err = DecodeInsane(script, P2WSH, KeySource{})
+		require.Equal(
+			t, test.ok, err == nil, "%q: %v", test.script, err,
+		)
+	}
 }
