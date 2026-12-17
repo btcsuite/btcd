@@ -3,11 +3,82 @@ package addrmgr
 import (
 	"math/rand"
 	"net"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/wire/v2"
 )
+
+// TestLoadPeersKeepsUnusableFile ensures that loadPeers only removes the peers
+// file when it is corrupt, and keeps a file that can't be read or was written
+// with a newer serialization version.
+func TestLoadPeersKeepsUnusableFile(t *testing.T) {
+	tests := []struct {
+		name        string
+		contents    string
+		unreadable  bool
+		wantPresent bool
+	}{
+		{
+			name:        "unreadable file",
+			contents:    `{"Version":2}`,
+			unreadable:  true,
+			wantPresent: true,
+		},
+		{
+			name:        "newer version",
+			contents:    `{"Version":3}`,
+			wantPresent: true,
+		},
+		{
+			name:        "malformed json",
+			contents:    `{not valid json`,
+			wantPresent: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// Permission bits don't stop root from reading the
+			// file, and Windows doesn't support them the same way.
+			if test.unreadable && (runtime.GOOS == "windows" ||
+				os.Geteuid() == 0) {
+
+				t.Skip("file permissions can't make the file " +
+					"unreadable here")
+			}
+
+			addrMgr := New(t.TempDir(), nil)
+			err := os.WriteFile(
+				addrMgr.peersFile, []byte(test.contents), 0o600,
+			)
+			if err != nil {
+				t.Fatalf("failed to write peers file: %v", err)
+			}
+			if test.unreadable {
+				err := os.Chmod(addrMgr.peersFile, 0)
+				if err != nil {
+					t.Fatalf("failed to make peers file "+
+						"unreadable: %v", err)
+				}
+			}
+
+			addrMgr.loadPeers()
+
+			_, err = os.Stat(addrMgr.peersFile)
+			gotPresent := err == nil
+			if gotPresent != test.wantPresent {
+				t.Fatalf("peers file present = %v, want %v",
+					gotPresent, test.wantPresent)
+			}
+			if n := addrMgr.numAddresses(); n != 0 {
+				t.Fatalf("expected no addresses, got %d", n)
+			}
+		})
+	}
+}
 
 // randAddr generates a *wire.NetAddressV2 backed by a random IPv4/IPv6
 // address.  Some of the returned addresses may not be routable.

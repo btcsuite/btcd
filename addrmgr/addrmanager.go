@@ -11,6 +11,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -420,8 +421,16 @@ func (a *AddrManager) savePeers() {
 	}
 }
 
+// errPeersFileUnusable is wrapped by the errors deserializePeers returns
+// when the peers file can't be read or uses a serialization version newer
+// than this version supports.  Such a file is not corrupt, so it is kept on
+// disk instead of being removed.
+var errPeersFileUnusable = errors.New("peers file can't be used")
+
 // loadPeers loads the known address from the saved file.  If empty, missing, or
-// malformed file, just don't load anything and start fresh
+// malformed file, just don't load anything and start fresh.  A malformed file
+// is removed, while a file that can't be read or has a newer serialization
+// version is left in place.
 func (a *AddrManager) loadPeers() {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
@@ -429,11 +438,16 @@ func (a *AddrManager) loadPeers() {
 	err := a.deserializePeers(a.peersFile)
 	if err != nil {
 		log.Errorf("Failed to parse file %s: %v", a.peersFile, err)
-		// if it is invalid we nuke the old one unconditionally.
-		err = os.Remove(a.peersFile)
-		if err != nil {
-			log.Warnf("Failed to remove corrupt peers file %s: %v",
-				a.peersFile, err)
+
+		// Only remove the file when it is corrupt.  A file that can't
+		// be read right now or was written by a newer version may
+		// still be valid.
+		if !errors.Is(err, errPeersFileUnusable) {
+			err = os.Remove(a.peersFile)
+			if err != nil {
+				log.Warnf("Failed to remove corrupt peers "+
+					"file %s: %v", a.peersFile, err)
+			}
 		}
 		a.reset()
 		return
@@ -449,7 +463,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 	}
 	r, err := os.Open(filePath)
 	if err != nil {
-		return fmt.Errorf("%s error opening file: %v", filePath, err)
+		return fmt.Errorf("%w: %s error opening file: %v",
+			errPeersFileUnusable, filePath, err)
 	}
 	defer r.Close()
 
@@ -464,8 +479,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 	// fields it understands), we'll only return an error upon seeing a
 	// version past our latest supported version.
 	if sam.Version > serialisationVersion {
-		return fmt.Errorf("unknown version %v in serialized "+
-			"addrmanager", sam.Version)
+		return fmt.Errorf("%w: unknown version %v in serialized "+
+			"addrmanager", errPeersFileUnusable, sam.Version)
 	}
 
 	copy(a.key[:], sam.Key[:])
