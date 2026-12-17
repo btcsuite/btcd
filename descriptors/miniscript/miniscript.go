@@ -340,6 +340,14 @@ func ParseInsane(miniscript string, ctx Context) (*AST, error) {
 		return nil, err
 	}
 
+	return analyze(node, ctx)
+}
+
+// analyze runs every check and analysis pass of ParseInsane on a tree in the
+// shape createAST builds: wrapper letters still in the wrappers field of the
+// node they apply to, syntactic sugar not yet expanded, and the numeric
+// arguments still in their identifiers as decimal text.
+func analyze(node *AST, ctx Context) (*AST, error) {
 	// Reject expressions that nest too deeply before anything walks the
 	// tree recursively, since that is what a deeply nested expression would
 	// otherwise crash.
@@ -377,6 +385,7 @@ func ParseInsane(miniscript string, ctx Context) (*AST, error) {
 		computeTimelocks,
 	}
 	for _, transform := range transformers {
+		var err error
 		node, err = node.apply(transform)
 		if err != nil {
 			return nil, err
