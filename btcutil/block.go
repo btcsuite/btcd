@@ -162,11 +162,10 @@ func (b *Block) Transactions() []*Tx {
 	// Generate and cache the wrapped transactions for all that haven't
 	// already been done.
 	for i, tx := range b.transactions {
+		size := b.msgBlock.Transactions[i].SerializeSize()
 		if tx == nil {
 			newTx := NewTx(b.msgBlock.Transactions[i])
 			newTx.SetIndex(i)
-
-			size := b.msgBlock.Transactions[i].SerializeSize()
 
 			// The block may not always have the serializedBlock.
 			if len(b.serializedBlock) > 0 {
@@ -175,13 +174,13 @@ func (b *Block) Transactions() []*Tx {
 				newTx.setBytes(
 					b.serializedBlock[offset : offset+size],
 				)
-
-				// Increment offset for this block.
-				offset += size
 			}
 
 			b.transactions[i] = newTx
 		}
+
+		// Advance past this tx even if it was already wrapped by Tx.
+		offset += size
 	}
 
 	b.txnsGenerated = true
