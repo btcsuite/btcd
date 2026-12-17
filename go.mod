@@ -19,9 +19,9 @@ require (
 	github.com/jrick/logrotate v1.1.2
 	github.com/stretchr/testify v1.12.1
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d
-	golang.org/x/crypto v0.57.0
-	golang.org/x/net v0.60.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
 	pgregory.net/rapid v1.3.0
 )
