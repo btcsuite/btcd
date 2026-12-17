@@ -8,6 +8,16 @@ import "errors"
 // 2**-350; callers may treat it as unreachable.
 var ErrGrindExhausted = errors.New("shrincs: WOTS+C grinding exhausted")
 
+// chainEnds is the last step of every chain of a one-time key. Both schemes have
+// the same chain length, and WOTS+C uses the first wotsCChainCount entries.
+var chainEnds = func() (ends [wotsTWChainCount]uint32) {
+	for i := range ends {
+		ends[i] = 1<<wotsTWChainBits - 1
+	}
+
+	return ends
+}()
+
 // base2b decomposes x into len(out) groups of b bits each, most significant
 // first. Bits missing past the end of x read as zero. It matches base_2b in
 // the specification, and requires b <= 32.
@@ -110,14 +120,9 @@ func (t *hasher) wotsTWPubKeyFromSig(sig []byte, msg *node, layer uint8,
 
 	idx := wotsTWIndexes(msg)
 
-	var tips [wotsTWChainsSize]byte
-	for i := range uint32(wotsTWChainCount) {
-		x := node(sig[i*n : (i+1)*n])
-		tip := t.wotsTWChain(
-			x, idx[i], 1<<wotsTWChainBits-1, layer, tree, keypair, i,
-		)
-		copy(tips[i*n:], tip[:])
-	}
+	tips := [wotsTWChainsSize]byte(sig)
+	adrs := wotsTWHashAddr(layer, tree, keypair, 0, 0)
+	t.chains(&adrs, tips[:], idx[:], chainEnds[:])
 
 	return t.wotsTWCompress(&tips, layer, tree, keypair)
 }
@@ -222,14 +227,9 @@ func (t *hasher) wotsCPubKeyFromSig(sig []byte, digest *[32]byte,
 		return node{}, false
 	}
 
-	var tips [wotsCChainsSize]byte
-	for i := range uint32(wotsCChainCount) {
-		x := node(sig[2+i*n : 2+(i+1)*n])
-		tip := t.wotsCChain(
-			x, idx[i], 1<<wotsCChainBits-1, height, index, i,
-		)
-		copy(tips[i*n:], tip[:])
-	}
+	tips := [wotsCChainsSize]byte(sig[2:])
+	adrs := wotsCHashAddr(height, index, 0, 0)
+	t.chains(&adrs, tips[:], idx[:], chainEnds[:wotsCChainCount])
 
 	return t.wotsCCompress(tips[:], height, index), true
 }

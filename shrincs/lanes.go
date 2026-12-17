@@ -83,3 +83,86 @@ func (t *hasher) compress(count int) {
 		copy(l.out[i][:], state[len(sha256Magic):])
 	}
 }
+
+// chains advances each chain value in x, which holds one node per entry of
+// from, from step from[i] to step to[i]. Every chain is at most
+// 1<<wotsTWChainBits - 1 steps long. The address is that of chain 0 at step 0.
+//
+// The chains differ in length, so they are started longest first and a lane
+// that finishes one takes the next. The lanes then run dry at nearly the same
+// time.
+func (t *hasher) chains(adrs *address, x []byte, from, to []uint32) {
+	// Sort the chains by length into one linked list per length. Links are
+	// chain indexes plus one, so that zero ends a list.
+	var (
+		first [1 << wotsTWChainBits]uint8
+		next  [wotsTWChainCount + 1]uint8
+		order [wotsTWChainCount]uint8
+	)
+	for i := range from {
+		steps := to[i] - from[i]
+		next[i+1] = first[steps]
+		first[steps] = uint8(i + 1)
+	}
+	todo := order[:0]
+	for steps := len(first) - 1; steps > 0; steps-- {
+		for c := first[steps]; c != 0; c = next[c] {
+			todo = append(todo, c-1)
+		}
+	}
+
+	type lane struct {
+		chain      uint8
+		step, stop uint32
+	}
+	var (
+		l       = &t.lanes
+		running [laneCount]lane
+		active  int
+	)
+	start := func(i int) {
+		c := todo[0]
+		todo = todo[1:]
+		running[i] = lane{chain: c, step: from[c], stop: to[c]}
+		l.set(i, uint16(c), from[c], (*node)(x[int(c)*n:]), nil)
+	}
+
+	l.setPrefix(adrs)
+	for active < laneCount && len(todo) > 0 {
+		start(active)
+		active++
+	}
+
+	for active > 0 {
+		t.compress(active)
+
+		for i := 0; i < active; {
+			r := &running[i]
+			r.step++
+			if r.step < r.stop {
+				binary.BigEndian.PutUint32(
+					l.tail[i][laneStep:], r.step,
+				)
+				copy(l.tail[i][laneMsg:], l.out[i][:])
+				i++
+
+				continue
+			}
+
+			copy(x[int(r.chain)*n:], l.out[i][:])
+			if len(todo) > 0 {
+				start(i)
+				i++
+
+				continue
+			}
+
+			// No chain is left to start, so move the last lane
+			// here and look at this slot again.
+			active--
+			running[i] = running[active]
+			l.tail[i] = l.tail[active]
+			l.out[i] = l.out[active]
+		}
+	}
+}
