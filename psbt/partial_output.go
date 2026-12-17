@@ -45,6 +45,12 @@ func (po *POutput) deserialize(r io.Reader) error {
 			break
 		}
 
+		if OutputType(keyCode) == ProprietaryOutputType &&
+			!validateProprietaryKeyData(keyData) {
+
+			return ErrInvalidKeyData
+		}
+
 		value, err := wire.ReadVarBytes(
 			r, 0, MaxPsbtValueLength, "PSBT value",
 		)

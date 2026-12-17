@@ -114,6 +114,25 @@ const (
 	// scripts necessary for the input to pass validation.
 	FinalScriptWitnessType InputType = 8
 
+	// Ripemd160InputType carries the RIPEMD160 hash of the preimage
+	// along with the key ({0x0a}|{20-byte hash}). The value is the hash
+	// preimage.
+	Ripemd160InputType InputType = 0x0a
+
+	// Sha256InputType carries the SHA256 hash of the preimage along with
+	// the key ({0x0b}|{32-byte hash}). The value is the hash preimage.
+	Sha256InputType InputType = 0x0b
+
+	// Hash160InputType carries the HASH160 hash of the preimage along
+	// with the key ({0x0c}|{20-byte hash}). The value is the hash
+	// preimage.
+	Hash160InputType InputType = 0x0c
+
+	// Hash256InputType carries the HASH256 hash of the preimage along
+	// with the key ({0x0d}|{32-byte hash}). The value is the hash
+	// preimage.
+	Hash256InputType InputType = 0x0d
+
 	// TaprootKeySpendSignatureType is an empty key ({0x13}). The value is
 	// a 64-byte Schnorr signature or a 65-byte Schnorr signature with the
 	// one byte sighash type appended to it.
@@ -200,4 +219,13 @@ const (
 	// followed by said number of 32-byte leaf hashes. The rest of the value
 	// is then identical to the Bip32DerivationInputType value.
 	TaprootBip32DerivationOutputType OutputType = 7
+
+	// ProprietaryOutputType is a custom type for use by devs.
+	//
+	// The key ({0xFC}|<prefix>|{subtype}|{key data}), is a variable length
+	// identifier prefix, followed by a subtype, followed by the key data
+	// itself.
+	//
+	// The value is any value data as defined by the proprietary type user.
+	ProprietaryOutputType OutputType = 0xFC
 )
