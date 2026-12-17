@@ -86,6 +86,12 @@ func TestAmountCreation(t *testing.T) {
 			valid:    true,
 			expected: 0,
 		},
+		{
+			name:     "near int64 limit",
+			amount:   92233720368,
+			valid:    true,
+			expected: 92233720368 * SatoshiPerBitcoin,
+		},
 
 		// Negative tests.
 		{
@@ -101,6 +107,21 @@ func TestAmountCreation(t *testing.T) {
 		{
 			name:   "+infinity",
 			amount: math.Inf(1),
+			valid:  false,
+		},
+		{
+			name:   "exceeds int64 satoshi",
+			amount: 1e11,
+			valid:  false,
+		},
+		{
+			name:   "below int64 satoshi",
+			amount: -1e11,
+			valid:  false,
+		},
+		{
+			name:   "rounds to 2^63 satoshi",
+			amount: float64(math.MaxInt64) / SatoshiPerBitcoin,
 			valid:  false,
 		},
 	}
