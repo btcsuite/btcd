@@ -139,7 +139,7 @@ type scriptVector struct {
 
 // readScriptVectors returns the rows of the rust-miniscript script corpus of
 // the given context, leaving out the expressions rust-miniscript rejects.
-func readScriptVectors(t *testing.T, ctx Context) []scriptVector {
+func readScriptVectors(t testing.TB, ctx Context) []scriptVector {
 	t.Helper()
 
 	path := "testdata/scripts_from_rust.tsv"

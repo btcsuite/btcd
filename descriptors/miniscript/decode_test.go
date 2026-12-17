@@ -1639,3 +1639,101 @@ func TestDecodeRustCases(t *testing.T) {
 		)
 	}
 }
+
+// FuzzDecode decodes arbitrary bytes as a script in each context. Whatever
+// decodes must have exactly the script it was decoded from, must parse back
+// from its String into an expression with the same script, and must survive
+// every other pass, and Decode must take the script exactly when Parse takes
+// that expression.
+func FuzzDecode(f *testing.F) {
+	for _, ctx := range []Context{P2WSH, P2TR} {
+		for i, vector := range readScriptVectors(f, ctx) {
+			// A sample of the corpora keeps the seed run of every
+			// go test short; TestDecodeCorpus decodes all of it.
+			if i%20 != 0 {
+				continue
+			}
+			script, err := hex.DecodeString(vector.scriptHex)
+			require.NoError(f, err)
+			f.Add(script)
+		}
+	}
+	f.Add([]byte{})
+	f.Add([]byte{txscript.OP_1})
+
+	// Keys are named by their hex, which ApplyVars reads back.
+	keys := make(map[Context]KeySource, 3)
+	for _, ctx := range []Context{P2WSH, P2TR, Legacy} {
+		keys[ctx] = KeySource{
+			LookupPubKey: corpusKeySource(ctx).LookupPubKey,
+		}
+	}
+	noVars := func(string) ([]byte, error) {
+		return nil, nil
+	}
+
+	f.Fuzz(func(t *testing.T, script []byte) {
+		if len(script) > maxTapscriptSize {
+			return
+		}
+
+		for _, ctx := range []Context{P2WSH, P2TR, Legacy} {
+			node, err := DecodeInsane(script, ctx, keys[ctx])
+			if err != nil {
+				continue
+			}
+
+			decodedScript, err := node.Script()
+			require.NoError(t, err)
+			require.Equal(t, script, decodedScript)
+
+			reparsed, err := ParseInsane(node.String(), ctx)
+			require.NoError(t, err, node.String())
+			require.Equal(t, node.String(), reparsed.String())
+
+			_, parseErr := Parse(node.String(), ctx)
+			_, decodeErr := Decode(script, ctx, keys[ctx])
+			require.Equal(
+				t, parseErr == nil, decodeErr == nil,
+				"%s: Parse says %v, Decode says %v",
+				node.String(), parseErr, decodeErr,
+			)
+
+			// ApplyVars refuses a repeated key, which DecodeInsane
+			// takes.
+			if reparsed.ApplyVars(noVars) == nil {
+				reparsedScript, err := reparsed.Script()
+				require.NoError(t, err, node.String())
+				require.Equal(t, script, reparsedScript)
+			}
+
+			exerciseAST(t, node.Clone(), ctx, node.String())
+		}
+	})
+}
+
+// BenchmarkDecode reports the time to decode a script of the rust-miniscript
+// corpora, cycling through all of them.
+func BenchmarkDecode(b *testing.B) {
+	for _, ctx := range []Context{P2WSH, P2TR} {
+		var scripts [][]byte
+		for _, vector := range readScriptVectors(b, ctx) {
+			script, err := hex.DecodeString(vector.scriptHex)
+			require.NoError(b, err)
+			scripts = append(scripts, script)
+		}
+		keys := corpusKeySource(ctx)
+
+		b.Run(ctx.String(), func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				script := scripts[i%len(scripts)]
+				_, err := DecodeInsane(script, ctx, keys)
+				if err != nil {
+					require.FailNow(b, err.Error())
+				}
+			}
+		})
+	}
+}
