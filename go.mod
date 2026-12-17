@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/btcsuite/btcd/address/v2 v2.0.1
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1
-	github.com/btcsuite/btcd/btcutil/v2 v2.0.2
+	github.com/btcsuite/btcd/btcutil/v2 v2.0.3
 	github.com/btcsuite/btcd/chaincfg/v2 v2.0.1
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0
 	github.com/btcsuite/btcd/txscript/v2 v2.0.2
@@ -25,12 +25,6 @@ require (
 	golang.org/x/time v0.16.0
 	pgregory.net/rapid v1.3.0
 )
-
-replace github.com/btcsuite/btcd/chaincfg/v2 => ./chaincfg
-
-replace github.com/btcsuite/btcd/txscript/v2 => ./txscript
-
-replace github.com/btcsuite/btcd/v2transport => ./v2transport
 
 require (
 	github.com/aead/siphash v1.0.1 // indirect
