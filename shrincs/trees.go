@@ -191,27 +191,45 @@ func (t *hasher) forsPubKeyFromSig(sig []byte, digest []byte, layer uint8,
 	var idx [sphxFORSCount]uint32
 	base2b(digest, sphxFORSHeight, idx[:])
 
+	// The trees are independent, so climb laneCount of them at a time.
+	l := &t.lanes
+	prefix := forsTreeAddr(layer, tree, keypair, 0, 0)
+	l.setPrefix(&prefix)
+
 	var roots [sphxFORSCount * n]byte
-	for i := range uint32(sphxFORSCount) {
-		treeSig := sig[i*n*(sphxFORSHeight+1):]
-		leaf := i<<sphxFORSHeight + idx[i]
+	for base := 0; base < sphxFORSCount; base += laneCount {
+		count := min(laneCount, sphxFORSCount-base)
 
-		sk := node(treeSig[:n])
-		leafAdrs := forsTreeAddr(layer, tree, keypair, 0, leaf)
-		x := t.f(&leafAdrs, &sk)
-
-		for j := range uint32(sphxFORSHeight) {
-			adrs := forsTreeAddr(
-				layer, tree, keypair, j+1, leaf>>(j+1),
-			)
-			sibling := node(treeSig[(j+1)*n : (j+2)*n])
-			if (leaf>>j)&1 == 1 {
-				x = t.h2(&adrs, &sibling, &x)
-			} else {
-				x = t.h2(&adrs, &x, &sibling)
-			}
+		for i := range count {
+			f := base + i
+			leaf := uint32(f)<<sphxFORSHeight + idx[f]
+			sk := (*node)(sig[f*forsTreeSigSize:])
+			l.set(i, 0, leaf, sk, nil)
 		}
-		copy(roots[i*n:], x[:])
+		t.compress(count)
+
+		for j := range sphxFORSHeight {
+			for i := range count {
+				f := base + i
+				leaf := uint32(f)<<sphxFORSHeight + idx[f]
+				left := l.out[i]
+				right := node(
+					sig[f*forsTreeSigSize+(j+1)*n:][:n],
+				)
+				if (leaf>>j)&1 == 1 {
+					left, right = right, left
+				}
+				l.set(
+					i, uint16(j+1), leaf>>(j+1), &left,
+					&right,
+				)
+			}
+			t.compress(count)
+		}
+
+		for i := range count {
+			copy(roots[(base+i)*n:], l.out[i][:])
+		}
 	}
 
 	adrs := forsRootsAddr(layer, tree, keypair)
