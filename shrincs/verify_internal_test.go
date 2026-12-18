@@ -218,3 +218,107 @@ func FuzzVerifyShaped(f *testing.F) {
 		}
 	})
 }
+
+// craftedStatefulKey returns a public key whose sf_root is the given node,
+// with the pk_seed and sl_root of a fixed key, and that key's leaf secret.
+// The tests below fold sf_root over a position or a value that no honest
+// key would, to reach a verifier check that an honest root makes redundant.
+func craftedStatefulKey(t *testing.T) (*PrivateKey, *hasher) {
+	t.Helper()
+
+	sk, err := GenerateKey(bytes.Repeat([]byte{0x5a}, SeedSize), Unbalanced(1))
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	return sk, newHasher(&sk.pub.pkSeed)
+}
+
+// signCrafted builds a depth-1 stateful signature at leaf index under the
+// root in pk, with the WOTS+C part signed by wotsCSign for that position, or
+// with the given counter and zero chain values when counter is set.
+func signCrafted(t *testing.T, sk *PrivateKey, pk *PublicKey, h *hasher,
+	index uint64, sibling node, msg []byte, counter *uint16) []byte {
+
+	t.Helper()
+
+	const height = FXMSSHeight - 1
+	var r node
+	m := [][]byte{contextPrefix(nil), nil, pk.slRoot[:], msg}
+	digest := hMsgSF(&r, &pk.pkSeed, &pk.sfRoot, height, index, m)
+
+	sig := []byte{height}
+	sig = append(sig, r[:]...)
+	sig = append(sig, byte(index))
+	if counter == nil {
+		var err error
+		sig, err = h.wotsCSign(sig, &digest, &sk.leaf, height, index)
+		if err != nil {
+			t.Fatalf("wotsCSign: %v", err)
+		}
+	} else {
+		sig = append(sig, byte(*counter>>8), byte(*counter))
+		sig = append(sig, make([]byte, wotsCChainsSize)...)
+	}
+
+	return append(sig, sibling[:]...)
+}
+
+// TestVerifyRejectsOutOfRangeIndex folds a crafted sf_root over the WOTS+C
+// key at index 2 of depth 1, a position that does not exist, and signs with
+// that key. Everything but the index range is consistent, so only the range
+// check can reject it.
+func TestVerifyRejectsOutOfRangeIndex(t *testing.T) {
+	t.Parallel()
+
+	sk, h := craftedStatefulKey(t)
+	const index = 2
+	sibling := node{0x77}
+
+	leaf := h.wotsCPubKey(&sk.leaf, FXMSSHeight-1, index)
+	adrs := fxmssTreeAddr(FXMSSHeight, index>>1)
+	pk := sk.pub
+	pk.sfRoot = h.h2(&adrs, &leaf, &sibling)
+
+	msg := []byte("m")
+	sig := signCrafted(t, sk, &pk, h, index, sibling, msg, nil)
+	if Verify(msg, sig, nil, &pk) {
+		t.Fatalf("signature at an out-of-range leaf index verified")
+	}
+}
+
+// TestVerifyRejectsFailedCounterUnderCraftedRoot folds a crafted sf_root
+// over an all-zero leaf, the value a failed WOTS+C check would leave if the
+// verifier carried on, and signs with a counter that fails the constant sum.
+// Only the propagation of that failure can reject it.
+func TestVerifyRejectsFailedCounterUnderCraftedRoot(t *testing.T) {
+	t.Parallel()
+
+	sk, h := craftedStatefulKey(t)
+	const index = 1
+	sibling := node{0x33}
+
+	var zero node
+	adrs := fxmssTreeAddr(FXMSSHeight, 0)
+	pk := sk.pub
+	pk.sfRoot = h.h2(&adrs, &sibling, &zero)
+
+	msg := []byte("m")
+	var r node
+	m := [][]byte{contextPrefix(nil), nil, pk.slRoot[:], msg}
+	digest := hMsgSF(&r, &pk.pkSeed, &pk.sfRoot, FXMSSHeight-1, index, m)
+	var bad uint16
+	for c := range 1 << 16 {
+		if _, ok := h.wotsCMapDigest(
+			&digest, FXMSSHeight-1, index, uint16(c),
+		); !ok {
+			bad = uint16(c)
+			break
+		}
+	}
+
+	sig := signCrafted(t, sk, &pk, h, index, sibling, msg, &bad)
+	if Verify(msg, sig, nil, &pk) {
+		t.Fatalf("signature with a failing counter verified")
+	}
+}

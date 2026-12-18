@@ -329,3 +329,55 @@ func BenchmarkSignStatefulCachedSequential(b *testing.B) {
 	}
 	b.ReportMetric(float64(boundary.Microseconds()), "max-boundary-µs")
 }
+
+// TestNodeCachePrefetches checks that a signature in the upper half of a
+// bottom subtree starts a build of the next one, and that the next signature
+// in order takes it. Without this, a broken trigger would leave every other
+// test passing on inline rebuilds.
+func TestNodeCachePrefetches(t *testing.T) {
+	t.Parallel()
+
+	tr, err := Balanced(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := GenerateKey(cacheTestSeed(), tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk.cache, err = newNodeCache(&sk.pub.pkSeed, &sk.leaf, &sk.tree, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := sk.cache.balanced[nodePos{0, 0}]
+
+	msg := []byte("m")
+	sign := func(ctr uint64) {
+		t.Helper()
+		if _, err := sk.Sign(msg, nil, WithStateCounter(ctr)); err != nil {
+			t.Fatalf("Sign(%d): %v", ctr, err)
+		}
+	}
+
+	// Counters 0 and 1 are the lower half of bottom subtree 0.
+	sign(1)
+	if bc.next != nil {
+		t.Fatalf("prefetch started in the lower half")
+	}
+	sign(2)
+	if bc.next == nil || bc.next.subIndex != 1 {
+		t.Fatalf("no prefetch of subtree 1 after counter 2")
+	}
+	// Wait for the build and hand its rows back, so the next signature
+	// finds it done, and check that it installs those very rows rather
+	// than rebuilding the subtree inline.
+	pending := bc.next
+	rows := <-pending.done
+	pending.done <- rows
+	sign(4)
+	if bc.subIndex != 1 || len(pending.done) != 0 ||
+		&bc.sub[0][0] != &rows[0][0] {
+
+		t.Fatalf("subtree 1 not taken from the prefetch")
+	}
+}

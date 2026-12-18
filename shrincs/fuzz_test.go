@@ -133,8 +133,9 @@ func FuzzSignVerify(f *testing.F) {
 			t.Fatalf("GenerateKey: %v", err)
 		}
 
-		// Stateless signatures cost milliseconds, so only one counter
-		// in eight past the last leaf falls back to them.
+		// Stateless signatures cost milliseconds, so only about one
+		// counter in nine lands past the last leaf and falls back to
+		// them, and a layout with fewer than eight leaves never does.
 		ctr %= (last + 1) * 9 / 8
 		sig, err := sk.Sign(msg, ctx, WithStateCounter(ctr))
 		if err != nil {

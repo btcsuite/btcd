@@ -34,9 +34,9 @@ func TestCachedSignerAnyCounterOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GenerateKey: %v", err)
 		}
-		cached, err := GenerateKey(seed, tr)
+		cached, err := ParsePrivateKey(plain.Serialize())
 		if err != nil {
-			t.Fatalf("GenerateKey: %v", err)
+			t.Fatalf("ParsePrivateKey: %v", err)
 		}
 		bottom := rapid.IntRange(1, 3).Draw(t, "bottom")
 		cached.cache, err = newNodeCache(
@@ -79,9 +79,9 @@ func TestSignaturesBindEverything(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		tr := drawTree(t, 4, "tree")
 		seed := drawSeed(t, "seed")
-		mode := Mode(rapid.SampledFrom([]Mode{
+		mode := rapid.SampledFrom([]Mode{
 			ModeBoth, ModeStatefulOnly, ModeStatelessOnly,
-		}).Draw(t, "mode"))
+		}).Draw(t, "mode")
 
 		var (
 			sk  *PrivateKey
