@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -483,83 +484,79 @@ func TestTargetOutboundComposition(t *testing.T) {
 //
 // We make a permanent connection request using Connect, disconnect it using
 // Disconnect and we wait for it to be connected back.
+//
+// The test runs inside a synctest bubble. The connection manager starts the
+// OnDisconnection callback in a goroutine before it moves the request back to
+// ConnPending, and the retry timer then fires after only a millisecond. Under
+// the real clock, a test that read the state right after receiving from the
+// disconnected channel could therefore see the stale ConnEstablished state
+// (the callback ran first) or the new one after the retry had already
+// completed. In the bubble, synctest.Wait returns once every other goroutine
+// is durably blocked, which happens after the state change and before the
+// fake clock advances to fire the retry timer.
 func TestRetryPermanent(t *testing.T) {
-	connected := make(chan *ConnReq)
-	disconnected := make(chan *ConnReq)
-	cmgr, err := New(&Config{
-		RetryDuration:  time.Millisecond,
-		TargetOutbound: 1,
-		Dial:           mockDialer,
-		OnConnection: func(c *ConnReq, conn net.Conn) {
-			connected <- c
-		},
-		OnDisconnection: func(c *ConnReq) {
-			disconnected <- c
-		},
+	synctest.Test(t, func(t *testing.T) {
+		connected := make(chan *ConnReq)
+		disconnected := make(chan *ConnReq)
+		cmgr, err := New(&Config{
+			RetryDuration:  time.Millisecond,
+			TargetOutbound: 1,
+			Dial:           mockDialer,
+			OnConnection: func(c *ConnReq, conn net.Conn) {
+				connected <- c
+			},
+			OnDisconnection: func(c *ConnReq) {
+				disconnected <- c
+			},
+		})
+		if err != nil {
+			t.Fatalf("New error: %v", err)
+		}
+
+		cr := &ConnReq{
+			Addr: &net.TCPAddr{
+				IP:   net.ParseIP("127.0.0.1"),
+				Port: 18555,
+			},
+			Permanent: true,
+		}
+		go cmgr.Connect(cr)
+		cmgr.Start()
+
+		// expect waits for the next callback on the given channel, lets
+		// the connection manager settle, and then checks the request ID
+		// and state.
+		expect := func(ch chan *ConnReq, wantState ConnState) {
+			t.Helper()
+
+			gotConnReq := <-ch
+			synctest.Wait()
+
+			wantID := cr.ID()
+			gotID := gotConnReq.ID()
+			if gotID != wantID {
+				t.Fatalf("retry: %v - want ID %v, got ID %v",
+					cr.Addr, wantID, gotID)
+			}
+			gotState := cr.State()
+			if gotState != wantState {
+				t.Fatalf("retry: %v - want state %v, got "+
+					"state %v", cr.Addr, wantState, gotState)
+			}
+		}
+
+		expect(connected, ConnEstablished)
+
+		cmgr.Disconnect(cr.ID())
+		expect(disconnected, ConnPending)
+
+		expect(connected, ConnEstablished)
+
+		cmgr.Remove(cr.ID())
+		expect(disconnected, ConnDisconnected)
+
+		cmgr.Stop()
 	})
-	if err != nil {
-		t.Fatalf("New error: %v", err)
-	}
-
-	cr := &ConnReq{
-		Addr: &net.TCPAddr{
-			IP:   net.ParseIP("127.0.0.1"),
-			Port: 18555,
-		},
-		Permanent: true,
-	}
-	go cmgr.Connect(cr)
-	cmgr.Start()
-	gotConnReq := <-connected
-	wantID := cr.ID()
-	gotID := gotConnReq.ID()
-	if gotID != wantID {
-		t.Fatalf("retry: %v - want ID %v, got ID %v", cr.Addr, wantID, gotID)
-	}
-	gotState := cr.State()
-	wantState := ConnEstablished
-	if gotState != wantState {
-		t.Fatalf("retry: %v - want state %v, got state %v", cr.Addr, wantState, gotState)
-	}
-
-	cmgr.Disconnect(cr.ID())
-	gotConnReq = <-disconnected
-	wantID = cr.ID()
-	gotID = gotConnReq.ID()
-	if gotID != wantID {
-		t.Fatalf("retry: %v - want ID %v, got ID %v", cr.Addr, wantID, gotID)
-	}
-	gotState = cr.State()
-	wantState = ConnPending
-	if gotState != wantState {
-		t.Fatalf("retry: %v - want state %v, got state %v", cr.Addr, wantState, gotState)
-	}
-
-	gotConnReq = <-connected
-	wantID = cr.ID()
-	gotID = gotConnReq.ID()
-	if gotID != wantID {
-		t.Fatalf("retry: %v - want ID %v, got ID %v", cr.Addr, wantID, gotID)
-	}
-	gotState = cr.State()
-	wantState = ConnEstablished
-	if gotState != wantState {
-		t.Fatalf("retry: %v - want state %v, got state %v", cr.Addr, wantState, gotState)
-	}
-
-	cmgr.Remove(cr.ID())
-	gotConnReq = <-disconnected
-	wantID = cr.ID()
-	gotID = gotConnReq.ID()
-	if gotID != wantID {
-		t.Fatalf("retry: %v - want ID %v, got ID %v", cr.Addr, wantID, gotID)
-	}
-	gotState = cr.State()
-	wantState = ConnDisconnected
-	if gotState != wantState {
-		t.Fatalf("retry: %v - want state %v, got state %v", cr.Addr, wantState, gotState)
-	}
-	cmgr.Stop()
 }
 
 // TestMaxRetryDuration tests the maximum retry duration.
