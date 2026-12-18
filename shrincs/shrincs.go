@@ -59,8 +59,8 @@ func (pk *PublicKey) Serialize() []byte {
 
 // PrivateKey is a SHRINCS secret key. It holds no state counter: the caller
 // owns the counter and must follow the state-management rules of the
-// specification, which forbid ever signing two different messages with the
-// same counter.
+// specification, which forbid ever signing two different (msg, ctx) pairs
+// with the same counter.
 type PrivateKey struct {
 	skSeed node
 	skPRF  node
@@ -254,9 +254,9 @@ type SignOption func(*signOptions)
 // selects no leaf, Sign falls back to a stateless signature, or fails with
 // ErrStatelessDisabled for a stateful-only key.
 //
-// Signing two different messages with the same counter lets anyone forge
-// signatures. The caller must persist the incremented counter before
-// releasing the signature.
+// Signing two different (msg, ctx) pairs with the same counter lets anyone
+// forge signatures, even when only ctx differs. The caller must persist the
+// incremented counter before releasing the signature.
 func WithStateCounter(ctr uint64) SignOption {
 	return func(o *signOptions) {
 		o.stateCtr = &ctr
@@ -378,7 +378,8 @@ func digestMessage(r, pkSeed, slRoot *node, m [][]byte) ([forsDigestSize]byte,
 	tree := binary.BigEndian.Uint64(treeBytes[:]) &
 		(1<<sphxTreeIndexBits - 1)
 
-	leafBytes := digest[forsDigestSize+sphxDigestTreeIndexSize:]
+	leafStart := sphxDigestPrefixSize - sphxDigestLeafIndexSize
+	leafBytes := digest[leafStart:sphxDigestPrefixSize]
 	leaf := uint32(binary.BigEndian.Uint16(leafBytes)) &
 		(1<<sphxXMSSHeight - 1)
 

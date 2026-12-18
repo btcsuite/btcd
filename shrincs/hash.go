@@ -251,7 +251,7 @@ func (t *hasher) fChain(adrs *address, x node, start, stop uint32) node {
 	return x
 }
 
-// h is the tweakable hash H on a pair of child nodes.
+// h2 is the tweakable hash H on a pair of child nodes.
 func (t *hasher) h2(adrs *address, left, right *node) node {
 	copy(t.buf[:], adrs[:])
 	copy(t.buf[addressSize:], left[:])

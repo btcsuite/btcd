@@ -64,12 +64,19 @@
 //
 // The stateful path signs with one-time WOTS+C keys selected by a state
 // counter that the caller supplies through WithStateCounter. Signing two
-// different messages with the same counter reveals enough of the one-time
-// key to forge signatures. This package keeps no state: the caller must
-// store the counter durably, increment it before releasing each stateful
-// signature, never restore it from a backup, and never sign concurrently
-// with one key. When the counter cannot be trusted, sign without
-// WithStateCounter to use the stateless path.
+// different (msg, ctx) pairs with the same counter, even pairs that differ
+// only in ctx, reveals enough of the one-time key to forge signatures.
+// This package keeps no state. The caller must follow the "On Managing
+// State" section of the specification: keep the counter in rollback
+// resistant storage protected against unauthorized modification, increment
+// it before releasing each stateful signature, never restore it from a
+// backup, never export it to or import it from other software, and never
+// sign concurrently with one key. When the counter cannot be trusted, sign
+// without WithStateCounter to use the stateless path.
+//
+// The stateless path uses a non-standard SLH-DSA parameter set with a
+// budget of 2^40 signatures per key, so a key that falls back to it stays
+// usable up to that many stateless signatures.
 //
 // # Signing cost
 //
