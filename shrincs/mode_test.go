@@ -194,3 +194,54 @@ func TestModesFromOneSeedShareNoTree(t *testing.T) {
 		t.Fatalf("ordinary key has mode %v", m)
 	}
 }
+
+// TestStatefulKeyNeedsALeaf checks that GenerateStatefulKey refuses a layout
+// with no stateful leaf, since the key could never sign.
+func TestStatefulKeyNeedsALeaf(t *testing.T) {
+	t.Parallel()
+
+	b0, err := shrincs.Balanced(0)
+	if err != nil {
+		t.Fatalf("Balanced(0): %v", err)
+	}
+	for _, tr := range []shrincs.Tree{shrincs.Unbalanced(0), b0} {
+		_, err := shrincs.GenerateStatefulKey(seedFor("no-leaf"), tr)
+		if !errors.Is(err, shrincs.ErrInvalidStructure) {
+			t.Fatalf("GenerateStatefulKey: %v, want %v", err,
+				shrincs.ErrInvalidStructure)
+		}
+	}
+}
+
+// TestBothRootsDisabledSignsNothing parses a secret key whose two roots are
+// both the disabled root and checks that it signs on neither path, rather
+// than release a stateful signature that can never verify.
+func TestBothRootsDisabledSignsNothing(t *testing.T) {
+	t.Parallel()
+
+	sk, err := shrincs.GenerateStatefulKey(
+		seedFor("both-disabled"), shrincs.Unbalanced(3),
+	)
+	if err != nil {
+		t.Fatalf("GenerateStatefulKey: %v", err)
+	}
+	b := sk.Serialize()
+	clear(b[66:82])
+
+	parsed, err := shrincs.ParsePrivateKey(b)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+
+	msg := []byte("m")
+	_, err = parsed.Sign(msg, nil, shrincs.WithStateCounter(0))
+	if !errors.Is(err, shrincs.ErrStatefulDisabled) {
+		t.Fatalf("stateful Sign: %v, want %v", err,
+			shrincs.ErrStatefulDisabled)
+	}
+	_, err = parsed.Sign(msg, nil)
+	if !errors.Is(err, shrincs.ErrStatelessDisabled) {
+		t.Fatalf("stateless Sign: %v, want %v", err,
+			shrincs.ErrStatelessDisabled)
+	}
+}

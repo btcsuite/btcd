@@ -131,9 +131,15 @@ func (pk *PublicKey) Mode() Mode {
 //
 // Once the counter passes the last leaf the key can sign nothing, and if
 // the signer's state is lost it cannot sign safely at all. The key must be
-// used where that is acceptable.
+// used where that is acceptable. A layout with no stateful leaf, such as
+// Unbalanced(0), would give a key that can never sign, so it is rejected
+// with ErrInvalidStructure.
 func GenerateStatefulKey(seed []byte, tree Tree, opts ...KeyOption) (
 	*PrivateKey, error) {
+
+	if _, ok := tree.MaxStateCounter(); !ok {
+		return nil, ErrInvalidStructure
+	}
 
 	return generateKey(seed, tree, ModeStatefulOnly, opts)
 }

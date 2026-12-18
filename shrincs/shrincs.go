@@ -296,9 +296,10 @@ func (sk *PrivateKey) Sign(msg, ctx []byte, opts ...SignOption) ([]byte,
 		opt(&o)
 	}
 
-	mode := sk.Mode()
+	// Each path checks its own root rather than the key's Mode, so a
+	// parsed key whose two roots are both disabled signs on neither.
 	if o.stateCtr != nil {
-		if mode == ModeStatelessOnly {
+		if sk.pub.sfRoot == disabledRoot {
 			return nil, ErrStatefulDisabled
 		}
 		if leaf, ok := sk.tree.Leaf(*o.stateCtr); ok {
@@ -306,7 +307,7 @@ func (sk *PrivateKey) Sign(msg, ctx []byte, opts ...SignOption) ([]byte,
 		}
 	}
 
-	if mode == ModeStatefulOnly {
+	if sk.pub.slRoot == disabledRoot {
 		return nil, ErrStatelessDisabled
 	}
 
