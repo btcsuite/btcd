@@ -238,8 +238,8 @@ func (t *hasher) forsTreeSign(out []byte, skSeed *node, i, leaf uint32,
 // top layer is computed first on one pool of workers. The FORS units come
 // first because each is a whole tree and the largest piece of work. The
 // WOTS-TW signatures, which chain each layer's message from the root below,
-// and the folds of the XMSS
-// leaves are serial and cheap, and run afterwards.
+// and the folds of the XMSS leaves are serial and cheap, and run
+// afterwards.
 func sphxSign(sig []byte, pkSeed, skSeed *node, forsDigest []byte,
 	tree uint64, keypair uint32, top []node) {
 
