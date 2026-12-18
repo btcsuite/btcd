@@ -13,14 +13,17 @@ var ErrGrindExhausted = errors.New("shrincs: WOTS+C grinding exhausted")
 // first wotsCChainCount entries.
 var (
 	chainStarts [wotsTWChainCount]uint32
-	chainEnds   = func() (ends [wotsTWChainCount]uint32) {
-		for i := range ends {
-			ends[i] = 1<<wotsTWChainBits - 1
-		}
-
-		return ends
-	}()
+	chainEnds   [wotsTWChainCount]uint32
 )
+
+// init fills in chainEnds. It is a loop in init, rather than a function call
+// in the declaration, so that Goose can translate it: Goose refuses a package
+// variable initialised from a call that returns an array.
+func init() {
+	for i := range chainEnds {
+		chainEnds[i] = 1<<wotsTWChainBits - 1
+	}
+}
 
 // base2b decomposes x into len(out) groups of b bits each, most significant
 // first. Bits missing past the end of x read as zero. It matches base_2b in

@@ -102,7 +102,11 @@ func unbalancedNodes(pkSeed *node, ls *leafSecret, partDepth uint8,
 
 	t := newHasher(pkSeed)
 	spine := make([]node, int(partDepth)+1)
-	spine[partDepth] = leaves[partDepth]
+	// The copy goes through a local because Goose, which translates this
+	// package for the Lean proofs, refuses a direct element-to-element copy
+	// of arrays.
+	leaf := leaves[partDepth]
+	spine[partDepth] = leaf
 	for k := int(partDepth) - 1; k >= 0; k-- {
 		// The spine node at relative depth k is the left child of
 		// position index<<k, and the leaf beside it the right child.
