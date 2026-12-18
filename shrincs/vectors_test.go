@@ -24,8 +24,8 @@ const (
 
 	// extraVectorsFingerprint guards testdata/reference_extra.csv, which
 	// is generated here rather than taken from the BIP repository.
-	extraVectorsFingerprint = "244961f5851fcda95bde36a7e783c58b21554171e1" +
-		"e9a9ae011ba5301b3f572a"
+	extraVectorsFingerprint = "16d5aaf4aa543f0921b25efb6bef2507cbb09ac198" +
+		"c41885a483ece47c16067e"
 )
 
 // readVectors checks the fingerprint of a CSV file in testdata and returns

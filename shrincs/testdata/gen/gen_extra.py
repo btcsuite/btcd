@@ -19,6 +19,9 @@ keys = {
     'u1': keygen(b"extra-u1", U, 1),
     'u0': keygen(b"extra-u0", U, 0),
     'b0': keygen(b"extra-b0", B, 0),
+    'b9': keygen(b"extra-b9", B, 9),
+    'b10': keygen(b"extra-b10", B, 10),
+    'b12': keygen(b"extra-b12", B, 12),
 }
 ctx = b"bitcoin-tx"
 long_msg = bytes(range(256)) * 3
@@ -44,6 +47,9 @@ cases = [
     ('b0 always stateless', 'b0', b"abc", b"", 0, None),
     ('stateless hedged ctx', 'b8', long_msg, ctx, None, bytes([0xa5] * 16)),
     ('stateless empty', 'u255', b"", b"", None, None),
+    ('b9 ctr 256 idx low byte zero', 'b9', b"m", b"", 256, None),
+    ('b10 ctr 677', 'b10', b"m", ctx, 677, None),
+    ('b12 last', 'b12', long_msg, b"", 4095, None),
 ]
 rows = []
 for name, k, msg, c, ctr, rnd in cases:

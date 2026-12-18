@@ -202,14 +202,85 @@ func TestInvalidInputs(t *testing.T) {
 		t.Fatalf("long context: %v", err)
 	}
 
-	// Verify must reject an over-long context rather than truncate its
-	// length byte, which would alias it with a shorter context.
+	// Verify must reject an over-long context. That a wrapped length byte
+	// cannot alias a shorter context is checked by
+	// TestOverlongContextDoesNotAlias.
 	sig := mustSign(t, sk, nil, longCtx[:255], shrincs.WithStateCounter(0))
 	if !shrincs.Verify(nil, sig, longCtx[:255], sk.PubKey()) {
 		t.Fatalf("max-length context does not verify")
 	}
 	if shrincs.Verify(nil, sig, longCtx, sk.PubKey()) {
 		t.Fatalf("over-long context verified")
+	}
+}
+
+// TestOverlongContextDoesNotAlias signs under the empty context a message
+// laid out so that its bound message equals the one a 256-byte context would
+// produce if its length byte wrapped to zero. Verify must still reject the
+// 256-byte context.
+func TestOverlongContextDoesNotAlias(t *testing.T) {
+	t.Parallel()
+
+	sk := mustKey(t, "alias", shrincs.Unbalanced(1))
+	pk := sk.PubKey()
+	pkBytes := pk.Serialize()
+	msg := []byte("msg")
+	tail := bytes.Repeat([]byte{0xa5}, 240)
+
+	cases := []struct {
+		name string
+		root []byte
+		opts []shrincs.SignOption
+	}{
+		// The stateful path binds sl_root, the stateless path sf_root.
+		{"stateful", pkBytes[16:32],
+			[]shrincs.SignOption{shrincs.WithStateCounter(0)}},
+		{"stateless", pkBytes[32:48], nil},
+	}
+	for _, c := range cases {
+		// 0x00 || 0x00 || root || tail || root || msg is the bound
+		// message of both (inner, empty ctx) and (msg, longCtx).
+		longCtx := append(bytes.Clone(c.root), tail...)
+		inner := append(append(bytes.Clone(tail), c.root...), msg...)
+		if len(longCtx) != shrincs.MaxContextSize+1 {
+			t.Fatalf("context is %d bytes", len(longCtx))
+		}
+
+		sig := mustSign(t, sk, inner, nil, c.opts...)
+		if !shrincs.Verify(inner, sig, nil, pk) {
+			t.Fatalf("%s: signature does not verify", c.name)
+		}
+		if shrincs.Verify(msg, sig, longCtx, pk) {
+			t.Fatalf("%s: 256-byte context aliased the empty "+
+				"context", c.name)
+		}
+	}
+}
+
+// TestZeroStatefulRootRejectsGarbage checks that a signature failing the
+// WOTS+C checks is rejected outright rather than compared as an all-zero
+// root: a public key whose sf_root is zero must not accept arbitrary bytes.
+func TestZeroStatefulRootRejectsGarbage(t *testing.T) {
+	t.Parallel()
+
+	pkBytes := bytes.Repeat([]byte{0x11}, shrincs.PublicKeySize)
+	clear(pkBytes[32:])
+	pk, err := shrincs.ParsePublicKey(pkBytes)
+	if err != nil {
+		t.Fatalf("ParsePublicKey: %v", err)
+	}
+
+	// A depth-1 signature: height, 16-byte R, one index byte, two counter
+	// bytes, 32 chain values and one authentication node.
+	sig := make([]byte, shrincs.StatefulSignatureSizeMin)
+	sig[0] = shrincs.FXMSSHeight - 1
+	sig[17] = 1
+	for counter := range 16 {
+		sig[19] = byte(counter)
+		if shrincs.Verify([]byte("m"), sig, nil, pk) {
+			t.Fatalf("counter %d verified under a zero sf_root",
+				counter)
+		}
 	}
 }
 
@@ -432,7 +503,7 @@ func TestBindingNeverVerifies(t *testing.T) {
 
 // TestOutOfRangeLeafIndexRejected crafts a stateful signature whose encoded
 // leaf index does not fit in the leaf's depth, which the verifier must
-// reject before hashing.
+// reject.
 func TestOutOfRangeLeafIndexRejected(t *testing.T) {
 	t.Parallel()
 
