@@ -134,18 +134,3 @@ func BenchmarkPRFMsgSF(b *testing.B) {
 		benchSink = prfMsgSF(&benchSeed, &benchSeed, 3, 7, benchMsg)
 	}
 }
-
-// BenchmarkHasherFChain15 measures the same 15-step chain as
-// BenchmarkHasherChain15 through fChain, which writes the address and the
-// padding once per chain.
-func BenchmarkHasherFChain15(b *testing.B) {
-	t := newHasher(&benchSeed)
-	x := benchSeed
-
-	b.ReportAllocs()
-	for b.Loop() {
-		adrs := wotsTWHashAddr(2, 5, 9, 11, 0)
-		x = t.fChain(&adrs, x, 0, 15)
-	}
-	benchSink = x
-}

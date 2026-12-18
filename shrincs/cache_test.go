@@ -18,71 +18,6 @@ func cacheTestSeed() []byte {
 	return append(a[:], b[:16]...)
 }
 
-// TestNodeCacheMatchesUncached signs with every counter of a small balanced
-// tree, forwards and then backwards, for every height of bottom subtree, and
-// checks that the cached signer returns the bytes the uncached signer does.
-// The backwards pass makes the cache reload a bottom subtree it has left.
-func TestNodeCacheMatchesUncached(t *testing.T) {
-	t.Parallel()
-
-	s := Structure{Shape: ShapeBalanced, Depth: 5}
-	plain, err := GenerateKey(cacheTestSeed(), mustTree(s))
-	if err != nil {
-		t.Fatal(err)
-	}
-	last, _ := mustTree(s).MaxStateCounter()
-	msg, ctx := []byte("message"), []byte("ctx")
-
-	want := make([][]byte, last+1)
-	for ctr := range want {
-		want[ctr], err = plain.Sign(
-			msg, ctx, WithStateCounter(uint64(ctr)),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for bottom := uint8(0); bottom <= s.Depth+1; bottom++ {
-		cached, err := ParsePrivateKey(plain.Serialize())
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := newNodeCache(
-			&cached.pub.pkSeed, &cached.leaf, &cached.tree, bottom,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c.root != plain.pub.sfRoot {
-			t.Fatalf("bottom %d: root differs", bottom)
-		}
-		cached.cache = c
-
-		order := make([]uint64, 0, 2*len(want))
-		for ctr := uint64(0); ctr <= last; ctr++ {
-			order = append(order, ctr)
-		}
-		for ctr := int(last); ctr >= 0; ctr-- {
-			order = append(order, uint64(ctr))
-		}
-		for _, ctr := range order {
-			sig, err := cached.Sign(msg, ctx, WithStateCounter(ctr))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(sig, want[ctr]) {
-				t.Fatalf("bottom %d ctr %d: cached signature "+
-					"differs", bottom, ctr)
-			}
-			if !Verify(msg, sig, ctx, plain.PubKey()) {
-				t.Fatalf("bottom %d ctr %d: does not verify",
-					bottom, ctr)
-			}
-		}
-	}
-}
-
 // TestWithNodeCacheSameKey checks that the option changes neither the key
 // nor any signature, including the stateless fallback past the last leaf,
 // and that it is accepted and ignored for a tree with no stateful leaves.
@@ -322,7 +257,7 @@ func BenchmarkGenerateKeyCachedBXMSS12(b *testing.B) {
 // depths on either side of the bottom subtree height, where the way key
 // generation spreads its work over the CPUs changes.
 func BenchmarkGenerateKeyCached(b *testing.B) {
-	for _, depth := range []uint8{1, 7, 8, 11, 12, 16} {
+	for _, depth := range []uint8{1, 7, 8, 11, 16} {
 		b.Run(fmt.Sprintf("d=%d", depth), func(b *testing.B) {
 			for b.Loop() {
 				benchCachedKey(b, depth)

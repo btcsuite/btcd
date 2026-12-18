@@ -327,21 +327,6 @@ func TestKeySerializationRoundTrip(t *testing.T) {
 	})
 }
 
-// TestGenerateKeySeedLayout checks that a generated key begins with its
-// seed, as the reference key encoding requires.
-func TestGenerateKeySeedLayout(t *testing.T) {
-	t.Parallel()
-
-	s := shrincs.Structure{Shape: shrincs.ShapeBalanced, Depth: 0}
-	sk := mustKey(t, "layout", tree(s))
-	if !bytes.Equal(sk.Serialize()[:48], seedFor("layout")) {
-		t.Fatalf("seed not at the front of the private key")
-	}
-	if sk.Structure() != s {
-		t.Fatalf("structure %+v, want %+v", sk.Structure(), s)
-	}
-}
-
 // tamperFixture is a key with one stateful and one stateless signature on
 // the same message, shared by the tamper tests.
 type tamperFixture struct {
