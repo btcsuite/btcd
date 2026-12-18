@@ -271,7 +271,9 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 
 			// Duplicate keys are not allowed
 			for _, x := range xPubSlice {
-				if bytes.Equal(x.ExtendedKey, keyData) {
+				if bytes.Equal(
+					x.ExtendedKey, xPub.ExtendedKey,
+				) {
 					return nil, ErrDuplicateKey
 				}
 			}
@@ -285,6 +287,15 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 				Key:   keyintanddata,
 				Value: value,
 			}
+
+			// Duplicate key+keyData are not allowed, whatever
+			// the value.
+			for _, x := range unknownSlice {
+				if bytes.Equal(x.Key, newUnknown.Key) {
+					return nil, ErrDuplicateKey
+				}
+			}
+
 			unknownSlice = append(unknownSlice, newUnknown)
 		}
 	}
