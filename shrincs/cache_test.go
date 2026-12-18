@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 // cacheTestSeed returns a fixed seed for the node cache tests.
@@ -365,4 +366,31 @@ func BenchmarkSignStatefulCachedCrossing(b *testing.B) {
 		}
 		ctr ^= 1<<(cacheBottomLevels+1) - 1
 	}
+}
+
+// BenchmarkSignStatefulCachedSequential signs with consecutive counters
+// across several bottom subtrees of a depth-12 key and reports the mean, and
+// the worst signature at a subtree boundary, which is where a signer without
+// prefetch rebuilds a subtree inline.
+func BenchmarkSignStatefulCachedSequential(b *testing.B) {
+	sk := benchCachedKey(b, 12)
+	msg := []byte("msg")
+	last, _ := sk.tree.MaxStateCounter()
+
+	var (
+		ctr      uint64
+		boundary time.Duration
+	)
+	for b.Loop() {
+		start := time.Now()
+		_, err := sk.Sign(msg, nil, WithStateCounter(ctr))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if ctr > 0 && ctr%(1<<cacheBottomLevels) == 0 {
+			boundary = max(boundary, time.Since(start))
+		}
+		ctr = (ctr + 1) % (last + 1)
+	}
+	b.ReportMetric(float64(boundary.Microseconds()), "max-boundary-µs")
 }

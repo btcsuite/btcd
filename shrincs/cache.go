@@ -110,6 +110,19 @@ type balancedCache struct {
 	// cache holds bottom subtree zero, where the state counter starts.
 	sub      [][]node
 	subIndex uint64
+
+	// next, if set, is a build of bottom subtree subIndex+1 running in
+	// the background, started once signing reached the upper half of the
+	// current subtree. At most one runs at a time.
+	next *subtreeBuild
+}
+
+// subtreeBuild is a bottom subtree being built in the background. done
+// receives its rows once, and has room for them, so the builder never
+// blocks even if the cache abandons the build.
+type subtreeBuild struct {
+	subIndex uint64
+	done     chan [][]node
 }
 
 // cacheable reports whether a node cache does anything for t. A tree of
@@ -209,6 +222,18 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 	return c, nil
 }
 
+// buildSub computes every node of bottom subtree subIndex of the part. It
+// reads only fields that never change after the cache is built, so it may
+// run beside a signature.
+func (c *balancedCache) buildSub(pkSeed *node, ls *leafSecret,
+	subIndex uint64) [][]node {
+
+	return fxmssSubtree(
+		pkSeed, ls, c.rootIndex<<c.split|subIndex,
+		c.rootDepth+c.split, c.rootDepth+c.levels,
+	)
+}
+
 // authPath writes the part of an authentication path that lies inside the
 // balanced part into path, lowest sibling first, for the leaf at index of
 // the whole tree. It rebuilds the cached bottom subtree first if the leaf is
@@ -221,11 +246,32 @@ func (c *balancedCache) authPath(path []byte, pkSeed *node, ls *leafSecret,
 
 	subIndex := local >> c.bottom
 	if c.subIndex != subIndex {
-		c.sub = fxmssSubtree(
-			pkSeed, ls, c.rootIndex<<c.split|subIndex,
-			c.rootDepth+c.split, c.rootDepth+c.levels,
-		)
+		if c.next != nil && c.next.subIndex == subIndex {
+			c.sub = <-c.next.done
+		} else {
+			c.sub = c.buildSub(pkSeed, ls, subIndex)
+		}
 		c.subIndex = subIndex
+		c.next = nil
+	}
+
+	// Once signing reaches the upper half of a bottom subtree, build the
+	// next one in the background, so that a signer moving through the
+	// counters in order never waits for a rebuild. A signer that jumps
+	// elsewhere abandons the build.
+	half := uint64(1) << c.bottom >> 1
+	lastSub := uint64(1)<<c.split - 1
+	if c.next == nil && subIndex < lastSub && half > 0 &&
+		local&(1<<c.bottom-1) >= half {
+
+		b := &subtreeBuild{
+			subIndex: subIndex + 1,
+			done:     make(chan [][]node, 1),
+		}
+		go func() {
+			b.done <- c.buildSub(pkSeed, ls, b.subIndex)
+		}()
+		c.next = b
 	}
 
 	for level := range c.levels {
