@@ -10,8 +10,10 @@ import (
 // generations per signature. A node cache removes that cost. For each
 // balanced part of the layout it keeps the top of that part, and the one
 // bottom subtree that holds the leaf in use, so that a signature reads its
-// authentication path from memory. Only when the state counter moves into
-// the next bottom subtree is that subtree rebuilt. Every node outside a
+// authentication path from memory. Once signing reaches the upper half of
+// a bottom subtree, the next one is built in the background, so a signer
+// that uses its counters in order never waits for a rebuild; a signer that
+// jumps to another bottom subtree rebuilds it inline. Every node outside a
 // balanced part, of which a layout has few, is kept as well.
 //
 // The cache holds public tree nodes only, never secret key material, and it
@@ -20,9 +22,9 @@ import (
 
 const (
 	// cacheBottomLevels is the height of the bottom subtree a node cache
-	// keeps in full. A signature that moves to the next bottom subtree
-	// pays for 2^cacheBottomLevels leaves; every other signature pays
-	// for none.
+	// keeps in full. Building a bottom subtree costs 2^cacheBottomLevels
+	// leaves, paid in the background for the next subtree in order and
+	// inline by a signature that jumps elsewhere.
 	cacheBottomLevels = 10
 
 	// cacheMaxTopLevels bounds the top part of a node cache, which holds
@@ -328,6 +330,21 @@ func (c *nodeCache) build(t *hasher, pkSeed *node, ls *leafSecret, tr *Tree,
 		c.balanced[nodePos{depth, index}] = bc
 
 		return bc.top[0][0], nil
+	}
+
+	// An unbalanced part's leaves are computed on all CPUs, as without a
+	// cache, and every node beside its spine is kept.
+	if tr.kind == kindUnbalanced && tr.depth > 1 {
+		leaves, spine := unbalancedNodes(
+			pkSeed, ls, tr.depth, index, depth,
+		)
+		for k := range tr.depth {
+			left := nodePos{depth + k + 1, index << (k + 1)}
+			c.fixed[left] = spine[k+1]
+			c.fixed[nodePos{left.depth, left.index | 1}] = leaves[k]
+		}
+
+		return spine[0], nil
 	}
 
 	l, r := tr.children()
