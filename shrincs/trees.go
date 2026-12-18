@@ -59,6 +59,9 @@ func (t *hasher) fxmssNode(pkSeed *node, ls *leafSecret, tr *Tree,
 		rows := fxmssSubtree(pkSeed, ls, index, depth, depth+tr.depth)
 		return rows[0][0]
 	}
+	if tr.kind == kindUnbalanced && tr.depth > 1 {
+		return unbalancedRoot(pkSeed, ls, tr.depth, index, depth)
+	}
 
 	l, r := tr.children()
 	left := t.fxmssNode(pkSeed, ls, &l, index<<1, depth+1)
@@ -66,6 +69,44 @@ func (t *hasher) fxmssNode(pkSeed *node, ls *leafSecret, tr *Tree,
 	adrs := fxmssTreeAddr(height, index)
 
 	return t.h2(&adrs, &left, &right)
+}
+
+// unbalancedRoot computes the root of an unbalanced part of the given depth
+// whose root sits at (index, depth) of the whole tree. Its depth+1 leaves
+// are computed on all CPUs, and then folded up the spine on one: the node at
+// relative depth k is the hash of the spine node below it and the right
+// leaf beside it. The result is the node fxmssNode's recursion gives.
+func unbalancedRoot(pkSeed *node, ls *leafSecret, partDepth uint8,
+	index uint64, depth uint8) node {
+
+	// Leaf k below partDepth is the right child at relative depth k+1, and
+	// leaf partDepth is the bottom-left one, as Tree.leafAt numbers them.
+	leaves := parLeaves(pkSeed, int(partDepth)+1,
+		func(t *hasher, k int) node {
+			if k == int(partDepth) {
+				return t.wotsCPubKey(
+					ls, FXMSSHeight-depth-partDepth,
+					index<<partDepth,
+				)
+			}
+
+			return t.wotsCPubKey(
+				ls, FXMSSHeight-depth-uint8(k)-1,
+				index<<(k+1)|1,
+			)
+		},
+	)
+
+	t := newHasher(pkSeed)
+	spine := leaves[partDepth]
+	for k := int(partDepth) - 1; k >= 0; k-- {
+		// The spine node at relative depth k is the left child of
+		// position index<<k, and the leaf beside it the right child.
+		adrs := fxmssTreeAddr(FXMSSHeight-depth-uint8(k), index<<k)
+		spine = t.h2(&adrs, &spine, &leaves[k])
+	}
+
+	return spine
 }
 
 // fxmssAuthPath appends the authentication path of leaf to sig, computing
