@@ -9,7 +9,6 @@ package indexers
 
 import (
 	"encoding/binary"
-	"errors"
 
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -23,8 +22,21 @@ var (
 
 	// errInterruptRequested indicates that an operation was cancelled due
 	// to a user-requested interrupt.
-	errInterruptRequested = errors.New("interrupt requested")
+	errInterruptRequested = errorInterruptRequested{}
 )
+
+// errorInterruptRequested implements the Error and interruptRequestedErrorer
+// interface, so that we can match interrupt errors without adding adding new
+// symbols to the exported API's.
+type errorInterruptRequested struct{}
+
+func (e errorInterruptRequested) Error() string {
+	return "interrupt requested"
+}
+
+func (e errorInterruptRequested) ErrInterruptRequested() string {
+	return e.Error()
+}
 
 // NeedsInputser provides a generic interface for an indexer to specify the it
 // requires the ability to look up inputs for a transaction.

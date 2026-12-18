@@ -57,6 +57,12 @@ func interruptListener() <-chan struct{} {
 	return c
 }
 
+// interruptRequestedErrorer is implemented by error types that represents an
+// error caused by an interrupt request.
+type interruptRequestedErrorer interface {
+	ErrInterruptRequested() string
+}
+
 // interruptRequested returns true when the channel returned by
 // interruptListener was closed.  This simplifies early shutdown slightly since
 // the caller can just use an if statement instead of a select.

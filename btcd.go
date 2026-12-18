@@ -148,7 +148,12 @@ func btcdMain(serverChan chan<- *server) error {
 	// NOTE: The order is important here because dropping the tx index also
 	// drops the address index since it relies on it.
 	if cfg.DropAddrIndex {
-		if err := indexers.DropAddrIndex(db, interrupt); err != nil {
+		err := indexers.DropAddrIndex(db, interrupt)
+		if _, ok := err.(interruptRequestedErrorer); ok {
+			btcdLog.Infof("%v", err)
+			return nil
+		}
+		if err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
 		}
@@ -156,7 +161,12 @@ func btcdMain(serverChan chan<- *server) error {
 		return nil
 	}
 	if cfg.DropTxIndex {
-		if err := indexers.DropTxIndex(db, interrupt); err != nil {
+		err := indexers.DropTxIndex(db, interrupt)
+		if _, ok := err.(interruptRequestedErrorer); ok {
+			btcdLog.Infof("%v", err)
+			return nil
+		}
+		if err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
 		}
@@ -164,7 +174,12 @@ func btcdMain(serverChan chan<- *server) error {
 		return nil
 	}
 	if cfg.DropCfIndex {
-		if err := indexers.DropCfIndex(db, interrupt); err != nil {
+		err := indexers.DropCfIndex(db, interrupt)
+		if _, ok := err.(interruptRequestedErrorer); ok {
+			btcdLog.Infof("%v", err)
+			return nil
+		}
+		if err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
 		}
@@ -267,6 +282,11 @@ func btcdMain(serverChan chan<- *server) error {
 	// Create server and start it.
 	server, err := newServer(cfg.Listeners, cfg.AgentBlacklist,
 		cfg.AgentWhitelist, db, activeNetParams.Params, interrupt)
+	if _, ok := err.(interruptRequestedErrorer); ok {
+		btcdLog.Infof("Unable to start server on %v: %v",
+			cfg.Listeners, err)
+		return nil
+	}
 	if err != nil {
 		// TODO: this logging could do with some beautifying.
 		btcdLog.Errorf("Unable to start server on %v: %v",
