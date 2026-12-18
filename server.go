@@ -1000,8 +1000,9 @@ func (sp *serverPeer) OnGetHeaders(_ *peer.Peer, msg *wire.MsgGetHeaders) {
 
 // OnGetCFilters is invoked when a peer receives a getcfilters bitcoin message.
 func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
-	// Ignore getcfilters requests if not in sync.
-	if !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfilters requests if compact filters are disabled or if we
+	// are not in sync.
+	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
@@ -1056,8 +1057,9 @@ func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
 
 // OnGetCFHeaders is invoked when a peer receives a getcfheader bitcoin message.
 func (sp *serverPeer) OnGetCFHeaders(_ *peer.Peer, msg *wire.MsgGetCFHeaders) {
-	// Ignore getcfilterheader requests if not in sync.
-	if !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfheaders requests if compact filters are disabled or if we
+	// are not in sync.
+	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
@@ -1089,6 +1091,7 @@ func (sp *serverPeer) OnGetCFHeaders(_ *peer.Peer, msg *wire.MsgGetCFHeaders) {
 	)
 	if err != nil {
 		peerLog.Debugf("Invalid getcfheaders request: %v", err)
+		return
 	}
 
 	// This is possible if StartHeight is one greater that the height of
@@ -1173,8 +1176,9 @@ func (sp *serverPeer) OnGetCFHeaders(_ *peer.Peer, msg *wire.MsgGetCFHeaders) {
 
 // OnGetCFCheckpt is invoked when a peer receives a getcfcheckpt bitcoin message.
 func (sp *serverPeer) OnGetCFCheckpt(_ *peer.Peer, msg *wire.MsgGetCFCheckpt) {
-	// Ignore getcfcheckpt requests if not in sync.
-	if !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfcheckpt requests if compact filters are disabled or if we
+	// are not in sync.
+	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
