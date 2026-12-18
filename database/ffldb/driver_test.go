@@ -253,6 +253,73 @@ func TestPersistence(t *testing.T) {
 	}
 }
 
+// TestCursorNextAfterDelete ensures that Next returns the entry after a
+// deleted pending key when iterating in either direction.
+func TestCursorNextAfterDelete(t *testing.T) {
+	t.Parallel()
+
+	dbPath := filepath.Join(t.TempDir(), "ffldb-cursordeletetest")
+	db, err := database.Create(dbType, dbPath, blockDataNet)
+	if err != nil {
+		t.Fatalf("Failed to create test database (%s) %v", dbType, err)
+	}
+	defer db.Close()
+
+	err = db.Update(func(tx database.Tx) error {
+		bucket, err := tx.Metadata().CreateBucket([]byte("bucket1"))
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"k1", "k2", "k3"} {
+			if err := bucket.Put([]byte(k), []byte(k)); err != nil {
+				return err
+			}
+		}
+		if _, err := bucket.CreateBucket([]byte("sub")); err != nil {
+			return err
+		}
+
+		// Move backwards from the nested bucket to k2.  Reversing
+		// direction after deleting k2 must not skip k3.
+		cursor := bucket.Cursor()
+		if !cursor.Last() || !cursor.Prev() || !cursor.Prev() {
+			return fmt.Errorf("Cursor: unexpected exhausted cursor")
+		}
+		if got := string(cursor.Key()); got != "k2" {
+			return fmt.Errorf("Cursor.Prev: got %q, want k2", got)
+		}
+		if err := cursor.Delete(); err != nil {
+			return err
+		}
+		if !cursor.Next() || string(cursor.Key()) != "k3" {
+			return fmt.Errorf("Cursor.Next: got %q, want k3",
+				cursor.Key())
+		}
+
+		// During forward iteration the pending iterator already
+		// holds the next nested bucket.  Seeking to the deleted key
+		// can cause it to miss that bucket.
+		if !cursor.First() || string(cursor.Key()) != "k1" {
+			return fmt.Errorf("Cursor.First: got %q, want k1",
+				cursor.Key())
+		}
+		if err := cursor.Delete(); err != nil {
+			return err
+		}
+		for _, want := range []string{"k3", "sub"} {
+			if !cursor.Next() || string(cursor.Key()) != want {
+				return fmt.Errorf("Cursor.Next: got %q, "+
+					"want %q", cursor.Key(), want)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Errorf("Update: unexpected error: %v", err)
+	}
+}
+
 // TestPrune tests that the older .fdb files are deleted with a call to prune.
 func TestPrune(t *testing.T) {
 	t.Parallel()
