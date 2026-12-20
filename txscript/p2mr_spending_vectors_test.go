@@ -102,6 +102,7 @@ var p2mrInvalidSpendErrors = map[string]ErrorCode{
 	"p2mr_spend_empty_control_block":          ErrControlBlockTooSmall,
 	"p2mr_spend_control_block_bad_length":     ErrControlBlockInvalidLength,
 	"p2mr_spend_undefined_hash_type":          ErrNullFail,
+	"p2mr_spend_depth_zero_missing_signature": ErrInvalidStackOperation,
 }
 
 func loadP2MRSpendingVectors(t *testing.T) p2mrSpendingVectors {

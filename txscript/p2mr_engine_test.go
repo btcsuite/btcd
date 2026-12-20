@@ -70,8 +70,8 @@ func TestP2MRMinimalIf(t *testing.T) {
 }
 
 // TestP2MRStackLimits checks that the BIP 342 limits on the initial stack
-// apply to a P2MR leaf that is executed, and that a depth-zero spend, which is
-// not executed, is valid whatever its stack.
+// apply to a P2MR leaf, including one in a depth-zero tree, which BIP-360
+// 0.13.0 executes like any other.
 func TestP2MRStackLimits(t *testing.T) {
 	t.Parallel()
 
@@ -93,18 +93,34 @@ func TestP2MRStackLimits(t *testing.T) {
 	)
 	require.True(t, IsErrorCode(err, ErrElementTooBig), "%v", err)
 
-	// A depth-zero spend succeeds without execution: neither limit
-	// applies, and the leaf script, OP_RETURN here, is never run.
-	leaf := NewBaseTapLeaf([]byte{OP_RETURN})
-	leafHash := leaf.TapHash()
-	pkScript, err := PayToMerkleRootScript(leafHash[:])
-	require.NoError(t, err)
+	// A depth-zero spend is executed too: the same limits apply, and an
+	// OP_RETURN leaf fails.
+	depthZero := func(leaf TapLeaf) []byte {
+		leafHash := leaf.TapHash()
+		pkScript, err := PayToMerkleRootScript(leafHash[:])
+		require.NoError(t, err)
+
+		return pkScript
+	}
+	opTrue := NewBaseTapLeaf([]byte{OP_TRUE})
 	witness := append(
-		wire.TxWitness(big), make([]byte, MaxScriptElementSize+1),
-		leaf.Script, []byte{0xc1},
+		wire.TxWitness(big), opTrue.Script, []byte{0xc1},
 	)
+	err = p2mrTestSpend(
+		depthZero(opTrue), witness, p2mrVectorConsensusFlags,
+	)
+	require.True(t, IsErrorCode(err, ErrStackOverflow), "%v", err)
+
+	ret := NewBaseTapLeaf([]byte{OP_RETURN})
+	err = p2mrTestSpend(
+		depthZero(ret), wire.TxWitness{ret.Script, {0xc1}},
+		p2mrVectorConsensusFlags,
+	)
+	require.True(t, IsErrorCode(err, ErrEarlyReturn), "%v", err)
+
 	require.NoError(t, p2mrTestSpend(
-		pkScript, witness, p2mrVectorConsensusFlags,
+		depthZero(opTrue), wire.TxWitness{opTrue.Script, {0xc1}},
+		p2mrVectorConsensusFlags,
 	))
 }
 

@@ -18,7 +18,7 @@ unbalanced tree with leaves at depths 1 to 16, the six-leaf shape of
 versions 0x50, 0x66 and 0xfe.
 
 They pass the BIP's Python reference code (`bip-0360/ref-impl/python/p2mr.py`,
-bitcoin/bips commit 0eb2775, checked 2026-12-08):
+bitcoin/bips commit 0920e60, checked 2026-12-20):
 
     python3 -I -c "
     import sys, json
@@ -44,8 +44,9 @@ bitcoin/bips commit 0eb2775, checked 2026-12-08):
 
 They cover what the official spending vectors do not: false witness programs
 (all zeros, negative zero), the control byte's low bit with unknown leaf
-versions and at depth zero, leaf version 0x50, depth zero with an annex or a
-too-large stack element, tapscript rules in a P2MR leaf (MINIMALIF, the
+versions and at depth zero, leaf version 0x50, depth-zero leaves executed as
+BIP-360 0.13.0 requires (valid, failing, with an annex or a too-large stack
+element), tapscript rules in a P2MR leaf (MINIMALIF, the
 initial stack limits, OP_SUCCESSx ordering against decoding and limits,
 disabled OP_CHECKMULTISIG, an empty leaf script), signatures (CHECKSIGADD,
 code separator position, the tapleaf hash, SIGHASH_SINGLE|ANYONECANPAY, the
@@ -54,7 +55,7 @@ P2MR (P2SH-wrapped, 20 bytes).
 
 Signatures use deterministic keys and BIP 340 signing as btcd implements it
 (deterministic nonces), so the files are reproducible. No other implementation
-of BIP-360 v0.12.1 validation was available to check them against; they agree
+of BIP-360 v0.13.0 validation was available to check them against; they agree
 with the BIP model in `p2mr_fuzz_test.go` wherever it can tell.
 
 ## p2mr_lean_vectors.json

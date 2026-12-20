@@ -227,11 +227,6 @@ func p2mrModel(q []byte, witness [][]byte) p2mrModelVerdict {
 		return p2mrModelFail
 	}
 
-	// Depth zero succeeds immediately.
-	if len(c) == 1 {
-		return p2mrModelSucceed
-	}
-
 	// Unknown leaf versions succeed.
 	if c[0]&0xfe != 0xc0 {
 		return p2mrModelSucceed
@@ -445,7 +440,7 @@ func TestP2MRModelVectors(t *testing.T) {
 		}
 		n++
 	}
-	if n != 22 {
-		t.Fatalf("checked %d vectors, want 22", n)
+	if n != 23 {
+		t.Fatalf("checked %d vectors, want 23", n)
 	}
 }

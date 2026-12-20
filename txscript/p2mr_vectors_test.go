@@ -23,12 +23,12 @@ import (
 // bip360VectorDigests pins the SHA-256 digest of each BIP-360 vector file in
 // data/bip360. See data/bip360/README.md for where they come from.
 var bip360VectorDigests = map[string]string{
-	"p2mr_construction.json": "ff5aa68096f02e2178c7101335a748aa5ca0" +
-		"ebe435e5fea8867157576d8b9ddf",
+	"p2mr_construction.json": "6d14251b5812b8c1c990f473db8014aeda89" +
+		"2bbbd7fa91659fab116e0e05cdf5",
 	"p2mr_pqc_construction.json": "a576c784a52dcd0cf93437c2783dffd34a62" +
 		"2cff2c4dfbc61d319eeccc16f758",
-	"p2mr_spending.json": "bca15a135e333dbde88e9f6a3f7db9dfcbc4707795" +
-		"ec1a95233085e7e8a3c357",
+	"p2mr_spending.json": "99f1e3eaf672f1b19370503ac037edd191a54d9569" +
+		"2a3aa67e0dc552794ed49e",
 }
 
 // readBIP360Vectors returns the contents of the named BIP-360 vector file

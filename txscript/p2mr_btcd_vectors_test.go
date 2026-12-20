@@ -431,17 +431,27 @@ func genBTCDSpendingCases(t *testing.T) []vectorCase {
 		return pkScript
 	}
 	ret := NewBaseTapLeaf(script(OP_RETURN))
-	add("btcd_p2mr_depth_zero_not_executed",
-		"Depth zero with an OP_RETURN leaf and a 521-byte stack "+
-			"element: valid, the script is not executed.",
-		depthZero(ret),
-		wire.TxWitness{make([]byte, 521), ret.Script, {0xc1}})
+	opTrue := NewBaseTapLeaf(script(OP_TRUE))
+	add("btcd_p2mr_depth_zero_executed",
+		"Depth zero with an OP_TRUE leaf: valid, the script is "+
+			"executed (BIP-360 0.13.0). Not standard.",
+		depthZero(opTrue), wire.TxWitness{opTrue.Script, {0xc1}})
+	add("btcd_p2mr_depth_zero_op_return",
+		"Depth zero with an OP_RETURN leaf: invalid, the script is "+
+			"executed (BIP-360 0.13.0).",
+		depthZero(ret), wire.TxWitness{ret.Script, {0xc1}})
+	add("btcd_p2mr_depth_zero_element_521",
+		"Depth zero with an OP_TRUE leaf and a 521-byte stack "+
+			"element: invalid, the BIP 342 limits apply.",
+		depthZero(opTrue),
+		wire.TxWitness{make([]byte, 521), opTrue.Script, {0xc1}})
 	add("btcd_p2mr_depth_zero_with_annex",
-		"Depth zero, three elements, the last an annex.",
-		depthZero(ret), wire.TxWitness{ret.Script, {0xc1}, {0x50}})
+		"Depth zero with an OP_TRUE leaf, three elements, the last "+
+			"an annex: valid. Not standard.",
+		depthZero(opTrue), wire.TxWitness{opTrue.Script, {0xc1}, {0x50}})
 	add("btcd_p2mr_depth_zero_parity_zero",
 		"Depth zero with control byte 0xc0: invalid.",
-		depthZero(ret), wire.TxWitness{ret.Script, {0xc0}})
+		depthZero(opTrue), wire.TxWitness{opTrue.Script, {0xc0}})
 
 	// Tapscript rules in an executed P2MR leaf.
 	minimalIf := NewBaseTapLeaf(script(
@@ -750,7 +760,9 @@ func TestBTCDSpendingVectors(t *testing.T) {
 		"btcd_p2mr_unknown_leaf_version_parity_one":  {true, true, false},
 		"btcd_p2mr_unknown_leaf_version_parity_zero": {false, true, false},
 		"btcd_p2mr_leaf_version_0x50":                {true, true, false},
-		"btcd_p2mr_depth_zero_not_executed":          {true, true, false},
+		"btcd_p2mr_depth_zero_executed":              {true, true, false},
+		"btcd_p2mr_depth_zero_op_return":             {false, true, false},
+		"btcd_p2mr_depth_zero_element_521":           {false, true, false},
 		"btcd_p2mr_depth_zero_with_annex":            {true, true, false},
 		"btcd_p2mr_depth_zero_parity_zero":           {false, true, false},
 		"btcd_p2mr_minimalif_ok":                     {true, true, true},

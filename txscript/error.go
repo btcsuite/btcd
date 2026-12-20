@@ -448,13 +448,12 @@ const (
 
 	// ErrDiscourageP2MRDepthZero is returned when the
 	// ScriptVerifyDiscourageP2MRDepthZero policy flag is set and a P2MR
-	// output is spent through a depth-zero script tree, whose spends
-	// BIP-360 makes valid without executing the leaf script.
+	// output is spent through a depth-zero script tree, which BIP-360
+	// allows policy to discourage.
 	ErrDiscourageP2MRDepthZero
 
 	// ErrP2MRInvalidScriptTree is returned when a P2MR script tree cannot
-	// be built: it has no leaves, a leaf with an empty script or an odd
-	// leaf version, a branch without two children, or a leaf deeper than
+	// be built: it has no leaves, a leaf with an odd leaf version, a branch without two children, or a leaf deeper than
 	// the 128 levels a control block can prove.
 	ErrP2MRInvalidScriptTree
 

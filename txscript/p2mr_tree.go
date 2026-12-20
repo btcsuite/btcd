@@ -20,9 +20,10 @@ type p2mrTreeOptions struct {
 // AssembleP2MRScriptTree.
 type P2MRTreeOption func(*p2mrTreeOptions)
 
-// WithP2MRDepthZero allows a script tree made of a single leaf. BIP-360 makes
-// a depth-zero tree anyone-can-spend: its spends succeed without executing the
-// leaf script. Such trees are refused unless this option is given.
+// WithP2MRDepthZero allows a script tree made of a single leaf. BIP-360 lets
+// wallet and relay policy discourage depth-zero trees, and btcd's default
+// relay policy refuses their spends, so such trees are refused unless this
+// option is given.
 func WithP2MRDepthZero() P2MRTreeOption {
 	return func(o *p2mrTreeOptions) {
 		o.allowDepthZero = true
@@ -98,12 +99,11 @@ func (t *P2MRScriptTree) LeafProof(leaf TapLeaf) (*P2MRLeafProof, bool) {
 // the control block of each of its leaves. A leaf is a TapLeaf; any other
 // node must have two non-nil children.
 //
-// It fails if the tree has no leaves, if a leaf has an empty script or an odd
-// leaf version (BIP 341 leaf versions are even, the low bit of the control
+// It fails if the tree has no leaves, if a leaf has an odd leaf version (BIP 341 leaf versions are even, the low bit of the control
 // byte is not part of it), or if a leaf is deeper than 128 levels, which no
 // control block can prove. A single-leaf tree is refused unless the
-// WithP2MRDepthZero option is given, because BIP-360 makes it
-// anyone-can-spend.
+// WithP2MRDepthZero option is given, because btcd's default relay policy
+// refuses spends through a depth-zero tree.
 //
 // Unknown (non-0xc0) leaf versions are accepted, as BIP-360 requires.
 func NewP2MRScriptTree(root TapNode,
@@ -126,8 +126,8 @@ func NewP2MRScriptTree(root TapNode,
 
 	if len(proofs) == 1 && !options.allowDepthZero {
 		return nil, scriptError(ErrDiscourageP2MRDepthZero,
-			"refusing a single-leaf P2MR script tree: BIP-360 "+
-				"makes depth-zero trees anyone-can-spend")
+			"refusing a single-leaf P2MR script tree: spends "+
+				"through a depth-zero tree are not standard")
 	}
 
 	// Each leaf collected its sibling hashes from the leaf upwards, which
@@ -238,14 +238,10 @@ func p2mrTreeProofs(node TapNode, depth int) (chainhash.Hash,
 	}
 
 	if isLeaf {
-		switch {
-		case len(leaf.Script) == 0:
-			return chainhash.Hash{}, nil, scriptError(
-				ErrP2MRInvalidScriptTree,
-				"P2MR leaf script is empty",
-			)
-
-		case leaf.LeafVersion&^TaprootLeafMask != 0:
+		// An empty leaf script is allowed: BIP 341 does not forbid it,
+		// and a tapscript leaf with an empty script is satisfied by an
+		// initial stack of [0x01].
+		if leaf.LeafVersion&^TaprootLeafMask != 0 {
 			str := fmt.Sprintf("P2MR leaf version %#02x is odd",
 				byte(leaf.LeafVersion))
 			return chainhash.Hash{}, nil, scriptError(

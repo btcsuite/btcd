@@ -38,9 +38,9 @@ func ExampleAssembleP2MRScriptTree() {
 
 	// Each spending path is a tapscript leaf: here, "<key> OP_CHECKSIG"
 	// for each key. A P2MR output has no key path, so a single-key wallet
-	// uses such a leaf. BIP-360 makes a tree of a single leaf
-	// anyone-can-spend, so AssembleP2MRScriptTree refuses one unless it
-	// is given txscript.WithP2MRDepthZero().
+	// uses such a leaf. btcd's relay policy refuses spends through a
+	// tree of a single leaf, so AssembleP2MRScriptTree refuses one unless
+	// it is given txscript.WithP2MRDepthZero().
 	leaves := make([]txscript.TapLeaf, len(keys))
 	for i, key := range keys {
 		script, err := txscript.NewScriptBuilder().

@@ -189,11 +189,6 @@ func TestP2MRScriptTreeInvalid(t *testing.T) {
 			ErrP2MRInvalidScriptTree,
 		},
 		{
-			"empty leaf script",
-			NewTapBranch(good, NewBaseTapLeaf(nil)),
-			ErrP2MRInvalidScriptTree,
-		},
-		{
 			"odd leaf version",
 			NewTapBranch(good, NewTapLeaf(0xc1, []byte{OP_TRUE})),
 			ErrP2MRInvalidScriptTree,
@@ -293,7 +288,7 @@ func p2mrFuzzTree(data []byte, depth int) (TapNode, []TapLeaf, []int,
 }
 
 // FuzzP2MRScriptTree checks the tree builder on arbitrary trees: it accepts
-// exactly the trees BIP-360 can spend (no empty script, no odd leaf version,
+// exactly the trees BIP-360 can spend (no odd leaf version,
 // no leaf deeper than 128, a single leaf only when asked), and every proof it
 // returns is for the leaf at that position and proves it against the root
 // that the tapscript code computes on its own.
@@ -320,7 +315,7 @@ func FuzzP2MRScriptTree(f *testing.F) {
 
 		wantOK := len(leaves) > 1 || allowDepthZero
 		for i, leaf := range leaves {
-			if len(leaf.Script) == 0 || leaf.LeafVersion&1 != 0 ||
+			if leaf.LeafVersion&1 != 0 ||
 				depths[i] > ControlBlockMaxNodeCount {
 
 				wantOK = false

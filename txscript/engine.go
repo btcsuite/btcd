@@ -127,10 +127,10 @@ const (
 
 	// ScriptVerifyDiscourageP2MRDepthZero defines whether to reject spends
 	// of P2MR outputs through a depth-zero script tree (a control block
-	// with an empty Merkle path). BIP-360 makes those spends valid
-	// without executing the leaf script, which leaves them free for a
-	// future soft fork to give a meaning. This flag is only for policy and
-	// must not be used for consensus.
+	// with an empty Merkle path). Such spends are valid under BIP-360 and
+	// execute their leaf script; BIP-360 allows relay policy to
+	// discourage them. This flag is only for policy and must not be used
+	// for consensus.
 	ScriptVerifyDiscourageP2MRDepthZero
 )
 
@@ -668,9 +668,10 @@ func (vm *Engine) executeTapscriptLeaf(leafVersion TapscriptLeafVersion,
 
 // verifyP2MRSpend validates the witness of a BIP-360 pay-to-merkle-root
 // (P2MR) spend, following the Script Validation section of BIP-360 (version
-// 0.12.1). On success, either vm.taprootCtx.mustSucceed is set and the spend
-// is valid without further execution, or the leaf script has been queued for
-// execution under the BIP 342 tapscript rules.
+// 0.13.0). On success, either vm.taprootCtx.mustSucceed is set and the spend
+// is valid without further execution (an OP_SUCCESSx opcode or an unknown
+// leaf version), or the leaf script has been queued for execution under the
+// BIP 342 tapscript rules.
 func (vm *Engine) verifyP2MRSpend(witness wire.TxWitness) error {
 	// The witness program is the last push of the output script, and as
 	// for every witness program it must be true as a stack item: Bitcoin
@@ -728,16 +729,13 @@ func (vm *Engine) verifyP2MRSpend(witness wire.TxWitness) error {
 		return err
 	}
 
-	// A depth-zero script tree (a single leaf) is valid without executing
-	// its leaf script.
-	if controlBlock.Depth() == 0 {
-		if vm.hasFlag(ScriptVerifyDiscourageP2MRDepthZero) {
-			return scriptError(ErrDiscourageP2MRDepthZero, "P2MR "+
-				"spend through a depth-zero script tree")
-		}
+	// A spend through a depth-zero script tree (a single leaf) executes its
+	// leaf script like any other. Policy may still refuse to relay it.
+	if controlBlock.Depth() == 0 &&
+		vm.hasFlag(ScriptVerifyDiscourageP2MRDepthZero) {
 
-		vm.taprootCtx.mustSucceed = true
-		return nil
+		return scriptError(ErrDiscourageP2MRDepthZero, "P2MR "+
+			"spend through a depth-zero script tree")
 	}
 
 	return vm.executeTapscriptLeaf(
