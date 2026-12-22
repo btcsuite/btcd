@@ -1,8 +1,11 @@
 package addrmgr
 
 import (
+	"bytes"
 	"math/rand"
 	"net"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -133,6 +136,90 @@ func TestAddrManagerSerialization(t *testing.T) {
 	// match as expected.
 	addrMgr.loadPeers()
 	assertAddrs(t, addrMgr, expectedAddrs)
+}
+
+// TestAddrManagerLoadPeersPreservesFilesOnLoadErrors ensures unreadable and
+// newer-version peers files are not deleted, while malformed files still are.
+func TestAddrManagerLoadPeersPreservesFilesOnLoadErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		content    []byte
+		unreadable bool
+		wantFile   bool
+	}{
+		{
+			name:       "unreadable file",
+			content:    []byte(`{"Version":2}`),
+			unreadable: true,
+			wantFile:   true,
+		},
+		{
+			name:     "newer version file",
+			content:  []byte(`{"Version":3}`),
+			wantFile: true,
+		},
+		{
+			name:     "malformed file",
+			content:  []byte(`{not valid json`),
+			wantFile: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.unreadable &&
+				(runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("permission bits do not prevent reads")
+			}
+
+			tempDir := t.TempDir()
+			addrMgr := New(tempDir, nil)
+			err := os.WriteFile(addrMgr.peersFile, test.content, 0o600)
+			if err != nil {
+				t.Fatalf("failed to write peers file: %v", err)
+			}
+			if test.unreadable {
+				err = os.Chmod(addrMgr.peersFile, 0)
+				if err != nil {
+					t.Fatalf("failed to make peers file unreadable: %v", err)
+				}
+				t.Cleanup(func() {
+					_ = os.Chmod(addrMgr.peersFile, 0o600)
+				})
+			}
+
+			addrMgr.loadPeers()
+
+			_, err = os.Stat(addrMgr.peersFile)
+			if !test.wantFile {
+				if !os.IsNotExist(err) {
+					t.Fatalf("expected malformed peers file to be removed, "+
+						"got err %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("peers file was not preserved: %v", err)
+			}
+
+			if test.unreadable {
+				err = os.Chmod(addrMgr.peersFile, 0o600)
+				if err != nil {
+					t.Fatalf("failed to restore peers file permissions: %v", err)
+				}
+			}
+			got, err := os.ReadFile(addrMgr.peersFile)
+			if err != nil {
+				t.Fatalf("failed to read preserved peers file: %v", err)
+			}
+			if !bytes.Equal(got, test.content) {
+				t.Fatalf("peers file changed: got %q, want %q", got,
+					test.content)
+			}
+		})
+	}
 }
 
 // TestAddrManagerV1ToV2 ensures that we can properly upgrade the serialized

@@ -11,6 +11,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -160,6 +161,10 @@ const (
 	// serialisationVersion is the current version of the on-disk format.
 	serialisationVersion = 2
 )
+
+// errMalformedPeersFile indicates the peers file is empty or corrupt and can
+// safely be replaced.
+var errMalformedPeersFile = errors.New("malformed peers file")
 
 // updateAddress is a helper function to either update an address already known
 // to the address manager, or to add the address if not already known.
@@ -428,12 +433,13 @@ func (a *AddrManager) loadPeers() {
 
 	err := a.deserializePeers(a.peersFile)
 	if err != nil {
-		log.Errorf("Failed to parse file %s: %v", a.peersFile, err)
-		// if it is invalid we nuke the old one unconditionally.
-		err = os.Remove(a.peersFile)
-		if err != nil {
-			log.Warnf("Failed to remove corrupt peers file %s: %v",
-				a.peersFile, err)
+		log.Errorf("Failed to load peers file %s: %v", a.peersFile, err)
+		if errors.Is(err, errMalformedPeersFile) {
+			err = os.Remove(a.peersFile)
+			if err != nil {
+				log.Warnf("Failed to remove corrupt peers file %s: %v",
+					a.peersFile, err)
+			}
 		}
 		a.reset()
 		return
@@ -449,7 +455,7 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 	}
 	r, err := os.Open(filePath)
 	if err != nil {
-		return fmt.Errorf("%s error opening file: %v", filePath, err)
+		return fmt.Errorf("%s error opening file: %w", filePath, err)
 	}
 	defer r.Close()
 
@@ -457,7 +463,11 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 	dec := json.NewDecoder(r)
 	err = dec.Decode(&sam)
 	if err != nil {
-		return fmt.Errorf("error reading %s: %v", filePath, err)
+		if isMalformedJSONError(err) {
+			return fmt.Errorf("%w: error reading %s: %v",
+				errMalformedPeersFile, filePath, err)
+		}
+		return fmt.Errorf("error reading %s: %w", filePath, err)
 	}
 
 	// Since decoding JSON is backwards compatible (i.e., only decodes
@@ -481,8 +491,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 		}
 		ka.na, err = a.DeserializeNetAddress(v.Addr, v.Services)
 		if err != nil {
-			return fmt.Errorf("failed to deserialize netaddress "+
-				"%s: %v", v.Addr, err)
+			return fmt.Errorf("%w: failed to deserialize netaddress "+
+				"%s: %v", errMalformedPeersFile, v.Addr, err)
 		}
 
 		// The first version of the serialized address manager was not
@@ -493,8 +503,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 		}
 		ka.srcAddr, err = a.DeserializeNetAddress(v.Src, v.SrcServices)
 		if err != nil {
-			return fmt.Errorf("failed to deserialize netaddress "+
-				"%s: %v", v.Src, err)
+			return fmt.Errorf("%w: failed to deserialize netaddress "+
+				"%s: %v", errMalformedPeersFile, v.Src, err)
 		}
 
 		ka.attempts = v.Attempts
@@ -507,8 +517,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 		for _, val := range sam.NewBuckets[i] {
 			ka, ok := a.addrIndex[val]
 			if !ok {
-				return fmt.Errorf("newbucket contains %s but "+
-					"none in address list", val)
+				return fmt.Errorf("%w: newbucket contains %s but "+
+					"none in address list", errMalformedPeersFile, val)
 			}
 
 			if ka.refs == 0 {
@@ -522,8 +532,8 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 		for _, val := range sam.TriedBuckets[i] {
 			ka, ok := a.addrIndex[val]
 			if !ok {
-				return fmt.Errorf("Newbucket contains %s but "+
-					"none in address list", val)
+				return fmt.Errorf("%w: Newbucket contains %s but "+
+					"none in address list", errMalformedPeersFile, val)
 			}
 
 			ka.tried = true
@@ -535,17 +545,26 @@ func (a *AddrManager) deserializePeers(filePath string) error {
 	// Sanity checking.
 	for k, v := range a.addrIndex {
 		if v.refs == 0 && !v.tried {
-			return fmt.Errorf("address %s after serialisation "+
-				"with no references", k)
+			return fmt.Errorf("%w: address %s after serialisation "+
+				"with no references", errMalformedPeersFile, k)
 		}
 
 		if v.refs > 0 && v.tried {
-			return fmt.Errorf("address %s after serialisation "+
-				"which is both new and tried!", k)
+			return fmt.Errorf("%w: address %s after serialisation "+
+				"which is both new and tried!", errMalformedPeersFile, k)
 		}
 	}
 
 	return nil
+}
+
+// isMalformedJSONError reports whether err came from empty or invalid JSON
+// content rather than an underlying read error.
+func isMalformedJSONError(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
 }
 
 // DeserializeNetAddress converts a given address string to a *wire.NetAddress.
