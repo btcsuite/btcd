@@ -10,6 +10,7 @@ package psbt
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -277,6 +278,28 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			}
 
 			xPubSlice = append(xPubSlice, *xPub)
+
+		case int(VersionType):
+			if len(value) != 4 {
+				return nil, ErrInvalidPsbtFormat
+			}
+
+			version := binary.LittleEndian.Uint32(value)
+			if version != 0 {
+				return nil, fmt.Errorf(
+					"unsupported PSBT version %d", version,
+				)
+			}
+
+			// Preserve an explicit version 0 so the packet
+			// round-trips unchanged.
+			keyintanddata := serializeUnknownKey(keyint, keydata)
+
+			newUnknown := &Unknown{
+				Key:   keyintanddata,
+				Value: value,
+			}
+			unknownSlice = append(unknownSlice, newUnknown)
 
 		default:
 			keyintanddata := serializeUnknownKey(keyint, keydata)
