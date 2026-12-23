@@ -26,7 +26,6 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/gorilla/websocket"
@@ -217,6 +216,15 @@ out:
 func (m *wsNotificationManager) queueHandler() {
 	queueHandler(m.queueNotification, m.notificationMsgs, m.quit)
 	m.wg.Done()
+}
+
+// queueIfRunning sends a registration request while the manager has a reader.
+// A caller must not wait on the queue after shutdown stops that reader.
+func (m *wsNotificationManager) queueIfRunning(n interface{}) {
+	select {
+	case m.queueNotification <- n:
+	case <-m.quit:
+	}
 }
 
 // NotifyBlockConnected passes a block newly-connected to the best chain
@@ -592,13 +600,13 @@ func (m *wsNotificationManager) NumClients() (n int) {
 // RegisterBlockUpdates requests block update notifications to the passed
 // websocket client.
 func (m *wsNotificationManager) RegisterBlockUpdates(wsc *wsClient) {
-	m.queueNotification <- (*notificationRegisterBlocks)(wsc)
+	m.queueIfRunning((*notificationRegisterBlocks)(wsc))
 }
 
 // UnregisterBlockUpdates removes block update notifications for the passed
 // websocket client.
 func (m *wsNotificationManager) UnregisterBlockUpdates(wsc *wsClient) {
-	m.queueNotification <- (*notificationUnregisterBlocks)(wsc)
+	m.queueIfRunning((*notificationUnregisterBlocks)(wsc))
 }
 
 // subscribedClients returns the set of all websocket client quit channels that
@@ -786,13 +794,13 @@ func (*wsNotificationManager) notifyFilteredBlockDisconnected(clients map[chan s
 // RegisterNewMempoolTxsUpdates requests notifications to the passed websocket
 // client when new transactions are added to the memory pool.
 func (m *wsNotificationManager) RegisterNewMempoolTxsUpdates(wsc *wsClient) {
-	m.queueNotification <- (*notificationRegisterNewMempoolTxs)(wsc)
+	m.queueIfRunning((*notificationRegisterNewMempoolTxs)(wsc))
 }
 
 // UnregisterNewMempoolTxsUpdates removes notifications to the passed websocket
 // client when new transaction are added to the memory pool.
 func (m *wsNotificationManager) UnregisterNewMempoolTxsUpdates(wsc *wsClient) {
-	m.queueNotification <- (*notificationUnregisterNewMempoolTxs)(wsc)
+	m.queueIfRunning((*notificationUnregisterNewMempoolTxs)(wsc))
 }
 
 // notifyForNewTx notifies websocket clients that have registered for updates
@@ -849,10 +857,10 @@ func (m *wsNotificationManager) notifyForNewTx(clients map[chan struct{}]*wsClie
 // chain) for the passed websocket client.  The request is automatically
 // removed once the notification has been sent.
 func (m *wsNotificationManager) RegisterSpentRequests(wsc *wsClient, ops []*wire.OutPoint) {
-	m.queueNotification <- &notificationRegisterSpent{
+	m.queueIfRunning(&notificationRegisterSpent{
 		wsc: wsc,
 		ops: ops,
-	}
+	})
 }
 
 // addSpentRequests modifies a map of watched outpoints to sets of websocket
@@ -897,10 +905,10 @@ func (m *wsNotificationManager) addSpentRequests(opMap map[wire.OutPoint]map[cha
 // to be notified when the passed outpoint is confirmed spent (contained in a
 // block connected to the main chain).
 func (m *wsNotificationManager) UnregisterSpentRequest(wsc *wsClient, op *wire.OutPoint) {
-	m.queueNotification <- &notificationUnregisterSpent{
+	m.queueIfRunning(&notificationUnregisterSpent{
 		wsc: wsc,
 		op:  op,
-	}
+	})
 }
 
 // removeSpentRequest modifies a map of watched outpoints to remove the
@@ -1090,10 +1098,10 @@ func (m *wsNotificationManager) notifyForTxIns(ops map[wire.OutPoint]map[chan st
 // RegisterTxOutAddressRequests requests notifications to the passed websocket
 // client when a transaction output spends to the passed address.
 func (m *wsNotificationManager) RegisterTxOutAddressRequests(wsc *wsClient, addrs []string) {
-	m.queueNotification <- &notificationRegisterAddr{
+	m.queueIfRunning(&notificationRegisterAddr{
 		wsc:   wsc,
 		addrs: addrs,
-	}
+	})
 }
 
 // addAddrRequests adds the websocket client wsc to the address to client set
@@ -1121,10 +1129,10 @@ func (*wsNotificationManager) addAddrRequests(addrMap map[string]map[chan struct
 // UnregisterTxOutAddressRequest removes a request from the passed websocket
 // client to be notified when a transaction spends to the passed address.
 func (m *wsNotificationManager) UnregisterTxOutAddressRequest(wsc *wsClient, addr string) {
-	m.queueNotification <- &notificationUnregisterAddr{
+	m.queueIfRunning(&notificationUnregisterAddr{
 		wsc:  wsc,
 		addr: addr,
-	}
+	})
 }
 
 // removeAddrRequest removes the websocket client wsc from the address to
@@ -1154,7 +1162,7 @@ func (*wsNotificationManager) removeAddrRequest(addrs map[string]map[chan struct
 
 // AddClient adds the passed websocket client to the notification manager.
 func (m *wsNotificationManager) AddClient(wsc *wsClient) {
-	m.queueNotification <- (*notificationRegisterClient)(wsc)
+	m.queueIfRunning((*notificationRegisterClient)(wsc))
 }
 
 // RemoveClient removes the passed websocket client and all notifications
@@ -1760,14 +1768,13 @@ out:
 }
 
 // markAuthenticated records that the client authenticated with the
-// authenticate command: it lifts the read limit for unauthenticated clients
+// authenticate command: it raises the read limit for unauthenticated clients
 // and stops the authentication timer.  It must only be called from inHandler.
 func (c *wsClient) markAuthenticated(isAdmin bool) {
 	c.authenticated = true
 	c.isAdmin = isAdmin
 
-	// A read limit of 0 is no limit, the default of a connection.
-	c.conn.SetReadLimit(0)
+	c.conn.SetReadLimit(maxRPCRequestSize)
 	if c.authTimer != nil {
 		c.authTimer.Stop()
 	}
@@ -1829,7 +1836,9 @@ out:
 		// are sent.
 		case msg := <-c.ntfnChan:
 			if !waiting {
-				c.SendMessage(msg, ntfnSentChan)
+				if !c.sendNotification(msg, ntfnSentChan) {
+					break out
+				}
 			} else {
 				pendingNtfns.PushBack(msg)
 			}
@@ -1849,7 +1858,9 @@ out:
 			// Notify the outHandler about the next item to
 			// asynchronously send.
 			msg := pendingNtfns.Remove(next).([]byte)
-			c.SendMessage(msg, ntfnSentChan)
+			if !c.sendNotification(msg, ntfnSentChan) {
+				break out
+			}
 
 		case <-c.quit:
 			break out
@@ -1870,6 +1881,20 @@ cleanup:
 	c.wg.Done()
 	rpcsLog.Tracef("Websocket client notification queue handler done "+
 		"for %s", c.addr)
+}
+
+// sendNotification disconnects a client whose reply backlog leaves no room
+// for notifications. A slow client must not stall the notification manager.
+func (c *wsClient) sendNotification(msg []byte, doneChan chan bool) bool {
+	select {
+	case c.sendChan <- wsResponse{msg: msg, doneChan: doneChan}:
+		return true
+	case <-c.quit:
+		return false
+	default:
+		c.Disconnect()
+		return false
+	}
 }
 
 // outHandler handles all outgoing messages for the websocket connection.  It
@@ -1956,8 +1981,12 @@ func (c *wsClient) QueueNotification(marshalledJSON []byte) error {
 		return ErrClientQuit
 	}
 
-	c.ntfnChan <- marshalledJSON
-	return nil
+	select {
+	case c.ntfnChan <- marshalledJSON:
+		return nil
+	case <-c.quit:
+		return ErrClientQuit
+	}
 }
 
 // Disconnected returns whether or not the websocket client is disconnected.
@@ -2040,7 +2069,9 @@ func newWebsocketClient(server *rpcServer, conn *websocket.Conn,
 	}
 
 	// Until a client authenticates, it may only send small messages.
-	if !authenticated {
+	if authenticated {
+		conn.SetReadLimit(maxRPCRequestSize)
+	} else {
 		conn.SetReadLimit(websocketReadLimitUnauthenticated)
 	}
 
@@ -2726,10 +2757,9 @@ fetchRange:
 		for i := range hashList {
 			blk, err := chain.BlockByHash(&hashList[i])
 			if err != nil {
-				// Only handle reorgs if a block could not be
-				// found for the hash.
-				if dbErr, ok := err.(database.Error); !ok ||
-					dbErr.ErrorCode != database.ErrBlockNotFound {
+				// A block that is still in the main chain may have been
+				// pruned. Retrying the same hash would never make progress.
+				if chain.MainChainHasBlock(&hashList[i]) {
 
 					rpcsLog.Errorf("Error looking up "+
 						"block: %v", err)

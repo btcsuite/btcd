@@ -1158,6 +1158,10 @@ func (p *Peer) writeMessage(msg wire.Message, enc wire.MessageEncoding) error {
 	if atomic.LoadInt32(&p.disconnect) != 0 {
 		return nil
 	}
+	if err := p.conn.SetWriteDeadline(time.Now().Add(idleTimeout)); err != nil {
+		return err
+	}
+	defer p.conn.SetWriteDeadline(time.Time{})
 
 	var (
 		buf bytes.Buffer

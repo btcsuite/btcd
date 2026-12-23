@@ -1,6 +1,6 @@
 module github.com/btcsuite/btcd/psbt/v2
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/btcsuite/btcd/address/v2 v2.0.0
@@ -8,7 +8,7 @@ require (
 	github.com/btcsuite/btcd/btcutil/v2 v2.0.0
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0
 	github.com/btcsuite/btcd/txscript/v2 v2.0.0
-	github.com/btcsuite/btcd/wire/v2 v2.0.0
+	github.com/btcsuite/btcd/wire/v2 v2.0.2
 	github.com/davecgh/go-spew v1.1.1
 	github.com/stretchr/testify v1.12.1
 )

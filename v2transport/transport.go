@@ -60,6 +60,12 @@ const (
 	// plaintext and ciphertext when using chachapoly1305. The ciphertext
 	// is larger because of the authentication tag.
 	chachapoly1305Expansion = 16
+
+	// initialReceiveBufferSize is the maximum buffer allocated before any
+	// bytes have been received. Larger receives grow progressively as data
+	// arrives so a declared packet length cannot cause a body-sized
+	// allocation on its own.
+	initialReceiveBufferSize = 16 * 1024
 )
 
 var (
@@ -1009,42 +1015,54 @@ func (p *Peer) Send(data []byte) (int, error) {
 	return n, err
 }
 
-// Receive receives numBytes bytes from the underlying connection.
+// Receive reads exactly numBytes bytes. On a short read it returns nil,
+// the number of bytes consumed and the underlying error.
 func (p *Peer) Receive(numBytes int) ([]byte, int, error) {
-	b := make([]byte, numBytes)
-	index := 0
-	total := 0
-
 	log.Tracef("Attempting to receive %d bytes", numBytes)
 
-	for {
-		// TODO: Use something that inherently prevents going over?
-		if total > numBytes {
-			// This should be logically impossible with io.ReadFull
-			// semantics used implicitly by the loop structure.
-			log.Criticalf("Receive logic error: total=%d > "+
-				"numBytes=%d", total, numBytes)
-			return nil, total, errFailedToRecv
+	total := 0
+	read := func(dst []byte) error {
+		for len(dst) > 0 {
+			n, err := p.rw.Read(dst)
+			if n < 0 || n > len(dst) {
+				return errFailedToRecv
+			}
+
+			// A reader may return the last bytes and EOF together.
+			total += n
+			if err != nil && total < numBytes {
+				return err
+			}
+			dst = dst[n:]
 		}
-
-		if total == numBytes {
-			log.Tracef("Successfully received %d bytes", total)
-			return b, total, nil
-		}
-
-		log.Tracef("Calling Read (need %d bytes, have "+
-			"%d)", numBytes-total, total)
-
-		n, err := p.rw.Read(b[index:])
-		if err != nil {
-			log.Debugf("Receive failed after reading %d bytes "+
-				"(target %d): %v", total+n, numBytes, err)
-			return nil, total, err
-		}
-
-		log.Tracef("Read returned %d bytes", n)
-
-		total += n
-		index += n
+		return nil
 	}
+
+	// Fill the initial buffer and at least half the request before
+	// allocating the result. Each additional chunk is at most as large
+	// as the data already received. Copy the prefix just once.
+	var chunks [][]byte
+	if numBytes > initialReceiveBufferSize {
+		prefix := max(initialReceiveBufferSize, numBytes-numBytes/2)
+		for total < prefix {
+			size := min(prefix-total, max(initialReceiveBufferSize, total))
+			chunk := make([]byte, size)
+			if err := read(chunk); err != nil {
+				return nil, total, err
+			}
+			chunks = append(chunks, chunk)
+		}
+	}
+
+	buf := make([]byte, numBytes)
+	offset := 0
+	for _, chunk := range chunks {
+		offset += copy(buf[offset:], chunk)
+	}
+	if err := read(buf[total:]); err != nil {
+		return nil, total, err
+	}
+
+	log.Tracef("Successfully received %d bytes", total)
+	return buf, total, nil
 }

@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/address/v2"
-	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcec/v2"
+
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -23,6 +24,7 @@ import (
 	"github.com/btcsuite/btcd/peer"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,6 +145,7 @@ func makeMockSyncManager(t *testing.T,
 	sm, err := New(&Config{
 		PeerNotifier: noopPeerNotifier{},
 		Chain:        chain,
+		TxMemPool:    mempool.New(&mempool.Config{ChainParams: params}),
 		ChainParams:  params,
 	})
 	require.NoError(t, err)
@@ -394,7 +397,9 @@ func TestBuildBlockRequestSkipsInflightBlocks(t *testing.T) {
 			for _, h := range tc.inflightHeights {
 				hash, err := sm.chain.HeaderHashByHeight(h)
 				require.NoError(t, err)
-				sm.requestedBlocks[*hash] = struct{}{}
+				sm.requestedBlocks[*hash] = inFlightRequest{
+					peer: syncPeer, requestedAt: time.Now(),
+				}
 				syncPeerState.requestedBlocks[*hash] = struct{}{}
 			}
 
@@ -536,8 +541,12 @@ func TestIsInIBDMode(t *testing.T) {
 			tearDown()
 			t.Fatal(err)
 		}
+		emptyPool := mempool.New(&mempool.Config{
+			ChainParams: test.params,
+		})
 		sm, err := New(&Config{
 			Chain:       chain,
+			TxMemPool:   emptyPool,
 			ChainParams: test.params,
 		})
 		if err != nil {
@@ -679,8 +688,7 @@ func generateTestBlocks(
 //
 // The "stalled sync peer recovery" case tests recovery mid-block-download: a
 // sync peer stops responding after some blocks, handleStallSample detects the
-// inactivity, the stalled peer is disconnected, and a replacement peer
-// finishes IBD.
+// inactivity, and a replacement peer advertises and serves its own branch.
 //
 // The "stall mid headers then stall on blocks" case combines both failure
 // modes: one peer stalls during headers (peer 2 takes over and finishes
@@ -897,7 +905,10 @@ func syncSendHeaders(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	require.Equal(t, wantRequested, sm.peerStates[syncPeer].requestedBlocks)
 }
 
@@ -948,6 +959,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	best := sm.chain.BestSnapshot()
 	require.Equal(t, int32(stallAfter), best.Height)
 	require.True(t, sm.ibdMode)
+	stalledState := sm.peerStates[stalledPeer]
+	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
+	for hash := range stalledState.requestedBlocks {
+		stalledRequested = append(stalledRequested, hash)
+	}
+	require.NotEmpty(t, stalledRequested,
+		"stalled peer should have outstanding requested blocks")
 
 	// Trigger stall detection.
 	sm.lastProgressTime = time.Now().Add(
@@ -968,22 +986,13 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 		t.Fatal("Disconnect() was not called on stalled peer")
 	}
 
-	// Snapshot the stalled peer's outstanding requested blocks before
-	// disconnection so we can verify they are cleaned up.
-	stalledState := sm.peerStates[stalledPeer]
-	stalledRequested := make([]chainhash.Hash, 0, len(stalledState.requestedBlocks))
-	for hash := range stalledState.requestedBlocks {
-		stalledRequested = append(stalledRequested, hash)
-	}
-	require.NotEmpty(t, stalledRequested,
-		"stalled peer should have outstanding requested blocks")
+	require.Empty(t, stalledState.requestedBlocks,
+		"stall cleanup should release the old peer's requests")
 
 	// In production, Disconnect() triggers handleDonePeerMsg
 	// asynchronously via the peer goroutine.  Call it directly to
-	// complete the removal.  Note: handleDonePeerMsg first clears the
-	// stalled peer's requested blocks from the global map via
-	// clearRequestedState, then updateSyncPeer → startSync immediately
-	// re-requests them for the replacement peer.
+	// complete the removal. The stall sample already released the old
+	// requests and selected the replacement peer.
 	sm.handleDonePeerMsg(stalledPeer)
 
 	_, stalledTracked := sm.peerStates[stalledPeer]
@@ -996,6 +1005,15 @@ func syncStalledPeerRecovery(t *testing.T, sm *SyncManager,
 	// Verify that the replacement peer re-requested the exact same
 	// blocks that were outstanding from the stalled peer.
 	replacementState := sm.peerStates[replacementPeer]
+	require.True(t, replacementState.invDrivenSync)
+	require.Empty(t, replacementState.requestedBlocks)
+	inv := wire.NewMsgInv()
+	for _, block := range blocks[stallAfter:] {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: replacementPeer})
 	require.Equal(t, len(stalledRequested),
 		len(replacementState.requestedBlocks),
 		"replacement peer should request same number of blocks")
@@ -1103,14 +1121,16 @@ func syncStalledHeaderRecovery(t *testing.T, sm *SyncManager,
 	for _, block := range blocks {
 		wantRequested[*block.Hash()] = struct{}{}
 	}
-	require.Equal(t, wantRequested, sm.requestedBlocks)
+	require.Len(t, sm.requestedBlocks, len(wantRequested))
+	for hash := range wantRequested {
+		require.Contains(t, sm.requestedBlocks, hash)
+	}
 	replacementState := sm.peerStates[replacementPeer]
 	require.Equal(t, wantRequested, replacementState.requestedBlocks)
 }
 
-// TestStartSyncBlockFallback verifies the startSync fallback path where
-// headers are already caught up but the block chain lags behind.  In this
-// case startSync should skip header download and directly request blocks.
+// TestStartSyncBlockFallback verifies that a peer can supply blocks when
+// stored headers are ahead of the validated chain, with no known source.
 func TestStartSyncBlockFallback(t *testing.T) {
 	t.Parallel()
 
@@ -1146,8 +1166,17 @@ func TestStartSyncBlockFallback(t *testing.T) {
 
 	require.NotNil(t, sm.syncPeer,
 		"sync peer should be set for block download")
-	require.NotEmpty(t, sm.requestedBlocks,
-		"blocks should be requested via fetchHeaderBlocks")
+	require.True(t, sm.peerStates[syncPeer].invDrivenSync)
+	require.Empty(t, sm.requestedBlocks,
+		"stored headers should not be attributed to the new peer")
+	inv := wire.NewMsgInv()
+	for _, block := range blocks {
+		require.NoError(t, inv.AddInvVect(wire.NewInvVect(
+			wire.InvTypeWitnessBlock, block.Hash(),
+		)))
+	}
+	sm.handleInvMsg(&invMsg{inv: inv, peer: syncPeer})
+	require.Len(t, sm.requestedBlocks, numBlocks)
 }
 
 // TestStallNoDisconnectAtSameHeight verifies that handleStallSample does
@@ -1283,6 +1312,314 @@ func TestIsSyncCandidateRegtest(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// mockPeerNotifier wraps noopPeerNotifier with testify mock assertions for
+// TransactionConfirmed during sync-manager block connection tests.
+type mockPeerNotifier struct {
+	noopPeerNotifier
+	mock.Mock
+}
+
+// TransactionConfirmed records a TransactionConfirmed invocation on the mock.
+func (m *mockPeerNotifier) TransactionConfirmed(tx *btcutil.Tx) {
+	m.Called(tx)
+}
+
+// setupMempoolSyncManager constructs a SyncManager wired to a real blockchain,
+// mempool, and fee estimator for notification tests.
+func setupMempoolSyncManager(t *testing.T, params *chaincfg.Params,
+	notifier PeerNotifier) (*SyncManager, *blockchain.BlockChain,
+	*mempool.TxPool, *mempool.FeeEstimator, func()) {
+
+	t.Helper()
+
+	chain, tearDown, err := chainSetup(t, params)
+	require.NoError(t, err)
+
+	feeEstimator := mempool.NewFeeEstimator(
+		mempool.DefaultEstimateFeeMaxRollback,
+		mempool.DefaultEstimateFeeMinRegisteredBlocks,
+	)
+	txMemPool := mempool.New(&mempool.Config{
+		Policy: mempool.Policy{
+			AcceptNonStd:      true,
+			MaxTxVersion:      2,
+			MaxSigOpCostPerTx: blockchain.MaxBlockSigOpsCost / 4,
+		},
+		ChainParams:   params,
+		FetchUtxoView: chain.FetchUtxoView,
+		BestHeight: func() int32 {
+			return chain.BestSnapshot().Height
+		},
+		MedianTimePast: func() time.Time {
+			return chain.BestSnapshot().MedianTime
+		},
+		CalcSequenceLock: func(tx *btcutil.Tx,
+			view *blockchain.UtxoViewpoint) (
+			*blockchain.SequenceLock, error) {
+
+			return chain.CalcSequenceLock(tx, view, true)
+		},
+		IsDeploymentActive: chain.IsDeploymentActive,
+		SigCache:           txscript.NewSigCache(1000),
+		FeeEstimator:       feeEstimator,
+	})
+
+	sm, err := New(&Config{
+		PeerNotifier: notifier,
+		Chain:        chain,
+		TxMemPool:    txMemPool,
+		ChainParams:  params,
+		FeeEstimator: feeEstimator,
+	})
+	require.NoError(t, err)
+
+	return sm, chain, txMemPool, feeEstimator, tearDown
+}
+
+// buildMaturedBlockWithTx mines a regtest block at the given height containing
+// the block's coinbase followed by any extra transactions, solved against
+// prevHash and ts.
+func buildMaturedBlockWithTx(t *testing.T, height int32,
+	prevHash *chainhash.Hash, ts time.Time, params *chaincfg.Params,
+	extraTxs ...*wire.MsgTx) *btcutil.Block {
+
+	t.Helper()
+
+	cb := createTestCoinbase(height, params)
+	txs := make([]*wire.MsgTx, 0, 1+len(extraTxs))
+	txs = append(txs, cb)
+	txs = append(txs, extraTxs...)
+
+	utilTxs := make([]*btcutil.Tx, len(txs))
+	for i, tx := range txs {
+		utilTxs[i] = btcutil.NewTx(tx)
+	}
+	merkleRoot := blockchain.CalcMerkleRoot(utilTxs, false)
+
+	header := wire.BlockHeader{
+		Version:    4,
+		PrevBlock:  *prevHash,
+		MerkleRoot: merkleRoot,
+		Timestamp:  ts,
+		Bits:       params.PowLimitBits,
+	}
+	require.True(t, solveTestBlock(&header, params))
+
+	return btcutil.NewBlock(&wire.MsgBlock{
+		Header:       header,
+		Transactions: txs,
+	})
+}
+
+// setupMaturedSpendChain matures a coinbase in block 1 through maturity+1 and
+// constructs a padded (>65 stripped bytes) spend tx spending that coinbase.
+func setupMaturedSpendChain(t *testing.T, chain *blockchain.BlockChain,
+	params *chaincfg.Params,
+	baseTime time.Time) (*chainhash.Hash, *wire.MsgTx) {
+
+	t.Helper()
+
+	maturity := int32(params.CoinbaseMaturity)
+	prevHash := *params.GenesisHash
+	var cb1 *wire.MsgTx
+	for h := int32(1); h <= maturity+1; h++ {
+		blk := buildMaturedBlockWithTx(
+			t, h, &prevHash,
+			baseTime.Add(time.Duration(h)*time.Second), params,
+		)
+		if h == 1 {
+			cb1 = blk.Transactions()[0].MsgTx()
+		}
+		_, _, err := chain.ProcessBlock(blk, blockchain.BFNone)
+		require.NoError(t, err)
+		prevHash = *blk.Hash()
+	}
+
+	// Pad PkScript so spendTx exceeds mempool.MinStandardTxNonWitnessSize
+	// (65 bytes) and NTBlockDisconnected can reinsert it into txMemPool.
+	padScript := make([]byte, 25)
+	padScript[0] = txscript.OP_TRUE
+
+	spendTx := wire.NewMsgTx(wire.TxVersion)
+	spendTx.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: wire.OutPoint{
+			Hash:  cb1.TxHash(),
+			Index: 0,
+		},
+		Sequence: wire.MaxTxInSequenceNum,
+	})
+	spendTx.AddTxOut(&wire.TxOut{
+		Value:    cb1.TxOut[0].Value - 10_000,
+		PkScript: padScript,
+	})
+
+	return &prevHash, spendTx
+}
+
+// processTestHeaders advances the verified header chain without connecting
+// the corresponding blocks. A peer's advertised height alone cannot make
+// the sync manager non-current.
+func processTestHeaders(t *testing.T, chain *blockchain.BlockChain,
+	blocks ...*btcutil.Block) {
+
+	t.Helper()
+	for _, block := range blocks {
+		_, err := chain.ProcessBlockHeader(
+			&block.MsgBlock().Header, blockchain.BFNone, false,
+		)
+		require.NoError(t, err)
+	}
+}
+
+// TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent verifies that
+// connecting a replacement block during a multi-block reorg while !sm.current()
+// evicts transactions reinserted by NTBlockDisconnected, while keeping fee
+// estimation disabled until caught up.
+func TestNTBlockConnectedUpdatesNonEmptyMempoolWhileNotCurrent(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Build a regtest chain past coinbase maturity with recent
+	// timestamps so chain.IsCurrent() is true, and prepare a valid
+	// non-coinbase transaction spending block 1's matured coinbase.
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, txMemPool, feeEstimator, tearDown := setupMempoolSyncManager(
+		t, &params, noopPeerNotifier{},
+	)
+	defer tearDown()
+
+	maturity := int32(params.CoinbaseMaturity)
+	baseTime := time.Now().Truncate(time.Second).Add(
+		-time.Duration(maturity+20) * time.Second,
+	)
+	prevHash, spendTx := setupMaturedSpendChain(t, chain, &params, baseTime)
+	txHash := btcutil.NewTx(spendTx).Hash()
+
+	// Confirm spendTx on the initial branch while synced so the transaction
+	// resides on chain with an empty mempool.
+	branchA := buildMaturedBlockWithTx(
+		t, maturity+2, prevHash,
+		baseTime.Add(time.Duration(maturity+2)*time.Second),
+		&params, spendTx,
+	)
+	_, _, err := chain.ProcessBlock(branchA, blockchain.BFNone)
+	require.NoError(t, err)
+	require.True(t, txMemPool.IsEmpty())
+	feeHeightBeforeSync := feeEstimator.LastKnownHeight()
+
+	// Build a longer competing branch that also mines spendTx at maturity+2
+	// so reorganizing to it disconnects branchA (reinserting spendTx into
+	// txMemPool) and connects branchB1 then branchB2.
+	branchB1 := buildMaturedBlockWithTx(
+		t, maturity+2, prevHash,
+		baseTime.Add(time.Duration(maturity+3)*time.Second),
+		&params, spendTx,
+	)
+	branchB2 := buildMaturedBlockWithTx(
+		t, maturity+3, branchB1.Hash(),
+		baseTime.Add(time.Duration(maturity+4)*time.Second),
+		&params,
+	)
+
+	// Keep the verified headers one block ahead through the reorg.
+	branchB3 := buildMaturedBlockWithTx(
+		t, maturity+4, branchB2.Hash(),
+		baseTime.Add(time.Duration(maturity+5)*time.Second),
+		&params,
+	)
+	processTestHeaders(t, chain, branchB1, branchB2, branchB3)
+	require.False(t, sm.current())
+
+	// The sync manager processes each notification before this observer.
+	var reinserted, removedOnConnect bool
+	chain.Subscribe(func(n *blockchain.Notification) {
+		switch n.Type {
+		case blockchain.NTBlockDisconnected:
+			if *n.Data.(*btcutil.Block).Hash() == *branchA.Hash() {
+				reinserted = txMemPool.IsTransactionInPool(
+					txHash,
+				)
+			}
+		case blockchain.NTBlockConnected:
+			if *n.Data.(*btcutil.Block).Hash() == *branchB1.Hash() {
+				removedOnConnect = !txMemPool.HaveTransaction(
+					txHash,
+				)
+			}
+		}
+	})
+
+	// Act: Process the competing fork blocks to trigger a real multi-block
+	// chain reorganization while !sm.current() is true.
+	_, _, err = chain.ProcessBlock(branchB1, blockchain.BFNone)
+	require.NoError(t, err)
+	_, _, err = chain.ProcessBlock(branchB2, blockchain.BFNone)
+	require.NoError(t, err)
+
+	require.True(t, reinserted)
+	require.True(t, removedOnConnect)
+
+	// Assert: Confirmed spendTx is evicted from txMemPool even though
+	// sm.current() is false, while feeEstimator rolls back branchA to
+	// maturity+1 and skips registering branchB1/branchB2.
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	require.False(t, txMemPool.HaveTransaction(txHash))
+	require.Equal(t, feeHeightBeforeSync-1, feeEstimator.LastKnownHeight())
+}
+
+// TestNTBlockConnectedSkipsEmptyMempoolFastPath verifies that an empty mempool
+// during non-current catch-up skips both mempool cleanup peer notifications
+// for non-coinbase transactions and fee estimator updates.
+func TestNTBlockConnectedSkipsEmptyMempoolFastPath(t *testing.T) {
+	t.Parallel()
+
+	// Keep the header chain ahead while a block with a non-coinbase
+	// transaction connects with an empty pool.
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	notifier := &mockPeerNotifier{}
+	t.Cleanup(func() {
+		notifier.AssertExpectations(t)
+	})
+	sm, chain, txMemPool, feeEstimator, tearDown := setupMempoolSyncManager(
+		t, &params, notifier,
+	)
+	defer tearDown()
+
+	maturity := int32(params.CoinbaseMaturity)
+	baseTime := time.Now().Truncate(time.Second).Add(
+		-time.Duration(maturity+20) * time.Second,
+	)
+	prevHash, spendTx := setupMaturedSpendChain(t, chain, &params, baseTime)
+
+	block := buildMaturedBlockWithTx(
+		t, maturity+2, prevHash,
+		baseTime.Add(time.Duration(maturity+2)*time.Second), &params,
+		spendTx,
+	)
+	next := buildMaturedBlockWithTx(
+		t, maturity+3, block.Hash(),
+		baseTime.Add(time.Duration(maturity+3)*time.Second),
+		&params,
+	)
+	processTestHeaders(t, chain, block, next)
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	feeHeightBefore := feeEstimator.LastKnownHeight()
+
+	// Act: Connect the non-coinbase block while non-current with an empty
+	// mempool.
+	_, _, err := chain.ProcessBlock(block, blockchain.BFNone)
+	require.NoError(t, err)
+
+	// Assert: Mempool cleanup (TransactionConfirmed) and feeEstimator
+	// updates are both skipped on the empty-mempool IBD fast path.
+	require.False(t, sm.current())
+	require.True(t, txMemPool.IsEmpty())
+	require.Equal(t, feeHeightBefore, feeEstimator.LastKnownHeight())
 }
 
 // TestDisconnectPrunesNonFinalTransactions exercises the notification path with

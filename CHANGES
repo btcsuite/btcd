@@ -3,6 +3,45 @@ User visible changes for btcd
   A full-node bitcoin implementation written in Go
 ============================================================================
 
+Changes in 0.28.0
+  - Chain validation and synchronization
+    - Verify signet challenges and checkpoint ancestry during block
+      validation. Resume interrupted downloads across checkpoints.
+    - Store the previous tip's cumulative work on disconnect (#2709).
+    - Remove confirmed and conflicting transactions from a nonempty
+      mempool while catching up after a reorganization (#2718).
+  - Storage and recovery
+    - Add --rebuildutxoset for nodes with a complete block history.
+      Interrupted rebuilds resume on restart.
+    - Keep the last 288 best-chain blocks when pruning. This can take
+      more space than the configured target.
+    - Recover optional indexes at startup if a reorganization occurred
+      while they were disabled.
+  - RPC and client changes
+    - Require administrator access for invalidateblock, reconsiderblock
+      and getnetworkhashps.
+    - Round the getnetworkhashps result once after dividing the total
+      work by the elapsed seconds.
+    - Drain WebSocket handlers before reconnecting and restore filters
+      before re-registering notifications (#2697).
+  - Developer and build changes
+    - Build with Go 1.27.5 and require Go 1.26.12 or newer.
+    - Update database.Tx.PruneBlocks to accept a retainFrom block hash.
+      External database implementations must update their method signature.
+    - Add chaincfg.Params.SignetChallenge for custom signet networks.
+    - Use btcutil/v2 v2.0.3 for correct nearest-satoshi rounding (#2688).
+    - Check PSBT input consistency and preserve CompactSize key types.
+    - Grow v2 transport buffers as packet data arrives.
+    - Normalize release archives and restrict automatic Docker image
+      builds to upstream tags (#2719).
+  - Contributors (alphabetical order)
+    - allocz
+    - Aman
+    - Calvin Kim
+    - Olaoluwa Osuntokun
+    - yyforyongyu
+    - ziggie
+
 Changes in 0.22.0 (Tue Jun 01 2021)
   - Protocol and network-related changes:
     - Add support for witness tx and block in notfound msg (#1625)

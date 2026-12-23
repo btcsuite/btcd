@@ -376,6 +376,56 @@ func TestWebsocketUnauthenticatedMalformedRequest(t *testing.T) {
 	}
 }
 
+// TestWebsocketUnauthenticatedNullRequest checks that a null request is
+// rejected without panicking before authentication, including in a batch.
+func TestWebsocketUnauthenticatedNullRequest(t *testing.T) {
+	for _, msg := range []string{"null", "[null]"} {
+		t.Run(msg, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, false)
+				conn := s.dial(t)
+				start := time.Now()
+				send(t, conn, msg)
+				requireClosed(t, s, conn)
+				require.Less(t, time.Since(start), websocketAuthTimeout)
+			})
+		})
+	}
+}
+
+// TestWebsocketUnauthenticatedInvalidScriptPubKey checks that invalid
+// registered command parameters are rejected before authentication.
+func TestWebsocketUnauthenticatedInvalidScriptPubKey(t *testing.T) {
+	request := `{"jsonrpc":"1.0","id":1,"method":"importmulti",` +
+		`"params":[[{"scriptPubKey":{}}]]}`
+	for _, msg := range []string{request, "[" + request + "]"} {
+		t.Run(msg, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, false)
+				conn := s.dial(t)
+				start := time.Now()
+				send(t, conn, msg)
+				requireClosed(t, s, conn)
+				require.Less(t, time.Since(start), websocketAuthTimeout)
+			})
+		})
+	}
+}
+
+// TestWebsocketUnauthenticatedNullTemplate checks the reported
+// getblocktemplate null-parameter path through command parsing.
+func TestWebsocketUnauthenticatedNullTemplate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestWebsocketServer(t, false)
+		conn := s.dial(t)
+		start := time.Now()
+		send(t, conn, `{"jsonrpc":"1.0","id":1,`+
+			`"method":"getblocktemplate","params":[null]}`)
+		requireClosed(t, s, conn)
+		require.Less(t, time.Since(start), websocketAuthTimeout)
+	})
+}
+
 // TestWebsocketAuthTimeout checks that a client that doesn't authenticate is
 // disconnected once the authentication timeout expires.
 func TestWebsocketAuthTimeout(t *testing.T) {
@@ -442,6 +492,39 @@ func TestWebsocketHTTPAuthenticated(t *testing.T) {
 		reply := readReply(t, conn)
 		require.Contains(t, reply, "Invalid request: malformed")
 	})
+}
+
+// TestWebsocketAuthenticatedReadLimit checks both authentication paths after
+// the client has gained access to ordinary RPC requests.
+func TestWebsocketAuthenticatedReadLimit(t *testing.T) {
+	for _, basicAuth := range []bool{false, true} {
+		name := "in-band"
+		if basicAuth {
+			name = "basic"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestWebsocketServer(t, basicAuth)
+				conn := s.dial(t)
+				if !basicAuth {
+					send(t, conn, authenticateRequest("1.0"))
+					require.NotContains(t, readReply(t, conn), `"code"`)
+				}
+
+				// An authenticated client can still send ordinary messages.
+				send(t, conn, malformedRequest(1<<20))
+				require.Contains(t, readReply(t, conn),
+					"Invalid request: malformed")
+
+				oversize := `{"jsonrpc":"1.0","id":1,"params":[],` +
+					`"padding":"` +
+					strings.Repeat("a", maxRPCRequestSize) + `"}`
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(oversize))
+				requireClosed(t, s, conn)
+				require.Contains(t, rpcLogFor(conn), "read limit exceeded")
+			})
+		})
+	}
 }
 
 // TestWebsocketWriteTimeout checks that an authenticated client that stops

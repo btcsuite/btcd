@@ -831,7 +831,7 @@ func (idx *AddrIndex) TxRegionsForAddress(dbTx database.Tx, addr address.Address
 
 	var regions []database.BlockRegion
 	var skipped uint32
-	err = idx.db.View(func(dbTx database.Tx) error {
+	fetchRegions := func(dbTx database.Tx) error {
 		// Create closure to lookup the block hash given the ID using
 		// the database transaction.
 		fetchBlockHash := func(id []byte) (*chainhash.Hash, error) {
@@ -845,7 +845,12 @@ func (idx *AddrIndex) TxRegionsForAddress(dbTx database.Tx, addr address.Address
 			addrKey, numToSkip, numRequested, reverse,
 			fetchBlockHash)
 		return err
-	})
+	}
+	if dbTx != nil {
+		err = fetchRegions(dbTx)
+	} else {
+		err = idx.db.View(fetchRegions)
+	}
 
 	return regions, skipped, err
 }

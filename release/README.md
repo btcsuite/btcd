@@ -93,11 +93,25 @@ This will then create a directory of the form `btcd-<TAG>` containing archives
 of the release binaries for each supported operating system and architecture,
 and a manifest file containing the hash of each archive.
 
+The script builds in a temporary directory and copies the finished archives
+and manifest into `btcd-<TAG>`. It leaves an existing `vendor` directory alone.
+Run `go version -m` on the extracted binaries to check the revision and
+`vcs.modified=false` before signing. A clean build records the checked-out
+commit, even when you repeat the build in the same checkout.
+Move the previous release directory aside before rebuilding a signed release
+or reducing the set of targets. The script preserves the previous output if
+it finds a manifest signature or an archive outside the new set.
+
+The script uses the commit time for archive entries and sorts generated
+files. To compare entire archives across builds, use the same packaging
+tools. Different versions of tar, gzip or zip can encode identical files
+differently.
+
 Release binaries are built with the same Go version as CI, the `GO_VERSION` in
 `.github/workflows/main.yml` (see the Go version policy in the
 [README](../README.md#go-version-policy)). `release.sh` refuses to run with any
 other version. If a different Go is installed, let the `go` command fetch the
-right one, for example `GOTOOLCHAIN=go1.27.3 ./release/release.sh <TAG>`.
+right one, for example `GOTOOLCHAIN=go1.27.5 ./release/release.sh <TAG>`.
 
 ### Pushing a release (for maintainers)
 
@@ -129,8 +143,8 @@ file.
 It's important to include the Go version used to produce the release files in
 the release notes, so users know the correct version of Go to use to reproduce
 and verify the build.
-When following the GitHub documentation, include every file in the `btcd-<TAG>`
-directory.
+Upload the archives listed in the manifest, the manifest itself and its
+detached signature.
 
 At this point, a signed commit and tag on that commit should be pushed to the main
 branch. The directory created from running `release/release.sh` should be included

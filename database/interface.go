@@ -389,8 +389,11 @@ type Tx interface {
 	// implementations.
 	FetchBlockRegions(regions []BlockRegion) ([][]byte, error)
 
-	// PruneBlocks deletes the block files until it reaches the target size
-	// (specified in bytes).
+	// PruneBlocks deletes the oldest block files until it reaches the target
+	// size (specified in bytes), but retains the file containing retainFrom
+	// and all newer files. A nil retainFrom permits pruning to the target
+	// without a chain retention boundary. The target may be exceeded when
+	// retaining the protected files requires it.
 	//
 	// The interface contract guarantees at least the following errors will
 	// be returned (other implementation-specific errors are possible):
@@ -402,7 +405,7 @@ type Tx interface {
 	// has ended results in undefined behavior.  This constraint prevents
 	// additional data copies and allows support for memory-mapped database
 	// implementations.
-	PruneBlocks(targetSize uint64) ([]chainhash.Hash, error)
+	PruneBlocks(targetSize uint64, retainFrom *chainhash.Hash) ([]chainhash.Hash, error)
 
 	// BeenPruned returns if the block storage has ever been pruned.
 	//

@@ -433,15 +433,10 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 			stxo := &stxos[stxoIdx]
 			stxoIdx--
 
-			// When there is not already an entry for the referenced
-			// output in the view, it means it was previously spent,
-			// so create a new utxo entry in order to resurrect it.
+			// Recover legacy metadata before creating a missing entry so
+			// the empty entry cannot mask another output of the same
+			// transaction.
 			originOut := &tx.MsgTx().TxIn[txInIdx].PreviousOutPoint
-			entry := view.entries[*originOut]
-			if entry == nil {
-				entry = new(UtxoEntry)
-				view.entries[*originOut] = entry
-			}
 
 			// The legacy v1 spend journal format only stored the
 			// coinbase flag and height when the output was the last
@@ -462,7 +457,7 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 			// only ever run with the new v2 format, this code path
 			// will never run.
 			if stxo.Height == 0 {
-				utxo, err := view.fetchEntryByHash(db, txHash)
+				utxo, err := view.fetchEntryByHash(db, &originOut.Hash)
 				if err != nil {
 					return err
 				}
@@ -474,6 +469,12 @@ func (view *UtxoViewpoint) disconnectTransactions(db database.DB, block *btcutil
 
 				stxo.Height = utxo.BlockHeight()
 				stxo.IsCoinBase = utxo.IsCoinBase()
+			}
+
+			entry := view.entries[*originOut]
+			if entry == nil {
+				entry = new(UtxoEntry)
+				view.entries[*originOut] = entry
 			}
 
 			// Restore the utxo using the stxo data from the spend
@@ -576,10 +577,8 @@ func (view *UtxoViewpoint) fetchUtxos(cache *utxoCache, outpoints []wire.OutPoin
 	return view.fetchUtxosFromCache(cache, needed)
 }
 
-// findInputsToFetch goes through all the blocks and returns all the outpoints of
-// the entries that need to be fetched in order to validate the block.  Outpoints
-// for the entries that are already in the block are not included in the returned
-// outpoints.
+// findInputsToFetch returns the block inputs that need to be loaded from the
+// cache. It does not add outputs created in this block to the view.
 func (view *UtxoViewpoint) findInputsToFetch(block *btcutil.Block) []wire.OutPoint {
 	// Build a map of in-flight transactions because some of the inputs in
 	// this block could be referencing other transactions earlier in this
@@ -599,9 +598,8 @@ func (view *UtxoViewpoint) findInputsToFetch(block *btcutil.Block) []wire.OutPoi
 			// It is acceptable for a transaction input to reference
 			// the output of another transaction in this block only
 			// if the referenced transaction comes before the
-			// current one in this block.  Add the outputs of the
-			// referenced transaction as available utxos when this
-			// is the case.  Otherwise, the utxo details are still
+			// current one in this block.  This input does not need a
+			// cache lookup.  Otherwise, the utxo details are still
 			// needed.
 			//
 			// NOTE: The >= is correct here because i is one less
@@ -610,9 +608,6 @@ func (view *UtxoViewpoint) findInputsToFetch(block *btcutil.Block) []wire.OutPoi
 			originHash := &txIn.PreviousOutPoint.Hash
 			if inFlightIndex, ok := txInFlight[*originHash]; ok &&
 				i >= inFlightIndex {
-
-				originTx := transactions[inFlightIndex]
-				view.AddTxOuts(originTx, block.Height())
 				continue
 			}
 
@@ -631,9 +626,8 @@ func (view *UtxoViewpoint) findInputsToFetch(block *btcutil.Block) []wire.OutPoi
 
 // fetchInputUtxos loads the unspent transaction outputs for the inputs
 // referenced by the transactions in the given block into the view from the
-// cache as needed.  In particular, referenced entries that are earlier in
-// the block are added to the view and entries that are already in the view
-// are not modified.
+// cache as needed. It does not add outputs created in the given block to the
+// view. Entries already in the view are not modified.
 func (view *UtxoViewpoint) fetchInputUtxos(cache *utxoCache, block *btcutil.Block) error {
 	return view.fetchUtxosFromCache(cache, view.findInputsToFetch(block))
 }
@@ -674,9 +668,9 @@ func (b *BlockChain) FetchUtxoView(tx *btcutil.Tx) (*UtxoViewpoint, error) {
 	// Request the utxos from the point of view of the end of the main
 	// chain.
 	view := NewUtxoViewpoint()
-	b.chainLock.RLock()
+	b.chainLock.Lock()
 	err := view.fetchUtxosFromCache(b.utxoCache, needed)
-	b.chainLock.RUnlock()
+	b.chainLock.Unlock()
 	return view, err
 }
 
@@ -694,10 +688,19 @@ func (b *BlockChain) FetchUtxoEntry(outpoint wire.OutPoint) (*UtxoEntry, error) 
 	b.chainLock.RLock()
 	defer b.chainLock.RUnlock()
 
-	entries, err := b.utxoCache.fetchEntries([]wire.OutPoint{outpoint})
-	if err != nil {
-		return nil, err
+	if entry, ok := b.utxoCache.cachedEntries.get(outpoint); ok {
+		return entry, nil
 	}
 
-	return entries[0], nil
+	// Inventory lookups can be chosen by a remote peer. Read uncached
+	// outputs from disk without filling the shared cache.
+	var entry *UtxoEntry
+	err := b.utxoCache.db.View(func(tx database.Tx) error {
+		var err error
+		entry, err = dbFetchUtxoEntry(
+			tx, tx.Metadata().Bucket(utxoSetBucketName), outpoint,
+		)
+		return err
+	})
+	return entry, err
 }

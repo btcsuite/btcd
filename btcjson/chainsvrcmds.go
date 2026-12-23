@@ -388,7 +388,7 @@ func (t *TemplateRequest) UnmarshalJSON(data []byte) error {
 	type templateRequest TemplateRequest
 
 	request := (*templateRequest)(t)
-	if err := json.Unmarshal(data, &request); err != nil {
+	if err := json.Unmarshal(data, request); err != nil {
 		return err
 	}
 
