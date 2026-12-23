@@ -91,6 +91,11 @@ BIP379 and BIP387 postdate it and allow any miniscript fragment plus
   chosen signatures and preimages. Additional data cannot change its branch
   or multisig subset; missing required data fails even if another path could
   spend the descriptor.
+- **A plan for a miniscript inside `sh()` can be valid but nonstandard.** If the
+  redeem script contains an `OP_0`, a spend that checks an empty signature is
+  not relayed, and has to reach a miner directly. The planner does not check for
+  this or prefer another path; see the miniscript README. `wsh()`, `sh(wsh())`
+  and `tr()` are not affected.
 - **Key validity is checked at derivation, not at parse time.** A hex key of the
   right length and prefix that is not a point on the curve parses, and
   `AddressAt` is where it fails. Core rejects it at parse time. The prefix is
@@ -135,8 +140,10 @@ the BIP test vectors of BIP380 to BIP389 (`testdata/bip_vectors.json`, run by
 rust-miniscript-generated corpus of descriptors with their addresses, script
 codes, weights, lifted policies and plans (`testdata/descriptors_from_rust.tsv`),
 and reference derivations from the descriptors-go implementation
-(`testdata/derivation.json`). `FuzzNewDescriptor` fuzzes the parser and the
-derivation paths.
+(`testdata/derivation.json`). `TestSpendDescriptorCorpus` and
+`TestSpendMiniscriptCorpus` plan and sign a spend of every descriptor and every
+sane miniscript of the rust-miniscript corpora, and run it through the btcd
+script engine. `FuzzNewDescriptor` fuzzes the parser and the derivation paths.
 
 Portable planning and satisfaction fixtures in `testdata/spending_vectors.json`
 are checked by `TestSpendingVectors`. They include exact stacks and sizes,
