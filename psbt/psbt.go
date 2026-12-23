@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -217,7 +218,7 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 	if err != nil {
 		return nil, err
 	}
-	if GlobalType(keyCode) != UnsignedTxType || keyData != nil {
+	if keyCode != int(UnsignedTxType) || keyData != nil {
 		return nil, ErrInvalidPsbtFormat
 	}
 
@@ -261,8 +262,8 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			return nil, err
 		}
 
-		switch GlobalType(keyint) {
-		case XPubType:
+		switch keyint {
+		case int(XPubType):
 			xPub, err := ReadXPub(keydata, value)
 			if err != nil {
 				return nil, err
@@ -278,8 +279,7 @@ func NewFromRawBytes(r io.Reader, b64 bool) (*Packet, error) {
 			xPubSlice = append(xPubSlice, *xPub)
 
 		default:
-			keyintanddata := []byte{byte(keyint)}
-			keyintanddata = append(keyintanddata, keydata...)
+			keyintanddata := serializeUnknownKey(keyint, keydata)
 
 			newUnknown := &Unknown{
 				Key:   keyintanddata,
@@ -547,7 +547,12 @@ func (p *Packet) GetTxFee() (btcutil.Amount, error) {
 	}
 
 	var sumOutputs int64
-	for _, txOut := range p.UnsignedTx.TxOut {
+	for idx, txOut := range p.UnsignedTx.TxOut {
+		if txOut.Value < 0 || txOut.Value > btcutil.MaxSatoshi ||
+			sumOutputs > btcutil.MaxSatoshi-txOut.Value {
+
+			return 0, fmt.Errorf("output %d amount exceeds money range", idx)
+		}
 		sumOutputs += txOut.Value
 	}
 

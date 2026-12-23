@@ -68,7 +68,9 @@ func btcdMain(serverChan chan<- *server) error {
 	// Enable http profiling server if requested.
 	if cfg.Profile != "" {
 		go func() {
-			listenAddr := net.JoinHostPort("", cfg.Profile)
+			// Profiling exposes command-line arguments, including RPC
+			// credentials, so serve it on loopback only.
+			listenAddr := net.JoinHostPort("127.0.0.1", cfg.Profile)
 			btcdLog.Infof("Profile server listening on %s", listenAddr)
 			profileRedirect := http.RedirectHandler("/debug/pprof",
 				http.StatusSeeOther)

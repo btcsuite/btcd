@@ -19,11 +19,11 @@ ARG ARCH=amd64
 # https://github.com/opencontainers/image-spec/blob/main/descriptor.md#digests
 # https://cloud.google.com/architecture/using-container-images
 # https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md
-# ➜  ~ crane digest golang:1.27.3-alpine3.24
-# sha256:f2c872bcee949b7be9c490efd02b48a8a2fbf947cdf533f1c58525ec9d8170fd
+# ➜  ~ crane digest golang:1.27.5-alpine3.24
+# sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 # Build on the host platform and cross-compile for ARCH, so no emulation is
 # needed for other architectures.
-FROM --platform=$BUILDPLATFORM golang@sha256:f2c872bcee949b7be9c490efd02b48a8a2fbf947cdf533f1c58525ec9d8170fd AS build-container
+FROM --platform=$BUILDPLATFORM golang@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build-container
 
 ARG ARCH
 
