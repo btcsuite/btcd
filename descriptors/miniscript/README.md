@@ -1,8 +1,9 @@
 # miniscript
 
 Miniscript as specified in BIP379: parse an expression, analyze it, build its
-script, and produce a non-malleable satisfaction. Used by the
-[`descriptors`](../README.md) package, but usable on its own.
+script, decode a script back into its expression, and produce a non-malleable
+satisfaction. Used by the [`descriptors`](../README.md) package, but usable on
+its own.
 
 ## What is supported
 
@@ -26,20 +27,33 @@ serialization and the resource limits:
 witness element count, execution stack peak and satisfaction size - the whole
 static analysis BIP379 describes.
 
-**API**: `Parse`, `ParseInsane`, and on the resulting `AST`: `Script`,
-`Satisfy`, `Keys`, `ApplyVars`, `AllowDuplicateKeys`, `Clone`, `Lift`,
-`DrawTree`, `IsSane`, `IsValidTopLevel`, `ScriptLen`, `MaxSatisfactionSize`,
-`MaxSatisfactionWitnessElements`.
+**Script decoding**: `Decode` and `DecodeInsane` turn the script of an
+expression back into the expression, in any of the three contexts, the way
+Core's decoder does in the two it has. Where several expressions have the same
+script, such as `c:and_v(X,Y)` and `and_v(X,c:Y)`, they return the one Core
+returns. A `pk_h` script only holds the HASH160 of its key, so the caller has
+to supply the key through `KeySource`, as Core asks its key provider for it.
+`DecodeInsane` skips the sanity checks like `ParseInsane`, but unlike it
+requires a valid top level, which `IsValidTopLevel` checks. The expression must
+be of type `B`, as Core and rust require of a script they decode, and its
+script must fit the size limit of the context, as Core's decoder requires.
+`String` writes an expression the way Core's `ToString` does.
+
+**API**: `Parse`, `ParseInsane`, `Decode`, `DecodeInsane`, and on the resulting
+`AST`: `Script`, `String`, `Satisfy`, `Keys`, `ApplyVars`, `AllowDuplicateKeys`,
+`Clone`, `Lift`, `DrawTree`, `IsSane`, `IsValidTopLevel`, `ScriptLen`,
+`MaxSatisfactionSize`, `MaxSatisfactionWitnessElements`.
 
 ## What is not supported
 
 - **No compiler.** A policy cannot be compiled to miniscript; only the reverse
   (`Lift`). rust-miniscript has a compiler behind a feature flag.
-- **No script decoding.** A miniscript cannot be recovered from raw script bytes,
-  which both Core and rust can do.
 - **Keys are opaque.** A key argument is an identifier until `ApplyVars`
   substitutes bytes for it, and only its length is checked; whether it is a
-  valid curve point is the caller's business.
+  valid curve point is the caller's business. The same goes for the keys of a
+  decoded script, which `KeySource.Name` can refuse. Core's decoder refuses a
+  33-byte key that does not start with 02 or 03, and rust-miniscript any key
+  that is not a point.
 
 ## Divergences worth knowing
 
@@ -50,6 +64,11 @@ static analysis BIP379 describes.
   leaves the last one to the caller (`allow_unsatisfiable`), while Core checks
   it next to its own sanity check. `ParseInsane` runs the analysis without any
   of them, for inspecting an expression that is known not to be sane.
+- **The key of a decoded `pk_h` has to be known.** rust-miniscript decodes the
+  `pk_h` of a key it does not know into a node of its own that holds only the
+  hash (`RawPkH`), for the key to be filled in later. The package has no such
+  node, and like Core, which asks its key provider and fails without the key,
+  `Decode` fails on a `pk_h` whose key `KeySource.LookupPubKey` cannot find.
 - **The Tapscript script size limit is 10000 bytes**, not the block weight.
   Tapscript imposes no script size limit of its own, but the script builder
   cannot emit more, so the parse-time limit is what can actually be built rather
@@ -59,6 +78,12 @@ static analysis BIP379 describes.
   294 keys here, while BIP387 and Core allow 999.
 - **Nesting stops at 402 levels**, with each wrapper counted as a level. This is
   rust-miniscript's limit; Core has none.
+- **A long chain of `and_v` does not decode.** The decoder nests a chain of
+  `and_v` to the left, as Core does, so a chain of about 400 of them decodes
+  into a tree deeper than the nesting limit of 402 and is refused, as
+  rust-miniscript refuses it. Core decodes it, and `Parse` takes an expression
+  of the same script that nests the chain in a balanced way, as BIP379's
+  Tapscript stack limit vector does.
 - **The P2WSH witness element limit excludes the witness script.** BIP379 and
   Core count only the elements a satisfaction pushes (`policy.cpp:312` in Core
   `c4fbd3c7211`), so a satisfaction of exactly 100 elements is standard. rust
@@ -120,3 +145,11 @@ of the differential corpora in all three contexts, and `FuzzParse` fuzzes the
 parser and every downstream pass.
 See [`testdata/README.md`](testdata/README.md) for how the corpora were
 generated; they have since been contributed upstream as BIP379's test vectors.
+
+The decoder is checked on the script of every corpus expression, those of
+`testdata/*.txt` included, in each context that parses it, on BIP379's limit
+vectors (`testdata/limits*.txt`) and on the fixed tests of Core's
+`miniscript_tests.cpp` (`testdata/tests_from_core.tsv`), against what
+rust-miniscript decodes about 2,200 scripts to
+(`testdata/decoded_from_rust*.tsv`, which include variants of the corpus
+scripts with an opcode changed), and by `FuzzDecode`.
