@@ -110,7 +110,7 @@ func (b *BlockChain) maybeAcceptBlock(block *btcutil.Block, flags BehaviorFlags)
 //
 // The flags are passed to CheckBlockHeaderSanity and CheckBlockHeaderContext
 // which allow the skipping of PoW check or the check for the block difficulty,
-// median time check, and the BIP94 check.
+// median time check, and the BIP94 and BIP54 timestamp checks.
 //
 // The skipCheckpoint boolean allows skipping of the check for if the header is
 // part of the existing checkpoints.
@@ -167,7 +167,7 @@ func (b *BlockChain) maybeAcceptBlockHeader(header *wire.BlockHeader,
 		if err != nil {
 			return false, err
 		}
-		err = CheckBlockHeaderContext(header, prevNode, flags, b,
+		err = b.checkBlockHeaderContext(header, prevNode, flags,
 			skipCheckpoint)
 		if err != nil {
 			return false, err

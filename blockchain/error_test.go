@@ -58,7 +58,13 @@ func TestErrorCodeStringer(t *testing.T) {
 		{ErrPreviousBlockUnknown, "ErrPreviousBlockUnknown"},
 		{ErrInvalidAncestorBlock, "ErrInvalidAncestorBlock"},
 		{ErrPrevBlockNotBest, "ErrPrevBlockNotBest"},
+		{ErrTimewarpAttack, "ErrTimewarpAttack"},
 		{ErrKnownInvalidBlock, "ErrKnownInvalidBlock"},
+		{ErrNegativeRetargetPeriod, "ErrNegativeRetargetPeriod"},
+		{ErrBadCoinbaseLockTime, "ErrBadCoinbaseLockTime"},
+		{ErrBadCoinbaseSequence, "ErrBadCoinbaseSequence"},
+		{ErrInvalidTxSize, "ErrInvalidTxSize"},
+		{ErrTooManyLegacySigOps, "ErrTooManyLegacySigOps"},
 		{0xffff, "Unknown ErrorCode (65535)"},
 	}
 

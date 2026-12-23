@@ -56,6 +56,15 @@ var testNet4Params = params{
 	rpcPort: "48334",
 }
 
+// testNet5Params contains parameters specific to the test network (version 5)
+// (wire.TestNet5).  NOTE: The RPC port is intentionally different from the
+// reference implementation - see the mainNetParams comment for details. As for
+// the other networks, it is the default peer-to-peer port plus one.
+var testNet5Params = params{
+	Params:  &chaincfg.TestNet5Params,
+	rpcPort: "18354",
+}
+
 // simNetParams contains parameters specific to the simulation test network
 // (wire.SimNet).
 var simNetParams = params{

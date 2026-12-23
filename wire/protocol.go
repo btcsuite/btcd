@@ -188,6 +188,12 @@ const (
 	// TestNet4 represents the test network (version 4).
 	TestNet4 BitcoinNet = 0x283f161c
 
+	// TestNet5 represents the test network (version 5) as defined in
+	// BIP0095. The magic is sent in little endian byte order, which results
+	// in the bytes 0x46, 0x49, 0x56 and 0x45 on the wire, or "FIVE" when
+	// they are interpreted as ASCII characters.
+	TestNet5 BitcoinNet = 0x45564946
+
 	// SigNet represents the public default SigNet. For custom signets,
 	// see CustomSignetParams.
 	SigNet BitcoinNet = 0x40CF030A
@@ -203,6 +209,7 @@ var bnStrings = map[BitcoinNet]string{
 	TestNet:  "TestNet",
 	TestNet3: "TestNet3",
 	TestNet4: "TestNet4",
+	TestNet5: "TestNet5",
 	SigNet:   "SigNet",
 	SimNet:   "SimNet",
 }

@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"runtime"
 	"testing"
+
+	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateMaxPeers(t *testing.T) {
@@ -111,5 +114,34 @@ func TestCreateDefaultConfigFile(t *testing.T) {
 
 	if !rpcpassRegexp.Match(content) {
 		t.Error("Could not find rpcpass in generated default config file.")
+	}
+}
+
+// TestTestNet5Params makes sure the parameters btcd uses for the test network
+// (version 5) don't collide with the ones of the other test networks.
+func TestTestNet5Params(t *testing.T) {
+	require.Equal(t, &chaincfg.TestNet5Params, testNet5Params.Params)
+
+	// The peer-to-peer port is defined by BIP0095. As for the other
+	// networks, the RPC port is the peer-to-peer port plus one.
+	require.Equal(t, "18353", testNet5Params.DefaultPort)
+	require.Equal(t, "18354", testNet5Params.rpcPort)
+
+	// Each network needs its own sub directory for the data and the logs
+	// as well as its own peer-to-peer port.
+	otherNets := []*params{
+		&mainNetParams, &regressionNetParams, &testNet3Params,
+		&testNet4Params, &simNetParams, &sigNetParams,
+	}
+	require.Equal(t, "testnet5", netName(&testNet5Params))
+	for _, otherNet := range otherNets {
+		require.NotEqual(
+			t, netName(otherNet), netName(&testNet5Params),
+		)
+		require.NotEqual(
+			t, otherNet.DefaultPort, testNet5Params.DefaultPort,
+		)
+		require.NotEqual(t, otherNet.rpcPort, testNet5Params.rpcPort)
+		require.NotEqual(t, otherNet.Net, testNet5Params.Net)
 	}
 }

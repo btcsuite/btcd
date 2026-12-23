@@ -38,6 +38,7 @@ type config struct {
 	SimNet         bool   `long:"simnet" description:"Use the simulation test network"`
 	TestNet3       bool   `long:"testnet" description:"Use the test network"`
 	TestNet4       bool   `long:"testnet4" description:"Use the test network (version 4)"`
+	TestNet5       bool   `long:"testnet5" description:"Use the test network (version 5)"`
 }
 
 // fileExists reports whether the named file or directory exists.
@@ -88,6 +89,10 @@ func setupGlobalConfig() error {
 	if cfg.TestNet4 {
 		numNets++
 		activeNetParams = &chaincfg.TestNet4Params
+	}
+	if cfg.TestNet5 {
+		numNets++
+		activeNetParams = &chaincfg.TestNet5Params
 	}
 	if cfg.RegressionTest {
 		numNets++

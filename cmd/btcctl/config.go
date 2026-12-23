@@ -108,6 +108,7 @@ type config struct {
 	TLSSkipVerify  bool   `long:"skipverify" description:"Do not verify tls certificates (not recommended!)"`
 	TestNet3       bool   `long:"testnet" description:"Connect to testnet (version 3)"`
 	TestNet4       bool   `long:"testnet4" description:"Connect to testnet (version 4)"`
+	TestNet5       bool   `long:"testnet5" description:"Connect to testnet (version 5)"`
 	SigNet         bool   `long:"signet" description:"Connect to signet"`
 	ShowVersion    bool   `short:"V" long:"version" description:"Display version information and exit"`
 	Wallet         bool   `long:"wallet" description:"Connect to wallet"`
@@ -131,6 +132,12 @@ func normalizeAddress(addr string, chain *chaincfg.Params, useWallet bool) (stri
 				defaultPort = "48332"
 			} else {
 				defaultPort = "48334"
+			}
+		case &chaincfg.TestNet5Params:
+			if useWallet {
+				defaultPort = "18352"
+			} else {
+				defaultPort = "18354"
 			}
 		case &chaincfg.SimNetParams:
 			if useWallet {
@@ -280,6 +287,10 @@ func loadConfig() (*config, []string, error) {
 	if cfg.TestNet4 {
 		numNets++
 		network = &chaincfg.TestNet4Params
+	}
+	if cfg.TestNet5 {
+		numNets++
+		network = &chaincfg.TestNet5Params
 	}
 	if cfg.SimNet {
 		numNets++

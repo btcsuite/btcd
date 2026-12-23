@@ -1291,6 +1291,9 @@ func handleGetBlockChainInfo(s *rpcServer, cmd interface{}, closeChan <-chan str
 		case chaincfg.DeploymentTaproot:
 			forkName = "taproot"
 
+		case chaincfg.DeploymentConsensusCleanup:
+			forkName = "consensuscleanup"
+
 		default:
 			return nil, &btcjson.RPCError{
 				Code: btcjson.ErrRPCInternal.Code,
@@ -1630,10 +1633,14 @@ func (state *gbtWorkState) updateBlockTemplate(s *rpcServer, useCoinbaseValue bo
 			blockchain.CompactToBig(msgBlock.Header.Bits))
 
 		// Get the minimum allowed timestamp for the block based on the
-		// median timestamp of the last several blocks per the chain
-		// consensus rules.
-		best := s.cfg.Chain.BestSnapshot()
-		minTimestamp := mining.MinimumMedianTime(best)
+		// median timestamp of the last several blocks and, if they are
+		// active, the timestamp rules of BIP54 per the chain consensus
+		// rules.
+		minTimestamp, err := s.cfg.Chain.CalcNextBlockMinTime()
+		if err != nil {
+			return internalRPCError("Failed to calculate minimum "+
+				"block time: "+err.Error(), "")
+		}
 
 		// Update work state to ensure another block template isn't
 		// generated until needed.
@@ -2129,6 +2136,18 @@ func chainErrToGBTErrString(err error) string {
 		return "bad-prevblk"
 	case blockchain.ErrPrevBlockNotBest:
 		return "inconclusive-not-best-prvblk"
+	case blockchain.ErrTimewarpAttack:
+		return "time-timewarp-attack"
+	case blockchain.ErrNegativeRetargetPeriod:
+		return "time-negative-interval"
+	case blockchain.ErrBadCoinbaseLockTime:
+		return "bad-cb-locktime"
+	case blockchain.ErrBadCoinbaseSequence:
+		return "bad-cb-sequence"
+	case blockchain.ErrInvalidTxSize:
+		return "bad-txns-size"
+	case blockchain.ErrTooManyLegacySigOps:
+		return "bad-txns-legacy-sigops"
 	}
 
 	return "rejected: " + err.Error()
@@ -2381,7 +2400,7 @@ func handleGetInfo(s *rpcServer, cmd interface{}, closeChan <-chan struct{}) (in
 		Connections:     s.cfg.ConnMgr.ConnectedCount(),
 		Proxy:           cfg.Proxy,
 		Difficulty:      getDifficultyRatio(best.Bits, s.cfg.ChainParams),
-		TestNet:         cfg.TestNet3 || cfg.TestNet4,
+		TestNet:         cfg.TestNet3 || cfg.TestNet4 || cfg.TestNet5,
 		RelayFee:        cfg.minRelayTxFee.ToBTC(),
 	}
 
@@ -2436,7 +2455,7 @@ func handleGetMiningInfo(s *rpcServer, cmd interface{}, closeChan <-chan struct{
 		HashesPerSec:       s.cfg.CPUMiner.HashesPerSecond(),
 		NetworkHashPS:      networkHashesPerSec,
 		PooledTx:           uint64(s.cfg.TxMemPool.Count()),
-		TestNet:            cfg.TestNet3 || cfg.TestNet4,
+		TestNet:            cfg.TestNet3 || cfg.TestNet4 || cfg.TestNet5,
 	}
 	return &result, nil
 }
