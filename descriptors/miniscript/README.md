@@ -78,6 +78,13 @@ static analysis BIP379 describes.
   an `OP_IF` argument is not required to be minimally encoded outside segwit, so
   a third party could malleate the branch selector. Unlike rust's, it takes
   compressed keys only.
+- **A `Legacy` satisfaction can be nonstandard.** Before a signature is checked,
+  it is deleted from a legacy script, and an empty signature matches an `OP_0`.
+  A satisfaction that leaves a key or a `multi` unsigned is therefore valid but
+  not relayed (`SCRIPT_VERIFY_CONST_SCRIPTCODE`) if the script contains an
+  `OP_0`, as the one of `or_d(andor(multi(2,A,B,C),pkh(D),0),multi(2,E,F,G))`
+  does. Neither `Parse` nor `Satisfy` checks for this. Segwit scripts are not
+  affected.
 - **The execution stack model is Core's, not rust's.** The peak number of
   stack and altstack elements a satisfaction reaches, which the 1000-element
   limit applies to, is computed as Core does: from the net stack effect and the
@@ -108,6 +115,8 @@ The package is checked against rust-miniscript by differential tests over about
 expressions. The corpora from rust's own test suite (`testdata/*.txt`) cover
 valid, invalid, malleable and timelock-conflicting expressions with their
 expected types. `execute_test.go` and `tap_test.go` run real spends through the
-btcd script engine, and `FuzzParse` fuzzes the parser and every downstream pass.
+btcd script engine, `TestSpendCorpus` does so for every satisfiable expression
+of the differential corpora in all three contexts, and `FuzzParse` fuzzes the
+parser and every downstream pass.
 See [`testdata/README.md`](testdata/README.md) for how the corpora were
 generated; they have since been contributed upstream as BIP379's test vectors.
