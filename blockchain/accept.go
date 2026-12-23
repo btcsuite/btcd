@@ -154,43 +154,32 @@ func (b *BlockChain) maybeAcceptBlockHeader(header *wire.BlockHeader,
 			return false, ruleError(ErrInvalidAncestorBlock, str)
 		}
 
-		// If the node is in the bestHeaders chainview, it's in the main chain.
-		// If it isn't, then we'll go through the verification process below.
 		if b.bestHeader.Contains(node) {
 			return true, nil
 		}
 	}
 
-	// Perform context-free sanity checks on the block header.
-	err := CheckBlockHeaderSanity(
-		header, b.chainParams.PowLimit, b.timeSource, flags)
-	if err != nil {
-		return false, err
-	}
-
-	// The block must pass all of the validation rules which depend on the
-	// position of the block within the block chain.
-	err = CheckBlockHeaderContext(header, prevNode, flags, b, skipCheckpoint)
-	if err != nil {
-		return false, err
-	}
-
-	// Create a new block node for the block and add it to the block index.
-	//
-	// Note that the additional information for the actual transactions and
-	// witnesses in the block can't be populated until the full block data is
-	// known since that information is not available in the header.
 	if node == nil {
+		// A known header has already passed these checks. Rechecking it
+		// after a later checkpoint could reject an old side header.
+		err := CheckBlockHeaderSanity(
+			header, b.chainParams.PowLimit, b.timeSource, flags)
+		if err != nil {
+			return false, err
+		}
+		err = CheckBlockHeaderContext(header, prevNode, flags, b,
+			skipCheckpoint)
+		if err != nil {
+			return false, err
+		}
+
+		// Store the newly validated header in the block index.
 		node = newBlockNode(header, prevNode)
 		node.status = statusHeaderStored
 		b.index.AddNode(node)
-	}
-
-	// Flush the block index to database at this point since we added the
-	// node.
-	err = b.index.flushToDB()
-	if err != nil {
-		return false, err
+		if err := b.index.flushToDB(); err != nil {
+			return false, err
+		}
 	}
 
 	// Check if the header extends the best header tip.

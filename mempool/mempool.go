@@ -7,7 +7,6 @@ package mempool
 import (
 	"container/list"
 	"fmt"
-	"maps"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -587,16 +586,20 @@ func (mp *TxPool) addTransaction(utxoView *blockchain.UtxoViewpoint, tx *btcutil
 // This function MUST be called with the mempool lock held (for reads).
 func (mp *TxPool) checkPoolDoubleSpend(tx *btcutil.Tx) (bool, error) {
 	var isReplacement bool
+	var signalCache map[chainhash.Hash]bool
 	for _, txIn := range tx.MsgTx().TxIn {
 		conflict, ok := mp.outpoints[txIn.PreviousOutPoint]
 		if !ok {
 			continue
 		}
+		if signalCache == nil {
+			signalCache = make(map[chainhash.Hash]bool)
+		}
 
 		// Reject the transaction if we don't accept replacement
 		// transactions or if it doesn't signal replacement.
 		if mp.cfg.Policy.RejectReplacement ||
-			!mp.signalsReplacement(conflict, nil) {
+			!mp.signalsReplacement(conflict, signalCache) {
 			str := fmt.Sprintf("output already spent in mempool: "+
 				"output=%v, tx=%v", txIn.PreviousOutPoint,
 				conflict.Hash())
@@ -621,45 +624,41 @@ func (mp *TxPool) checkPoolDoubleSpend(tx *btcutil.Tx) (bool, error) {
 // are replaceable under this policy for as long as any one of their ancestors
 // signals replaceability and remains unconfirmed.
 //
-// The cache is optional and serves as an optimization to avoid visiting
-// transactions we've already determined don't signal replacement.
+// The cache is optional and records both signaling and non-signaling
+// ancestors so multiple conflicting inputs visit each ancestor once.
 //
 // This function MUST be called with the mempool lock held (for reads).
 func (mp *TxPool) signalsReplacement(tx *btcutil.Tx,
-	cache map[chainhash.Hash]struct{}) bool {
+	cache map[chainhash.Hash]bool) bool {
 
 	// If a cache was not provided, we'll initialize one now to use for the
 	// recursive calls.
 	if cache == nil {
-		cache = make(map[chainhash.Hash]struct{})
+		cache = make(map[chainhash.Hash]bool)
+	}
+	hash := *tx.Hash()
+	if signals, ok := cache[hash]; ok {
+		return signals
 	}
 
 	for _, txIn := range tx.MsgTx().TxIn {
 		if txIn.Sequence <= MaxRBFSequence {
+			cache[hash] = true
 			return true
 		}
 
-		hash := txIn.PreviousOutPoint.Hash
-		unconfirmedAncestor, ok := mp.pool[hash]
+		unconfirmedAncestor, ok := mp.pool[txIn.PreviousOutPoint.Hash]
 		if !ok {
 			continue
 		}
 
-		// If we've already determined the transaction doesn't signal
-		// replacement, we can avoid visiting it again.
-		if _, ok := cache[hash]; ok {
-			continue
-		}
-
 		if mp.signalsReplacement(unconfirmedAncestor.Tx, cache) {
+			cache[hash] = true
 			return true
 		}
-
-		// Since the transaction doesn't signal replacement, we'll cache
-		// its result to ensure we don't attempt to determine so again.
-		cache[hash] = struct{}{}
 	}
 
+	cache[hash] = false
 	return false
 }
 
@@ -667,84 +666,66 @@ func (mp *TxPool) signalsReplacement(tx *btcutil.Tx,
 // transaction. Given transactions A, B, and C where C spends B and B spends A,
 // A and B are considered ancestors of C.
 //
-// The cache is optional and serves as an optimization to avoid visiting
-// transactions we've already determined ancestors of.
-//
 // This function MUST be called with the mempool lock held (for reads).
-func (mp *TxPool) txAncestors(tx *btcutil.Tx,
-	cache map[chainhash.Hash]map[chainhash.Hash]*btcutil.Tx) map[chainhash.Hash]*btcutil.Tx {
-
-	// If a cache was not provided, we'll initialize one now to use for the
-	// recursive calls.
-	if cache == nil {
-		cache = make(map[chainhash.Hash]map[chainhash.Hash]*btcutil.Tx)
-	}
-
+func (mp *TxPool) txAncestors(tx *btcutil.Tx) map[chainhash.Hash]*btcutil.Tx {
 	ancestors := make(map[chainhash.Hash]*btcutil.Tx)
-	for _, txIn := range tx.MsgTx().TxIn {
-		parent, ok := mp.pool[txIn.PreviousOutPoint.Hash]
-		if !ok {
-			continue
+	stack := []*btcutil.Tx{tx}
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		current := stack[last]
+		stack = stack[:last]
+		for _, txIn := range current.MsgTx().TxIn {
+			parent, ok := mp.pool[txIn.PreviousOutPoint.Hash]
+			if !ok {
+				continue
+			}
+			hash := *parent.Tx.Hash()
+			if _, ok := ancestors[hash]; ok {
+				continue
+			}
+			ancestors[hash] = parent.Tx
+			stack = append(stack, parent.Tx)
 		}
-		ancestors[*parent.Tx.Hash()] = parent.Tx
-
-		// Determine if the ancestors of this ancestor have already been
-		// computed. If they haven't, we'll do so now and cache them to
-		// use them later on if necessary.
-		moreAncestors, ok := cache[*parent.Tx.Hash()]
-		if !ok {
-			moreAncestors = mp.txAncestors(parent.Tx, cache)
-			cache[*parent.Tx.Hash()] = moreAncestors
-		}
-
-		maps.Copy(ancestors, moreAncestors)
 	}
-
 	return ancestors
 }
 
 // txDescendants returns all of the unconfirmed descendants of the given
 // transaction. Given transactions A, B, and C where C spends B and B spends A,
-// B and C are considered descendants of A. A cache can be provided in order to
-// easily retrieve the descendants of transactions we've already determined the
-// descendants of.
+// B and C are considered descendants of A. The result map can be shared
+// across roots. A positive limit stops traversal once that many results have
+// been found.
 //
 // This function MUST be called with the mempool lock held (for reads).
 func (mp *TxPool) txDescendants(tx *btcutil.Tx,
-	cache map[chainhash.Hash]map[chainhash.Hash]*btcutil.Tx) map[chainhash.Hash]*btcutil.Tx {
-
-	// If a cache was not provided, we'll initialize one now to use for the
-	// recursive calls.
-	if cache == nil {
-		cache = make(map[chainhash.Hash]map[chainhash.Hash]*btcutil.Tx)
+	descendants map[chainhash.Hash]*btcutil.Tx,
+	limit int) map[chainhash.Hash]*btcutil.Tx {
+	if descendants == nil {
+		descendants = make(map[chainhash.Hash]*btcutil.Tx)
 	}
-
-	// We'll go through all of the outputs of the transaction to determine
-	// if they are spent by any other mempool transactions.
-	descendants := make(map[chainhash.Hash]*btcutil.Tx)
-	op := wire.OutPoint{Hash: *tx.Hash()}
-	for i := range tx.MsgTx().TxOut {
-		op.Index = uint32(i)
-		descendant, ok := mp.outpoints[op]
-		if !ok {
-			continue
-		}
-		descendants[*descendant.Hash()] = descendant
-
-		// Determine if the descendants of this descendant have already
-		// been computed. If they haven't, we'll do so now and cache
-		// them to use them later on if necessary.
-		moreDescendants, ok := cache[*descendant.Hash()]
-		if !ok {
-			moreDescendants = mp.txDescendants(descendant, cache)
-			cache[*descendant.Hash()] = moreDescendants
-		}
-
-		for _, moreDescendant := range moreDescendants {
-			descendants[*moreDescendant.Hash()] = moreDescendant
+	stack := []*btcutil.Tx{tx}
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		current := stack[last]
+		stack = stack[:last]
+		op := wire.OutPoint{Hash: *current.Hash()}
+		for i := range current.MsgTx().TxOut {
+			op.Index = uint32(i)
+			child, ok := mp.outpoints[op]
+			if !ok {
+				continue
+			}
+			hash := *child.Hash()
+			if _, ok := descendants[hash]; ok {
+				continue
+			}
+			descendants[hash] = child
+			if limit > 0 && len(descendants) >= limit {
+				return descendants
+			}
+			stack = append(stack, child)
 		}
 	}
-
 	return descendants
 }
 
@@ -764,9 +745,18 @@ func (mp *TxPool) txConflicts(tx *btcutil.Tx) map[chainhash.Hash]*btcutil.Tx {
 		if !ok {
 			continue
 		}
-		conflicts[*conflict.Hash()] = conflict
-		descendants := mp.txDescendants(conflict, nil)
-		maps.Copy(conflicts, descendants)
+		hash := *conflict.Hash()
+		if _, ok := conflicts[hash]; ok {
+			continue
+		}
+		conflicts[hash] = conflict
+		if len(conflicts) > MaxReplacementEvictions {
+			return conflicts
+		}
+		mp.txDescendants(conflict, conflicts, MaxReplacementEvictions+1)
+		if len(conflicts) > MaxReplacementEvictions {
+			return conflicts
+		}
 	}
 	return conflicts
 }
@@ -845,7 +835,7 @@ func (mp *TxPool) validateReplacement(tx *btcutil.Tx,
 	conflicts := mp.txConflicts(tx)
 	if len(conflicts) > MaxReplacementEvictions {
 		str := fmt.Sprintf("%v: replacement transaction evicts more "+
-			"transactions than permitted: max is %v, evicts %v",
+			"transactions than permitted: max is %v, evicts at least %v",
 			tx.Hash(), MaxReplacementEvictions, len(conflicts))
 		return nil, txRuleError(wire.RejectNonstandard, str)
 	}
@@ -853,7 +843,7 @@ func (mp *TxPool) validateReplacement(tx *btcutil.Tx,
 	// The set of conflicts (transactions we'll replace) and ancestors
 	// should not overlap, otherwise the replacement would be spending an
 	// output that no longer exists.
-	for ancestorHash := range mp.txAncestors(tx, nil) {
+	for ancestorHash := range mp.txAncestors(tx) {
 		if _, ok := conflicts[ancestorHash]; !ok {
 			continue
 		}
@@ -1165,6 +1155,18 @@ func (mp *TxPool) Count() int {
 	mp.mtx.RUnlock()
 
 	return count
+}
+
+// IsEmpty returns whether both the main transaction pool and the orphan pool
+// are empty.
+//
+// This function is safe for concurrent access.
+func (mp *TxPool) IsEmpty() bool {
+	mp.mtx.RLock()
+	empty := len(mp.pool) == 0 && len(mp.orphans) == 0
+	mp.mtx.RUnlock()
+
+	return empty
 }
 
 // TxHashes returns a slice of hashes for all the transactions in the memory

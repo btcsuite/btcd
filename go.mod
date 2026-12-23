@@ -1,15 +1,15 @@
 module github.com/btcsuite/btcd
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/btcsuite/btcd/address/v2 v2.0.1
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1
-	github.com/btcsuite/btcd/btcutil/v2 v2.0.2
-	github.com/btcsuite/btcd/chaincfg/v2 v2.0.0
+	github.com/btcsuite/btcd/btcutil/v2 v2.0.3
+	github.com/btcsuite/btcd/chaincfg/v2 v2.0.1
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0
-	github.com/btcsuite/btcd/txscript/v2 v2.0.1
-	github.com/btcsuite/btcd/v2transport v1.1.0
+	github.com/btcsuite/btcd/txscript/v2 v2.0.2
+	github.com/btcsuite/btcd/v2transport v1.1.1
 	github.com/btcsuite/btcd/wire/v2 v2.0.2
 	github.com/btcsuite/btclog v1.0.0
 	github.com/davecgh/go-spew v1.1.1
@@ -19,9 +19,9 @@ require (
 	github.com/jrick/logrotate v1.1.2
 	github.com/stretchr/testify v1.12.1
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d
-	golang.org/x/crypto v0.57.0
-	golang.org/x/net v0.60.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
 	pgregory.net/rapid v1.3.0
 )

@@ -6,7 +6,7 @@ env:
   GOCACHE: /home/runner/work/go/pkg/build
   GOPATH: /home/runner/work/go
   GOBIN: /home/runner/work/go/bin
-  GO_VERSION: 1.27.3
+  GO_VERSION: 1.27.5
 
 jobs:
   build:
@@ -20,6 +20,22 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@v7
+
+      # Load the unpublished versions from this checkout before running Go
+      # commands that use the public proxy for the remaining dependencies.
+      - &private-modules
+        name: Load private module tags
+        if: github.event.repository.private
+        run: |
+          git fetch --no-tags origin 'refs/tags/*:refs/tags/*'
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.file://$PWD.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/btcsuite/btcd
+          export GIT_ALLOW_PROTOCOL=file
+          export GOPROXY=direct
+          export GONOSUMDB=github.com/btcsuite/btcd
+          go mod download github.com/btcsuite/btcd/{btcutil/v2,chaincfg/v2,txscript/v2,v2transport}
+          git diff --exit-code -- go.mod go.sum
 
       - name: Build
         run: make build
@@ -43,6 +59,8 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@v7
+
+      - *private-modules
 
       - name: Test
         run: make unit-cover
@@ -152,6 +170,8 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - *private-modules
+
       - name: Test
         run: make unit-race
 
@@ -166,6 +186,8 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@v7
+
+      - *private-modules
 
       - name: Test
         run: make unit
@@ -188,6 +210,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - *private-modules
+
       - name: Build
         run: make build
 
@@ -209,6 +233,8 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@v7
+
+      - *private-modules
 
       - name: Create workspace
         run: |

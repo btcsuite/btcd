@@ -6,10 +6,12 @@ package chaincfg
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"math/big"
 	"testing"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -111,6 +113,28 @@ func TestSigNetPowLimit(t *testing.T) {
 // network magic.
 func TestSigNetMagic(t *testing.T) {
 	require.Equal(t, wire.SigNet, SigNetParams.Net)
+}
+
+// TestCustomSignetMagic checks the CompactSize boundary used by Bitcoin Core
+// when deriving a custom signet's network magic.
+func TestCustomSignetMagic(t *testing.T) {
+	for _, test := range []struct {
+		length int
+		prefix []byte
+	}{
+		{length: 252, prefix: []byte{252}},
+		{length: 253, prefix: []byte{0xfd, 0xfd, 0x00}},
+	} {
+		challenge := make([]byte, test.length)
+		for i := range challenge {
+			challenge[i] = byte(i)
+		}
+		preimage := append(test.prefix, challenge...)
+		hash := chainhash.DoubleHashB(preimage)
+		want := wire.BitcoinNet(binary.LittleEndian.Uint32(hash[:4]))
+		got := CustomSignetParams(challenge, nil).Net
+		require.Equal(t, want, got)
+	}
 }
 
 // compactToBig is a copy of the blockchain.CompactToBig function. We copy it

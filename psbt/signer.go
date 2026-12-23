@@ -50,6 +50,10 @@ func (u *Updater) Sign(inIndex int, sig []byte, pubKey []byte,
 		return SignFinalized, nil
 	}
 
+	if !inputUTXOsAgree(u.Upsbt, inIndex) {
+		return SignInvalid, ErrInvalidSignatureForInput
+	}
+
 	// Add the witnessScript to the PSBT in preparation.  If it already
 	// exists, it will be overwritten.
 	if witnessScript != nil {
