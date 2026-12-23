@@ -3,6 +3,7 @@ package miniscript
 import (
 	"encoding/hex"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1540,4 +1541,107 @@ func TestCompileSemanticSpending(t *testing.T) {
 		require.Truef(t, seen[identifier], "no compiled expression "+
 			"has a %s", identifier)
 	}
+}
+
+// compileVector is a line of testdata/compiled_from_rust.tsv: a policy and
+// what rust-miniscript compiles it to in P2WSH and in P2TR, which is empty
+// where it refuses the policy.
+type compileVector struct {
+	policy  string
+	wsh, tr string
+}
+
+// readCompileVectors reads testdata/compiled_from_rust.tsv.
+func readCompileVectors(t testing.TB) []compileVector {
+	t.Helper()
+
+	data, err := os.ReadFile("testdata/compiled_from_rust.tsv")
+	require.NoError(t, err)
+
+	var vectors []compileVector
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+
+		fields := strings.Split(line, "\t")
+		require.Len(t, fields, 3, line)
+		vector := compileVector{policy: fields[0]}
+		if fields[1] != "ERR" {
+			vector.wsh = fields[1]
+		}
+		if fields[2] != "ERR" {
+			vector.tr = fields[2]
+		}
+		vectors = append(vectors, vector)
+	}
+	require.NotEmpty(t, vectors)
+
+	return vectors
+}
+
+// TestCompilePolicyRustVectors compiles the policies of
+// testdata/compiled_from_rust.tsv. In P2WSH and in P2TR the compiler has to
+// return the expression rust-miniscript returns, and refuse what it refuses.
+// In Legacy, where the two differ, whatever compiles has to lift to its policy
+// like any other result.
+func TestCompilePolicyRustVectors(t *testing.T) {
+	t.Parallel()
+
+	vectors := readCompileVectors(t)
+
+	tests := []struct {
+		ctx  Context
+		want func(compileVector) string
+	}{
+		{P2WSH, func(v compileVector) string { return v.wsh }},
+		{P2TR, func(v compileVector) string { return v.tr }},
+	}
+	for _, test := range tests {
+		t.Run(test.ctx.String(), func(t *testing.T) {
+			t.Parallel()
+
+			ctx, compiled := test.ctx, 0
+			for _, vector := range vectors {
+				policy, want := vector.policy, test.want(vector)
+				// rust refuses these for a reason of the
+				// policy or for finding no expression within
+				// the limits, never for running out of sets,
+				// which has no limit there.
+				if want == "" {
+					_, err := CompilePolicy(policy, ctx)
+					require.Error(t, err, policy)
+					require.NotContains(
+						t, err.Error(), "too complex",
+						policy,
+					)
+
+					continue
+				}
+
+				node := requireCompiles(t, policy, ctx)
+				require.Equal(t, want, node.String(), policy)
+				compiled++
+			}
+			require.Positive(t, compiled)
+		})
+	}
+
+	t.Run(Legacy.String(), func(t *testing.T) {
+		t.Parallel()
+
+		compiled, refused := 0, 0
+		for _, vector := range vectors {
+			_, err := CompilePolicy(vector.policy, Legacy)
+			if err != nil {
+				refused++
+				continue
+			}
+
+			requireCompiles(t, vector.policy, Legacy)
+			compiled++
+		}
+		require.Positive(t, compiled)
+		require.Positive(t, refused)
+	})
 }
