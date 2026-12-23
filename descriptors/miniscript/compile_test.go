@@ -1,6 +1,7 @@
 package miniscript
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -1644,4 +1645,194 @@ func TestCompilePolicyRustVectors(t *testing.T) {
 		require.Positive(t, compiled)
 		require.Positive(t, refused)
 	})
+}
+
+// maxFuzzPolicy bounds the size of a policy FuzzCompilePolicy compiles. The
+// search takes a time that grows fast with the size of a policy, up to where
+// the limit on its sets of candidates stops it, and without the bound the
+// fuzzer would spend its run on large policies that all take that long. Ors
+// nested a dozen deep take about as long and fit under it.
+const maxFuzzPolicy = 200
+
+// FuzzCompilePolicy compiles arbitrary text as a policy in each context.
+// Whatever compiles has to be the expression Parse reads back, has to lift to
+// its policy, has to compile to the same expression again, and has to have a
+// script and a satisfaction once every key signs and every lock is met.
+func FuzzCompilePolicy(f *testing.F) {
+	for i, vector := range readCompileVectors(f) {
+		// A sample of the vectors keeps the seed run of every go test
+		// short; TestCompilePolicyRustVectors compiles all of them.
+		if i%25 == 0 && len(vector.policy) <= maxFuzzPolicy {
+			f.Add(vector.policy)
+		}
+	}
+	for _, policy := range semanticPolicies {
+		f.Add(policy)
+	}
+	f.Add("")
+	f.Add("or(2@pk(A),1@and(pk(B),hash160(" + testHash20 + ")))")
+	f.Add("and(pk(A),sha256(H))")
+
+	f.Fuzz(func(t *testing.T, policy string) {
+		if len(policy) > maxFuzzPolicy {
+			return
+		}
+
+		for _, ctx := range []Context{P2WSH, P2TR, Legacy} {
+			node, err := CompilePolicy(policy, ctx)
+			if err != nil {
+				continue
+			}
+			expr := node.String()
+
+			parsed, err := Parse(expr, ctx)
+			require.NoError(t, err, policy)
+			require.Equal(t, parsed, node, policy)
+
+			again, err := CompilePolicy(policy, ctx)
+			require.NoError(t, err, policy)
+			require.Equal(t, expr, again.String(), policy)
+
+			p, err := parsePolicy(policy, ctx)
+			require.NoError(t, err, policy)
+
+			// Lift fails only on a hash written as hex of the wrong
+			// size.
+			if lifted, err := node.Lift(); err == nil {
+				want := liftPolicy(t, p).Normalize()
+				require.Equal(
+					t, sortedPolicy(want),
+					sortedPolicy(lifted), policy,
+				)
+			}
+
+			exerciseCompiled(t, node, p, ctx)
+		}
+	})
+}
+
+// exerciseCompiled gives every key and every hash of a compiled policy a value
+// and checks that the expression then has a script of the size the analysis
+// computed, and a satisfaction no larger than the analysis computed, when
+// every signature and every preimage is to be had and every lock is met.
+func exerciseCompiled(t *testing.T, node *AST, p *concretePolicy,
+	ctx Context) {
+
+	t.Helper()
+
+	// A value of the size its fragment takes for each identifier. An
+	// identifier that is both a key and a hash, or two kinds of hash,
+	// cannot have both sizes, and ApplyVars then fails.
+	values := make(map[string][]byte)
+	var collect func(p *concretePolicy)
+	collect = func(p *concretePolicy) {
+		for _, sub := range p.subs {
+			collect(sub)
+		}
+		if p.leaf == nil || len(p.leaf.args) == 0 {
+			return
+		}
+
+		identifier := p.leaf.args[0].identifier
+		digest := sha256.Sum256([]byte(identifier))
+		switch p.fragment {
+		case f_pk:
+			values[identifier] = digest[:]
+			if ctx != P2TR {
+				values[identifier] = append(
+					[]byte{0x02}, digest[:]...,
+				)
+			}
+
+		case f_sha256, f_hash256:
+			values[identifier] = digest[:]
+
+		case f_ripemd160, f_hash160:
+			values[identifier] = digest[:20]
+		}
+	}
+	collect(p)
+
+	err := node.ApplyVars(func(identifier string) ([]byte, error) {
+		return values[identifier], nil
+	})
+	if err != nil {
+		return
+	}
+
+	script, err := node.Script()
+	require.NoError(t, err, node.String())
+	require.Len(t, script, node.ScriptLen(), node.String())
+
+	sigLen := 72
+	if ctx == P2TR {
+		sigLen = 65
+	}
+	witness, err := node.Satisfy(&Satisfier{
+		Sign: func([]byte) ([]byte, bool) {
+			return make([]byte, sigLen), true
+		},
+		Preimage: func(string, []byte) ([]byte, bool) {
+			return make([]byte, 32), true
+		},
+		CheckOlder: func(uint32) (bool, error) {
+			return true, nil
+		},
+		CheckAfter: func(uint32) (bool, error) {
+			return true, nil
+		},
+	})
+	require.NoError(t, err, node.String())
+
+	stated, err := node.MaxSatisfactionSize()
+	require.NoError(t, err, node.String())
+	require.LessOrEqual(t, witnessSize(witness), stated, node.String())
+}
+
+// BenchmarkCompilePolicy compiles policies of a few sizes: a key, a key with a
+// timelocked fallback, the BOLT #3 received HTLC, a federation with an
+// emergency path, and the policy of sixteen conditions of the compile_q test
+// of rust-miniscript's compiler, with the keys it repeats renamed.
+func BenchmarkCompilePolicy(b *testing.B) {
+	const sha = "sha256(" + testHash32 + ")"
+
+	benchmarks := []struct {
+		name, policy string
+	}{{
+		name:   "key",
+		policy: "pk(A)",
+	}, {
+		name:   "fallback",
+		policy: "or(99@pk(A),1@and(pk(B),older(144)))",
+	}, {
+		name: "htlc",
+		policy: "or(pk(A),and(pk(B),or(and(pk(C),hash160(" +
+			testHash20 + ")),older(1008))))",
+	}, {
+		name: "federation",
+		policy: "or(127@thresh(3," + keyPolicies(0, 5) + ")," +
+			"1@and(older(10000),thresh(2," + keyPolicies(5, 3) +
+			")))",
+	}, {
+		name: "large",
+		policy: "and(and(and(or(127@thresh(2,pk(A),pk(B),thresh(2," +
+			"or(127@pk(C),1@pk(D)),after(100),or(and(pk(E)," +
+			"after(200)),and(pk(F)," + sha + ")),pk(G)))," +
+			"1@pk(H))," + sha + "),or(127@pk(I),1@after(300)))," +
+			"or(127@after(400),pk(J)))",
+	}}
+	for _, bench := range benchmarks {
+		for _, ctx := range []Context{P2WSH, P2TR} {
+			b.Run(bench.name+"/"+ctx.String(), func(b *testing.B) {
+				b.ReportAllocs()
+				policy := bench.policy
+				for range b.N {
+					_, err := CompilePolicy(policy, ctx)
+					if err != nil {
+						require.FailNow(b, err.Error())
+					}
+				}
+			})
+		}
+	}
 }
