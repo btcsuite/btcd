@@ -3,26 +3,106 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcjson"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
+	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/mempool"
 	"github.com/btcsuite/btcd/mempool/mempooltest"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+// TestLimitedUserCannotControlBlockValidity keeps block invalidation and
+// reconsideration behind administrator credentials.
+func TestLimitedUserCannotControlBlockValidity(t *testing.T) {
+	server := &rpcServer{}
+	for _, method := range []string{"invalidateblock", "reconsiderblock"} {
+		t.Run(method, func(t *testing.T) {
+			request, err := btcjson.NewRequest(
+				btcjson.RpcVersion1, 1, method,
+				[]interface{}{"invalid hash"},
+			)
+			require.NoError(t, err)
+
+			var limited btcjson.Response
+			err = json.Unmarshal(server.processRequest(request, false, nil),
+				&limited)
+			require.NoError(t, err)
+			require.NotNil(t, limited.Error)
+			require.Contains(t, limited.Error.Message, "not authorized")
+
+			var admin btcjson.Response
+			err = json.Unmarshal(server.processRequest(request, true, nil),
+				&admin)
+			require.NoError(t, err)
+			require.NotNil(t, admin.Error)
+			require.Equal(t, btcjson.ErrRPCDeserialization,
+				admin.Error.Code)
+		})
+	}
+}
+
+// TestLimitedUserCannotScanNetworkHashrate keeps whole-chain scans behind
+// administrator credentials while preserving the administrator RPC.
+func TestLimitedUserCannotScanNetworkHashrate(t *testing.T) {
+	params := &chaincfg.RegressionNetParams
+	db, err := database.Create("ffldb", filepath.Join(t.TempDir(), "ffldb"),
+		params.Net)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	chain, err := blockchain.New(&blockchain.Config{
+		DB: db, ChainParams: params, TimeSource: blockchain.NewMedianTime(),
+	})
+	require.NoError(t, err)
+	server := &rpcServer{cfg: rpcserverConfig{
+		Chain: chain, ChainParams: params,
+	}}
+	request, err := btcjson.NewRequest(btcjson.RpcVersion1, 1,
+		"getnetworkhashps", []interface{}{120, 0})
+	require.NoError(t, err)
+
+	var limited btcjson.Response
+	require.NoError(t, json.Unmarshal(server.processRequest(request, false, nil),
+		&limited))
+	require.NotNil(t, limited.Error)
+	require.Contains(t, limited.Error.Message, "not authorized")
+
+	var admin btcjson.Response
+	require.NoError(t, json.Unmarshal(server.processRequest(request, true, nil),
+		&admin))
+	require.Nil(t, admin.Error)
+	require.Equal(t, "0", string(admin.Result))
+}
+
+// TestHashesPerSecond checks that the RPC rounds the work ratio only once.
+func TestHashesPerSecond(t *testing.T) {
+	// These simnet inputs round one float64 step too low if the quotient
+	// is first rounded to a 64-bit mantissa.
+	work := big.NewInt(296)
+	require.Equal(t, 296.0/395986629, hashesPerSecond(work, 395986629))
+	require.Equal(t, 0.0, hashesPerSecond(work, 0))
+
+	// The work can exceed float64 precision even when the rate is exact.
+	work = big.NewInt(1<<53 + 1)
+	require.Equal(t, 3002399751580331.0, hashesPerSecond(work, 3))
+}
 
 // TestHandleTestMempoolAcceptFailDecode checks that when invalid hex string is
 // used as the raw txns, the corresponding error is returned.

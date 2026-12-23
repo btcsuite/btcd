@@ -1,6 +1,6 @@
 module github.com/btcsuite/btcd/btcutil/v2
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/aead/siphash v1.0.1

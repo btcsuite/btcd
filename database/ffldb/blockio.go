@@ -296,7 +296,8 @@ func (s *blockStore) openFile(fileNum uint32) (*lockableFile, error) {
 
 // closeFile checks that the file corresponding to the file number is open and
 // if it is, it closes it in a concurrency safe manner and cleans up associated
-// data in the blockstore struct.
+// data in the blockstore struct. The caller must hold obfMutex for writes and
+// remove the file's LRU list element before calling.
 func (s *blockStore) closeFile(fileNum uint32) {
 	blockFile := s.openBlockFiles[fileNum]
 	if blockFile == nil {
@@ -312,6 +313,22 @@ func (s *blockStore) closeFile(fileNum uint32) {
 
 	delete(s.openBlockFiles, fileNum)
 	delete(s.fileNumToLRUElem, fileNum)
+}
+
+// closeAndDeleteFile removes a pruned file while preventing readers from
+// reopening it between the close and deletion.
+func (s *blockStore) closeAndDeleteFile(fileNum uint32) error {
+	s.obfMutex.Lock()
+	defer s.obfMutex.Unlock()
+
+	s.lruMutex.Lock()
+	if elem := s.fileNumToLRUElem[fileNum]; elem != nil {
+		s.openBlocksLRU.Remove(elem)
+	}
+	s.lruMutex.Unlock()
+
+	s.closeFile(fileNum)
+	return s.deleteFileFunc(fileNum)
 }
 
 // deleteFile removes the block file for the passed flat file number.  The file

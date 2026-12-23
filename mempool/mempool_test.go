@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeChain is used by the pool harness to provide generated test utxos and
@@ -1422,7 +1423,7 @@ func TestAncestorsDescendants(t *testing.T) {
 		*a.Hash(): {}, *b.Hash(): {},
 		*c.Hash(): {}, *d.Hash(): {},
 	}
-	ancestors := ctx.harness.txPool.txAncestors(e, nil)
+	ancestors := ctx.harness.txPool.txAncestors(e)
 	if len(ancestors) != len(expectedAncestors) {
 		ctx.t.Fatalf("expected %d ancestors, got %d",
 			len(expectedAncestors), len(ancestors))
@@ -1440,7 +1441,7 @@ func TestAncestorsDescendants(t *testing.T) {
 		*b.Hash(): {}, *c.Hash(): {},
 		*d.Hash(): {}, *e.Hash(): {},
 	}
-	descendants := ctx.harness.txPool.txDescendants(a, nil)
+	descendants := ctx.harness.txPool.txDescendants(a, nil, 0)
 	if len(descendants) != len(expectedDescendants) {
 		ctx.t.Fatalf("expected %d descendants, got %d",
 			len(expectedDescendants), len(descendants))
@@ -1851,4 +1852,44 @@ func TestRBF(t *testing.T) {
 			break
 		}
 	}
+}
+
+// TestTxPoolIsEmpty verifies that IsEmpty reflects both main-pool and
+// orphan-pool membership across insertion and removal.
+func TestTxPoolIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Construct a fresh pool harness and a two-transaction chain
+	// where the first spends a harness output and the second depends on
+	// the first so it can be inserted alone as an orphan.
+	harness, outputs, err := newPoolHarness(&chaincfg.MainNetParams)
+	require.NoError(t, err)
+	chainedTxns, err := harness.CreateTxChain(outputs[0], 2)
+	require.NoError(t, err)
+
+	// Assert: A newly constructed pool starts empty.
+	require.True(t, harness.txPool.IsEmpty())
+
+	// Act: Insert only the child transaction so it enters the orphan pool.
+	_, err = harness.txPool.ProcessTransaction(chainedTxns[1], true, false, 0)
+	require.NoError(t, err)
+
+	// Assert: IsEmpty reports false while an orphan is present and returns to
+	// true once that orphan is removed.
+	require.Equal(t, 0, harness.txPool.Count())
+	require.False(t, harness.txPool.IsEmpty())
+	harness.txPool.RemoveOrphan(chainedTxns[1])
+	require.True(t, harness.txPool.IsEmpty())
+
+	// Act: Insert the parent transaction into the main pool.
+	_, err = harness.txPool.ProcessTransaction(
+		chainedTxns[0], false, false, 0,
+	)
+	require.NoError(t, err)
+
+	// Assert: IsEmpty reports false while the main pool is populated and
+	// returns to true once the transaction is removed.
+	require.False(t, harness.txPool.IsEmpty())
+	harness.txPool.RemoveTransaction(chainedTxns[0], false)
+	require.True(t, harness.txPool.IsEmpty())
 }

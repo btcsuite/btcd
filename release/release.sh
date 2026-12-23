@@ -8,7 +8,7 @@
 # Simple bash script to build basic btcd tools for all the platforms we support
 # with the golang cross-compiler.
 
-set -e
+set -eo pipefail
 
 # Release binaries must be built with the Go version CI uses (see the Go
 # version policy in README.md), otherwise they can't be reproduced.
@@ -21,31 +21,43 @@ if [[ "$(go env GOVERSION)" != "go$GO_VERSION" ]]; then
     exit 1
 fi
 
-# If no tag specified, use date + version otherwise use tag.
-if [[ $1x = x ]]; then
-    DATE=`date +%Y%m%d`
-    VERSION="01"
-    TAG=$DATE-$VERSION
-else
-    TAG=$1
+# Keep generated files outside the checkout while Go records the Git state.
+PACKAGE=btcd
+TAG=${1:-$(date +%Y%m%d)-01}
+MAINDIR=$PACKAGE-$TAG
+if [[ -e "$MAINDIR/manifest-$TAG.txt.sig" ]]; then
+    echo "Move the signed release in $MAINDIR before rebuilding." >&2
+    exit 1
 fi
 
-go mod vendor
-tar -cvzf vendor.tar.gz vendor
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/btcd-release.XXXXXXXX")
+trap 'rm -r "$STAGE"' EXIT
+mkdir "$STAGE/out"
 
-PACKAGE=btcd
-MAINDIR=$PACKAGE-$TAG
-mkdir -p $MAINDIR
+# Use the commit time and a fixed order for generated archive members.
+export TZ=UTC LC_ALL=C COPYFILE_DISABLE=1
+umask 022
+STAMP=$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S HEAD)
+if tar --version | grep -q bsdtar; then
+    OWNER=(--uid 0 --gid 0 --uname root --gname root)
+else
+    OWNER=(--owner=0 --group=0 --numeric-owner)
+fi
 
-cp vendor.tar.gz $MAINDIR/
-rm vendor.tar.gz
-rm -r vendor
+package_directory() (
+    cd "$STAGE"
+    find "$1" -exec touch -t "$STAMP" {} +
+    if [[ $2 == zip ]]; then
+        find "$1" | sort | zip -q -X "out/$1.zip" -@
+    else
+        find "$1" | sort | tar "${OWNER[@]}" --no-recursion -cf - -T - |
+            gzip -n > "out/$1.tar.gz"
+    fi
+)
 
-PACKAGESRC="$MAINDIR/$PACKAGE-source-$TAG.tar"
-git archive -o $PACKAGESRC HEAD
-gzip -f $PACKAGESRC > "$PACKAGESRC.gz"
-
-cd $MAINDIR
+go mod vendor -o "$STAGE/vendor"
+package_directory vendor tar
+git archive --format=tar HEAD | gzip -n > "$STAGE/out/$PACKAGE-source-$TAG.tar.gz"
 
 # If BTCDBUILDSYS is set the default list is ignored. Useful to release
 # for a subset of systems/architectures.
@@ -82,39 +94,38 @@ SYS=${BTCDBUILDSYS:-"
         windows-amd64
 "}
 
-# Use the first element of $GOPATH in the case where GOPATH is a list
-# (something that is totally allowed).
-PKG="github.com/btcsuite/btcd"
-COMMIT=$(git describe --abbrev=40 --dirty)
-
 for i in $SYS; do
-    OS=$(echo $i | cut -f1 -d-)
-    ARCH=$(echo $i | cut -f2 -d-)
+    OS=${i%-*}
+    ARCH=${i#*-}
     ARM=
 
-    if [[ $ARCH = "armv6" ]]; then
-      ARCH=arm
-      ARM=6
-    elif [[ $ARCH = "armv7" ]]; then
-      ARCH=arm
-      ARM=7
+    if [[ $ARCH == armv6 || $ARCH == armv7 ]]; then
+        ARM=${ARCH#armv}
+        ARCH=arm
     fi
 
-    mkdir $PACKAGE-$i-$TAG
-    cd $PACKAGE-$i-$TAG
+    echo "Building: $OS $ARCH $ARM"
+    target=$PACKAGE-$i-$TAG
+    env CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" GOARM="$ARM" \
+        go build -mod=readonly -v -trimpath -ldflags="-s -w -buildid=" \
+        -o "$STAGE/$target/" . ./cmd/btcctl
 
-    echo "Building:" $OS $ARCH $ARM
-    env CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH GOARM=$ARM go build -v -trimpath -ldflags="-s -w -buildid=" github.com/btcsuite/btcd
-    env CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH GOARM=$ARM go build -v -trimpath -ldflags="-s -w -buildid=" github.com/btcsuite/btcd/cmd/btcctl
-    cd ..
-
-    if [[ $OS = "windows" ]]; then
-	zip -r $PACKAGE-$i-$TAG.zip $PACKAGE-$i-$TAG
+    if [[ $OS == windows ]]; then
+        package_directory "$target" zip
     else
-	tar -cvzf $PACKAGE-$i-$TAG.tar.gz $PACKAGE-$i-$TAG
+        package_directory "$target" tar
     fi
-
-    rm -r $PACKAGE-$i-$TAG
+    rm -r "${STAGE:?}/${target:?}"
 done
 
-shasum -a 256 * > manifest-$TAG.txt
+(cd "$STAGE/out" && shasum -a 256 -- * > "manifest-$TAG.txt")
+
+# A narrower rebuild must not leave old archives beside the new manifest.
+for archive in "$MAINDIR"/*.tar.gz "$MAINDIR"/*.zip; do
+    if [[ -e "$archive" && ! -e "$STAGE/out/${archive##*/}" ]]; then
+        echo "Move $archive before rebuilding a different set of targets." >&2
+        exit 1
+    fi
+done
+mkdir -p "$MAINDIR"
+mv "$STAGE/out/"* "$MAINDIR/"

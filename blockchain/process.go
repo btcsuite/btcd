@@ -77,15 +77,17 @@ func (b *BlockChain) blockExists(hash *chainhash.Hash) (bool, error) {
 // It repeats the process for the newly accepted blocks (to detect further
 // orphans which may no longer be orphans) until there are no more.
 //
-// The flags do not modify the behavior of this function directly, however they
-// are needed to pass along to maybeAcceptBlock.
+// The parent's fast-add eligibility does not apply to its orphan children.
 //
 // This function MUST be called with the chain state lock held (for writes).
 func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) error {
+	flags &^= BFFastAdd
+
 	// Start with processing at least the passed hash.  Leave a little room
 	// for additional orphan blocks that need to be processed without
 	// needing to grow the array in the common case.
 	processHashes := make([]*chainhash.Hash, 0, 10)
+	var firstErr error
 	processHashes = append(processHashes, hash)
 	for len(processHashes) > 0 {
 		// Pop the first hash to process from the slice.
@@ -118,7 +120,14 @@ func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) e
 			// Potentially accept the block into the block chain.
 			_, err := b.maybeAcceptBlock(orphan.block, flags)
 			if err != nil {
-				return err
+				if _, ok := err.(RuleError); !ok {
+					return err
+				}
+				// A bad orphan does not make its siblings invalid.
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 
 			// Add this block to the list of blocks to process so
@@ -127,7 +136,7 @@ func (b *BlockChain) processOrphans(hash *chainhash.Hash, flags BehaviorFlags) e
 			processHashes = append(processHashes, orphanHash)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // ProcessBlock is the main workhorse for handling insertion of new blocks into
@@ -144,10 +153,12 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
-	fastAdd := flags&BFFastAdd == BFFastAdd
-
 	blockHash := block.Hash()
 	log.Tracef("Processing block %v", blockHash)
+	if flags&BFFastAdd != 0 && !b.canFastAdd(blockHash) {
+		flags &^= BFFastAdd
+	}
+	fastAdd := flags&BFFastAdd == BFFastAdd
 
 	// The block must not already exist in the main chain or side chains.
 	exists, err := b.blockExists(blockHash)
@@ -183,15 +194,10 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 		return false, false, err
 	}
 	if checkpointNode != nil {
-		// Ensure the block timestamp is after the checkpoint timestamp.
 		checkpointTime := time.Unix(checkpointNode.timestamp, 0)
-		if blockHeader.Timestamp.Before(checkpointTime) {
-			str := fmt.Sprintf("block %v has timestamp %v before "+
-				"last checkpoint timestamp %v", blockHash,
-				blockHeader.Timestamp, checkpointTime)
-			return false, false, ruleError(ErrCheckpointTimeTooOld, str)
-		}
-		if !fastAdd {
+		// A block may predate the checkpoint and still pass median time.
+		// The difficulty shortcut needs nonnegative elapsed time.
+		if !fastAdd && !blockHeader.Timestamp.Before(checkpointTime) {
 			// Even though the checks prior to now have already ensured the
 			// proof of work exceeds the claimed amount, the claimed amount
 			// is a field in the block header which could be forged.  This
@@ -242,6 +248,32 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 	log.Debugf("Accepted block %v", blockHash)
 
 	return isMainChain, false, nil
+}
+
+// canFastAdd reports whether a known header is an ancestor of a checkpoint
+// reached by the best header chain. This function requires the chain lock.
+func (b *BlockChain) canFastAdd(blockHash *chainhash.Hash) bool {
+	node := b.index.LookupNode(blockHash)
+	if node == nil || !b.bestHeader.Contains(node) ||
+		b.index.NodeStatus(node).KnownInvalid() {
+
+		return false
+	}
+
+	for _, checkpoint := range b.checkpoints {
+		if checkpoint.Height < node.height {
+			continue
+		}
+
+		checkpointNode := b.bestHeader.NodeByHeight(checkpoint.Height)
+		if checkpointNode != nil &&
+			checkpointNode.hash.IsEqual(checkpoint.Hash) {
+
+			return true
+		}
+	}
+
+	return false
 }
 
 // ProcessBlockHeader is the main workhorse for handling insertion of new block

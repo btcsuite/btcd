@@ -129,6 +129,28 @@ func isFinalizableLegacyInput(p *Packet, pInput *PInput, inIndex int) bool {
 	return true
 }
 
+// inputUTXOsAgree checks the previous-output index and reconciles both UTXO
+// descriptions before finalization can discard either one.
+func inputUTXOsAgree(p *Packet, inIndex int) bool {
+	if inIndex < 0 || inIndex >= len(p.UnsignedTx.TxIn) ||
+		inIndex >= len(p.Inputs) {
+		return false
+	}
+	input := &p.Inputs[inIndex]
+	if input.NonWitnessUtxo == nil {
+		// A finalized input no longer needs UTXO metadata. Still check
+		// any supplied previous transaction and conflicting outputs.
+		return input.WitnessUtxo != nil || isFinalized(p, inIndex)
+	}
+	outIndex := p.UnsignedTx.TxIn[inIndex].PreviousOutPoint.Index
+	if outIndex >= uint32(len(input.NonWitnessUtxo.TxOut)) {
+		return false
+	}
+	return input.WitnessUtxo == nil || TxOutsEqual(
+		input.WitnessUtxo, input.NonWitnessUtxo.TxOut[outIndex],
+	)
+}
+
 // isFinalizable checks whether the structure of the entry for the input of the
 // psbt.Packet at index inIndex contains sufficient information to finalize
 // this input.
@@ -172,6 +194,9 @@ func isFinalizable(p *Packet, inIndex int) bool {
 // returning true with no error if it succeeds, OR if the input has already
 // been finalized.
 func MaybeFinalize(p *Packet, inIndex int) (bool, error) {
+	if !inputUTXOsAgree(p, inIndex) {
+		return false, ErrNotFinalizable
+	}
 	if isFinalized(p, inIndex) {
 		return true, nil
 	}
@@ -208,6 +233,9 @@ func MaybeFinalizeAll(p *Packet) error {
 // are left intact as they may be needed for validation (?).  If there is any
 // invalid or incomplete data, an error is returned.
 func Finalize(p *Packet, inIndex int) error {
+	if !inputUTXOsAgree(p, inIndex) {
+		return ErrInvalidPsbtFormat
+	}
 	pInput := p.Inputs[inIndex]
 
 	// Depending on the UTXO type, we either attempt to finalize it as a
