@@ -12,6 +12,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
 	_ "github.com/btcsuite/btcd/database/ffldb"
+	"github.com/btcsuite/btcd/internal"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,7 +204,9 @@ func TestDropTxIndexBlockIDBatches(t *testing.T) {
 
 	interrupt := make(chan struct{})
 	close(interrupt)
-	require.ErrorIs(t, DropTxIndex(db, interrupt), errInterruptRequested)
+	require.ErrorIs(
+		t, DropTxIndex(db, interrupt), internal.ErrInterruptRequested,
+	)
 	require.NoError(t, db.View(func(tx database.Tx) error {
 		meta := tx.Metadata()
 		tips := meta.Bucket(indexTipsBucketName)

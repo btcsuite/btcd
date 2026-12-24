@@ -13,6 +13,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
+	"github.com/btcsuite/btcd/internal"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -677,7 +678,7 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 		}
 		for height := int32(1); height <= tip.height; height++ {
 			if interruptRequested(interrupt) {
-				return errInterruptRequested
+				return internal.ErrInterruptRequested
 			}
 			node := b.bestChain.NodeByHeight(height)
 			if _, err := dbTx.FetchBlock(&node.hash); err != nil {
@@ -697,7 +698,7 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 	var cleared bool
 	for !cleared {
 		if interruptRequested(interrupt) {
-			return errInterruptRequested
+			return internal.ErrInterruptRequested
 		}
 		err := b.db.Update(func(dbTx database.Tx) error {
 			meta := dbTx.Metadata()
@@ -845,7 +846,7 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 		if interruptRequested(interrupt) {
 			log.Warn("UTXO state reconstruction interrupted")
 
-			return errInterruptRequested
+			return internal.ErrInterruptRequested
 		}
 	}
 	// Persist the final cache entries and consistency hash before startup can

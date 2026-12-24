@@ -15,6 +15,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
 	_ "github.com/btcsuite/btcd/database/ffldb"
+	"github.com/btcsuite/btcd/internal"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
@@ -163,7 +164,10 @@ func TestRebuildUtxoSet(t *testing.T) {
 	}))
 	interrupt := make(chan struct{})
 	chain.db = &rebuildInterruptDB{DB: db, interrupt: interrupt}
-	require.ErrorIs(t, chain.maybeRebuildUtxoSet(true, interrupt), errInterruptRequested)
+	require.ErrorIs(
+		t, chain.maybeRebuildUtxoSet(true, interrupt),
+		internal.ErrInterruptRequested,
+	)
 	var status []byte
 	require.NoError(t, db.View(func(tx database.Tx) error {
 		status = dbFetchUtxoStateConsistency(tx)
@@ -200,7 +204,10 @@ func TestRebuildUtxoSet(t *testing.T) {
 	}))
 	interrupt = make(chan struct{})
 	chain.db = &rebuildInterruptDB{DB: db, interrupt: interrupt}
-	require.ErrorIs(t, chain.maybeRebuildUtxoSet(true, interrupt), errInterruptRequested)
+	require.ErrorIs(
+		t, chain.maybeRebuildUtxoSet(true, interrupt),
+		internal.ErrInterruptRequested,
+	)
 	countEntries := func() int {
 		t.Helper()
 		var count int
