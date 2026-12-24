@@ -87,7 +87,34 @@ func TestAmountCreation(t *testing.T) {
 			expected: 0,
 		},
 
+		{
+			name:     "minimum int64 satoshis",
+			amount:   math.MinInt64 / SatoshiPerBitcoin,
+			valid:    true,
+			expected: math.MinInt64,
+		},
+		{
+			name:     "just below positive limit",
+			amount:   math.Nextafter(0x1p63/SatoshiPerBitcoin, 0),
+			valid:    true,
+			expected: 1<<63 - 1024,
+		},
+
 		// Negative tests.
+		{
+			name:   "positive int64 overflow",
+			amount: 0x1p63 / SatoshiPerBitcoin,
+		},
+		{
+			name: "negative int64 overflow",
+			amount: math.Nextafter(
+				math.MinInt64/SatoshiPerBitcoin, math.Inf(-1),
+			),
+		},
+		{
+			name:   "overflow during scaling",
+			amount: math.MaxFloat64,
+		},
 		{
 			name:   "not-a-number",
 			amount: math.NaN(),

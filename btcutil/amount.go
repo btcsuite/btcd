@@ -61,27 +61,25 @@ func round(f float64) Amount {
 }
 
 // NewAmount creates an Amount from a floating point value representing
-// some value in bitcoin.  NewAmount errors if f is NaN or +-Infinity, but
-// does not check that the amount is within the total amount of bitcoin
-// producible as f may not refer to an amount at a single moment in time.
+// some value in bitcoin. NewAmount returns an error if the rounded number
+// of satoshis cannot be represented as an int64, including for NaN and
+// infinities. It does not enforce the total supply limit since f may refer
+// to amounts over multiple points in time.
 //
 // NewAmount is for specifically for converting BTC to Satoshi.
 // For creating a new Amount with an int64 value which denotes a quantity of Satoshi,
 // do a simple type conversion from type int64 to Amount.
 // See GoDoc for example: http://godoc.org/github.com/btcsuite/btcd/btcutil/v2#example-Amount
 func NewAmount(f float64) (Amount, error) {
-	// The amount is only considered invalid if it cannot be represented
-	// as an integer type.  This may happen if f is NaN or +-Infinity.
-	switch {
-	case math.IsNaN(f):
-		fallthrough
-	case math.IsInf(f, 1):
-		fallthrough
-	case math.IsInf(f, -1):
+	satoshis := f * SatoshiPerBitcoin
+
+	// Use an exclusive upper bound since float64(math.MaxInt64)
+	// rounds up to 2^63. Both bounds also reject infinities.
+	if math.IsNaN(satoshis) || satoshis < math.MinInt64 || satoshis >= 1<<63 {
 		return 0, errors.New("invalid bitcoin amount")
 	}
 
-	return round(f * SatoshiPerBitcoin), nil
+	return round(satoshis), nil
 }
 
 // ToUnit converts a monetary amount counted in bitcoin base units to a
