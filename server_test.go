@@ -538,42 +538,36 @@ func newTestCFilterServerPeer(t *testing.T, withCFIndex bool) (*server,
 	return s, sp, params.GenesisHash, sent
 }
 
-// TestCFilterHandlersNilCFIndex verifies that OnGetCFilters, OnGetCFHeaders,
-// and OnGetCFCheckpt do not panic when cfIndex is nil (--nocfilters), while
-// still serving valid responses when enabled.
+// TestCFilterHandlersNilCFIndex verifies that newPeerConfig only registers
+// the compact filter (getcf*) message handlers when a committed filter index
+// is enabled. With --nocfilters (cfIndex == nil) the handlers are left unset,
+// so the peer package ignores getcfilters, getcfheaders and getcfcheckpt
+// messages instead of invoking a handler that dereferences the nil cfIndex.
 func TestCFilterHandlersNilCFIndex(t *testing.T) {
-	// Negative regression: --nocfilters (cfIndex == nil) on a synced node.
-	sNil, spNil, genesisHashNil, recvNil := newTestCFilterServerPeer(
-		t, false,
-	)
-
-	require.NotPanics(t, func() {
-		spNil.OnGetCFilters(spNil.Peer, &wire.MsgGetCFilters{
-			FilterType:  wire.GCSFilterRegular,
-			StartHeight: 0,
-			StopHash:    *genesisHashNil,
-		})
-		spNil.OnGetCFHeaders(spNil.Peer, &wire.MsgGetCFHeaders{
-			FilterType:  wire.GCSFilterRegular,
-			StartHeight: 0,
-			StopHash:    *genesisHashNil,
-		})
-		spNil.OnGetCFCheckpt(spNil.Peer, &wire.MsgGetCFCheckpt{
-			FilterType: wire.GCSFilterRegular,
-			StopHash:   *genesisHashNil,
-		})
+	// newPeerConfig reads the global cfg, so provide a minimal one.
+	originalCfg := cfg
+	t.Cleanup(func() {
+		cfg = originalCfg
 	})
+	cfg = &config{}
 
-	require.Empty(t, sNil.cfCheckptCaches)
-	select {
-	case msg := <-recvNil:
-		t.Fatalf("unexpected message sent when cfIndex is nil: %T", msg)
-	case <-time.After(50 * time.Millisecond):
-	}
+	// Negative: --nocfilters (cfIndex == nil). The three compact filter
+	// handlers must not be registered on the peer config.
+	_, spNil, _, _ := newTestCFilterServerPeer(t, false)
 
-	// Positive control: when cfIndex is enabled, all three handlers send
-	// their respective compact filter responses.
+	cfgNil := newPeerConfig(spNil)
+	require.Nil(t, cfgNil.Listeners.OnGetCFilters)
+	require.Nil(t, cfgNil.Listeners.OnGetCFHeaders)
+	require.Nil(t, cfgNil.Listeners.OnGetCFCheckpt)
+
+	// Positive: with the filter index enabled the handlers are registered
+	// and serve their respective compact filter responses.
 	_, spOK, genesisHashOK, recvOK := newTestCFilterServerPeer(t, true)
+
+	cfgOK := newPeerConfig(spOK)
+	require.NotNil(t, cfgOK.Listeners.OnGetCFilters)
+	require.NotNil(t, cfgOK.Listeners.OnGetCFHeaders)
+	require.NotNil(t, cfgOK.Listeners.OnGetCFCheckpt)
 
 	spOK.OnGetCFilters(spOK.Peer, &wire.MsgGetCFilters{
 		FilterType:  wire.GCSFilterRegular,

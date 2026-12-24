@@ -997,9 +997,8 @@ func (sp *serverPeer) OnGetHeaders(_ *peer.Peer, msg *wire.MsgGetHeaders) {
 
 // OnGetCFilters is invoked when a peer receives a getcfilters bitcoin message.
 func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
-	// Ignore getcfilters requests if compact filters are disabled or if we
-	// are not in sync.
-	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfilters requests if not in sync.
+	if !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
@@ -1054,9 +1053,8 @@ func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
 
 // OnGetCFHeaders is invoked when a peer receives a getcfheader bitcoin message.
 func (sp *serverPeer) OnGetCFHeaders(_ *peer.Peer, msg *wire.MsgGetCFHeaders) {
-	// Ignore getcfheaders requests if compact filters are disabled or if we
-	// are not in sync.
-	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfilterheader requests if not in sync.
+	if !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
@@ -1173,9 +1171,8 @@ func (sp *serverPeer) OnGetCFHeaders(_ *peer.Peer, msg *wire.MsgGetCFHeaders) {
 
 // OnGetCFCheckpt is invoked when a peer receives a getcfcheckpt bitcoin message.
 func (sp *serverPeer) OnGetCFCheckpt(_ *peer.Peer, msg *wire.MsgGetCFCheckpt) {
-	// Ignore getcfcheckpt requests if compact filters are disabled or if we
-	// are not in sync.
-	if sp.server.cfIndex == nil || !sp.server.syncManager.IsCurrent() {
+	// Ignore getcfcheckpt requests if not in sync.
+	if !sp.server.syncManager.IsCurrent() {
 		return
 	}
 
@@ -2304,7 +2301,7 @@ func disconnectPeer(peerList map[int32]*serverPeer, compareFunc func(*serverPeer
 
 // newPeerConfig returns the configuration for the given serverPeer.
 func newPeerConfig(sp *serverPeer) *peer.Config {
-	return &peer.Config{
+	peerCfg := &peer.Config{
 		Listeners: peer.MessageListeners{
 			OnVersion:      sp.OnVersion,
 			OnVerAck:       sp.OnVerAck,
@@ -2316,9 +2313,6 @@ func newPeerConfig(sp *serverPeer) *peer.Config {
 			OnGetData:      sp.OnGetData,
 			OnGetBlocks:    sp.OnGetBlocks,
 			OnGetHeaders:   sp.OnGetHeaders,
-			OnGetCFilters:  sp.OnGetCFilters,
-			OnGetCFHeaders: sp.OnGetCFHeaders,
-			OnGetCFCheckpt: sp.OnGetCFCheckpt,
 			OnFeeFilter:    sp.OnFeeFilter,
 			OnFilterAdd:    sp.OnFilterAdd,
 			OnFilterClear:  sp.OnFilterClear,
@@ -2344,6 +2338,16 @@ func newPeerConfig(sp *serverPeer) *peer.Config {
 		DisableStallHandler: cfg.DisableStallHandler,
 		UsingV2Conn:         cfg.V2Transport,
 	}
+
+	// Only register the compact filter handlers when the cfindex is
+	// enabled; otherwise a getcf* message would dereference a nil cfIndex.
+	if sp.server.cfIndex != nil {
+		peerCfg.Listeners.OnGetCFilters = sp.OnGetCFilters
+		peerCfg.Listeners.OnGetCFHeaders = sp.OnGetCFHeaders
+		peerCfg.Listeners.OnGetCFCheckpt = sp.OnGetCFCheckpt
+	}
+
+	return peerCfg
 }
 
 // acquireInboundPeerAdmission reserves the source budgets for an inbound peer
