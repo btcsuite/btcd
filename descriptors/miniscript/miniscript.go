@@ -340,6 +340,14 @@ func ParseInsane(miniscript string, ctx Context) (*AST, error) {
 		return nil, err
 	}
 
+	return analyze(node, ctx)
+}
+
+// analyze runs every check and analysis pass of ParseInsane on a tree in the
+// shape createAST builds: wrapper letters still in the wrappers field of the
+// node they apply to, syntactic sugar not yet expanded, and the numeric
+// arguments still in their identifiers as decimal text.
+func analyze(node *AST, ctx Context) (*AST, error) {
 	// Reject expressions that nest too deeply before anything walks the
 	// tree recursively, since that is what a deeply nested expression would
 	// otherwise crash.
@@ -377,6 +385,7 @@ func ParseInsane(miniscript string, ctx Context) (*AST, error) {
 		computeTimelocks,
 	}
 	for _, transform := range transformers {
+		var err error
 		node, err = node.apply(transform)
 		if err != nil {
 			return nil, err
@@ -612,7 +621,8 @@ func (a *AST) isSaneSubexpression() error {
 // The keys are compared as the identifiers they are written as, which is all
 // there is to compare before ApplyVars substitutes the bytes. Two different
 // identifiers that resolve to the same key are caught by the check ApplyVars
-// runs on the substituted keys.
+// runs on the substituted keys. A decoded expression needs no ApplyVars, and
+// the decoder gives a key the same identifier wherever it appears.
 func (a *AST) checkDuplicateKeys() error {
 	if a.duplicateKeysAllowed {
 		return nil
@@ -934,7 +944,8 @@ func (a *AST) Clone() *AST {
 }
 
 // ApplyVars replaces key and hash values in the miniscript. It must be called
-// before running Script() or Satisfy().
+// on a parsed expression before running Script() or Satisfy(). A decoded one
+// carries its values already.
 //
 // The callback should return `nil, nil` if the variable is unknown. In this
 // case, the identifier itself will be parsed as the value (hex-encoded pubkey,
@@ -2188,8 +2199,9 @@ func computeScriptLen(node *AST) (*AST, error) {
 	return node, nil
 }
 
-// Script encodes the parsed expression in its script context. ApplyVars must
-// first supply concrete key/hash values. The returned bytes are caller-owned.
+// Script encodes the expression in its script context. ApplyVars must first
+// supply concrete key/hash values to a parsed expression, while a decoded one
+// carries them already. The returned bytes are caller-owned.
 func (a *AST) Script() ([]byte, error) {
 	b := txscript.NewScriptBuilder()
 	if err := buildScript(a, b, false); err != nil {

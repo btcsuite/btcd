@@ -199,9 +199,18 @@ func checkSemanticSpend(t *testing.T, model *semanticNode, a semanticAssets,
 	expression := model.expression()
 	node, err := Parse(expression, ctx)
 	require.NoError(t, err, expression)
+	checkSemanticNode(t, node, model.possible(a), a, ctx)
+}
+
+// checkSemanticNode is checkSemanticSpend for an expression that is parsed
+// already, given whether the facts allow the spend.
+func checkSemanticNode(t *testing.T, node *AST, want bool, a semanticAssets,
+	ctx Context) {
+
+	t.Helper()
+	expression := node.String()
 	policy, err := node.Lift()
 	require.NoError(t, err)
-	want := model.possible(a)
 	require.Equal(t, want, semanticPolicyTruth(t, policy, a), expression)
 	require.Equal(t, policy, policy.Normalize())
 
