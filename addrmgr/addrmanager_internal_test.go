@@ -198,6 +198,10 @@ func TestAddrManagerLoadPeersPreservesFilesOnLoadErrors(t *testing.T) {
 					t.Fatalf("expected malformed peers file to be removed, "+
 						"got err %v", err)
 				}
+				addrMgr.savePeers()
+				if _, err := os.Stat(addrMgr.peersFile); err != nil {
+					t.Fatalf("expected a fresh peers file after removing malformed input: %v", err)
+				}
 				return
 			}
 			if err != nil {
@@ -217,6 +221,16 @@ func TestAddrManagerLoadPeersPreservesFilesOnLoadErrors(t *testing.T) {
 			if !bytes.Equal(got, test.content) {
 				t.Fatalf("peers file changed: got %q, want %q", got,
 					test.content)
+			}
+
+			addrMgr.savePeers()
+			got, err = os.ReadFile(addrMgr.peersFile)
+			if err != nil {
+				t.Fatalf("failed to read peers file after save: %v", err)
+			}
+			if !bytes.Equal(got, test.content) {
+				t.Fatalf("peers file was overwritten after load failure: got %q, want %q",
+					got, test.content)
 			}
 		})
 	}

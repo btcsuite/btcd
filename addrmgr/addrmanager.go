@@ -31,23 +31,24 @@ import (
 // AddrManager provides a concurrency safe address manager for caching potential
 // peers on the bitcoin network.
 type AddrManager struct {
-	mtx            sync.RWMutex
-	peersFile      string
-	lookupFunc     func(string) ([]net.IP, error)
-	rand           *rand.Rand
-	key            [32]byte
-	addrIndex      map[string]*KnownAddress // address key to ka for all addrs.
-	addrNew        [newBucketCount]map[string]*KnownAddress
-	addrTried      [triedBucketCount]*list.List
-	started        int32
-	shutdown       int32
-	wg             sync.WaitGroup
-	quit           chan struct{}
-	nTried         int
-	nNew           int
-	lamtx          sync.Mutex
-	localAddresses map[string]*localAddress
-	version        int
+	mtx               sync.RWMutex
+	peersFile         string
+	peersFileReadOnly bool
+	lookupFunc        func(string) ([]net.IP, error)
+	rand              *rand.Rand
+	key               [32]byte
+	addrIndex         map[string]*KnownAddress // address key to ka for all addrs.
+	addrNew           [newBucketCount]map[string]*KnownAddress
+	addrTried         [triedBucketCount]*list.List
+	started           int32
+	shutdown          int32
+	wg                sync.WaitGroup
+	quit              chan struct{}
+	nTried            int
+	nNew              int
+	lamtx             sync.Mutex
+	localAddresses    map[string]*localAddress
+	version           int
 }
 
 type serializedKnownAddress struct {
@@ -368,6 +369,11 @@ out:
 func (a *AddrManager) savePeers() {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
+	if a.peersFileReadOnly {
+		log.Warnf("Skipping peers file save for unreadable or newer file %s",
+			a.peersFile)
+		return
+	}
 
 	// First we make a serialisable datastructure so we can encode it to
 	// json.
@@ -430,15 +436,19 @@ func (a *AddrManager) savePeers() {
 func (a *AddrManager) loadPeers() {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
+	a.peersFileReadOnly = false
 
 	err := a.deserializePeers(a.peersFile)
 	if err != nil {
 		log.Errorf("Failed to load peers file %s: %v", a.peersFile, err)
+		a.peersFileReadOnly = true
 		if errors.Is(err, errMalformedPeersFile) {
 			err = os.Remove(a.peersFile)
-			if err != nil {
+			if err != nil && !os.IsNotExist(err) {
 				log.Warnf("Failed to remove corrupt peers file %s: %v",
 					a.peersFile, err)
+			} else {
+				a.peersFileReadOnly = false
 			}
 		}
 		a.reset()
