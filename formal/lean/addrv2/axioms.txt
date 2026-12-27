@@ -1,0 +1,5 @@
+'AddrV2.swap_preserves' depends on axioms: [propext, Quot.sound]
+'AddrV2.shuffle_preserves' depends on axioms: [propext, Quot.sound]
+'AddrV2.sampled_distinct' depends on axioms: [propext, Quot.sound]
+'AddrV2.sample_size' depends on axioms: [propext, Quot.sound]
+'AddrV2.old_swap_loses_entry' depends on axioms: [propext, Quot.sound]

@@ -1,0 +1,13 @@
+name = "addrv2"
+version = "0.1.0"
+defaultTargets = ["vectors"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_exe]]
+name = "vectors"
+root = "Vectors"
