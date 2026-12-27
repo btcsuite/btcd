@@ -71,4 +71,8 @@ retract (
 // Temporary, until the changed modules in this repository are tagged.
 replace github.com/btcsuite/btcd/btcec/v2 => ./btcec
 
+replace github.com/btcsuite/btcd/btcutil/v2 => ./btcutil
+
 replace github.com/btcsuite/btcd/txscript/v2 => ./txscript
+
+replace github.com/btcsuite/btcd/wire/v2 => ./wire

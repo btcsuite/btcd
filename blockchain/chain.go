@@ -144,6 +144,14 @@ type BlockChain struct {
 	// It is protected by the chain lock.
 	utxoCache *utxoCache
 
+	// handoff is whether the state is being replaced.  See Handoff.  It is
+	// protected by the chain lock.
+	handoff bool
+
+	// handoffCoins is what the next handoff can go on from, until it
+	// starts.  It is protected by the chain lock.
+	handoffCoins *handoffCoins
+
 	// These fields are related to handling of orphan blocks.  They are
 	// protected by a combination of the chain lock and the orphan lock.
 	orphanLock   sync.RWMutex
@@ -1988,6 +1996,10 @@ func (b *BlockChain) InvalidateBlock(hash *chainhash.Hash) error {
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
+	if b.handoff {
+		return errHandoff
+	}
+
 	node := b.index.LookupNode(hash)
 	if node == nil {
 		// Return an error if the block doesn't exist.
@@ -2123,6 +2135,10 @@ func (b *BlockChain) InvalidateBlock(hash *chainhash.Hash) error {
 func (b *BlockChain) ReconsiderBlock(hash *chainhash.Hash) error {
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
+
+	if b.handoff {
+		return errHandoff
+	}
 
 	log.Infof("Reconsidering block_hash=%v", hash[:])
 
@@ -2307,6 +2323,12 @@ type Config struct {
 	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
 	// from retained best-chain blocks before optional indexes initialize.
 	RebuildUtxoSet bool
+
+	// ResumeHandoff keeps the part of the UTXO set that an interrupted
+	// Handoff has written.  If there is one, the chain accepts no blocks
+	// until NewHandoff goes on with it, or finds that it is of no use, and
+	// that handoff is done.  Otherwise the option has no effect.
+	ResumeHandoff bool
 }
 
 // New returns a BlockChain instance using the provided configuration details.
@@ -2398,9 +2420,22 @@ func New(config *Config) (*BlockChain, error) {
 	if err := b.verifyUnreachedCheckpointScripts(config.Interrupt); err != nil {
 		return nil, err
 	}
-	err := b.maybeRebuildUtxoSet(config.RebuildUtxoSet, config.Interrupt)
-	if err != nil {
-		return nil, err
+	if config.ResumeHandoff && !config.RebuildUtxoSet &&
+		config.IndexManager == nil && config.Prune == 0 {
+
+		coins, err := b.fetchHandoffCoins()
+		if err != nil {
+			return nil, err
+		}
+		b.handoff, b.handoffCoins = coins != nil, coins
+	}
+	if !b.handoff {
+		err := b.maybeRebuildUtxoSet(
+			config.RebuildUtxoSet, config.Interrupt,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Initialize and catch up all of the currently active optional indexes
@@ -2420,8 +2455,11 @@ func New(config *Config) (*BlockChain, error) {
 	// Make sure the utxo state is catched up if it was left in an inconsistent
 	// state.
 	bestNode := b.bestChain.Tip()
-	if err := b.InitConsistentState(bestNode, config.Interrupt); err != nil {
-		return nil, err
+	if !b.handoff {
+		err := b.InitConsistentState(bestNode, config.Interrupt)
+		if err != nil {
+			return nil, err
+		}
 	}
 	log.Infof("Chain state (height %d, hash %v, totaltx %d, work %v)",
 		bestNode.height, bestNode.hash, b.stateSnapshot.TotalTxns,

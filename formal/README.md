@@ -48,3 +48,48 @@ known on mainnet. The two coinbases that were overwritten there are left out by
 `BlockChain.OverwrittenCoinBases`. The proofs assume that transactions with the
 same ID have the same inputs, which holds as long as nobody finds a collision of
 the hash function.
+
+## `tla/handoff`: moving btcd to the synced state
+
+A TLA+ model of `blockchain/handoff.go`. Run `check.sh` as above.
+
+Block data, spend journals and coins go into btcd's database in many
+transactions. A crash loses the newest of them, at any moment. TLC checks that a
+node which has opened its database always has exactly the coins of its tip and
+the blocks up to it (`Sound`), and that it reaches the height of the handoff in
+the end, whether it starts the handoff again or connects the blocks one by one
+(`Complete`). The canaries leave out the mark on unfinished coins, write the
+block index early, write the hash of the UTXO set before the tip, don't wait for
+all data, let coins overtake the mark on their way to the disk, record coins
+before they are written, or keep that record while the coins are deleted. Each
+must fail.
+
+| Action | Go |
+| --- | --- |
+| `Flush` | `dbCache.flush` in `database/ffldb` |
+| `Clear`, `Open` | `New`, with `maybeRebuildUtxoSet` and `InitConsistentState` |
+| `Connect` | `ProcessBlock` |
+| `Start` | `NewHandoff` |
+| `Store` | `StoreBlock` and `PutSpent` |
+| `Mark`, `Load` | `LoadCoins` |
+| `Record`, `Continue` | `coinsStored`, and `New` with `ResumeHandoff` |
+| `StartBulk`, `LoadDirect` | `BulkLoad` in `database/ffldb` |
+| `Commit` | `Commit` |
+
+The model takes the synced coins to be right, which is what the other models and
+proofs are about, and it takes from the database that transactions are atomic and
+become durable in order, but for `BulkLoad`. `TestHandoffCrash` stops the Go code after chosen
+transactions and compares what follows with a chain that connected every block.
+
+These things are not in the model, only in tests:
+
+- In which file a block is stored, and pruning, which deletes whole files. An
+  unfinished handoff leaves blocks in any order. `TestHandoffPrune` checks that
+  the last 288 blocks stay, `TestHandoffReorgBack` the same for the branch that
+  a reorganization has left, and `TestHandoffPruneCrash` a crash after pruning.
+- `Abort`, and a second handoff to another height without a restart in between.
+  `TestHandoffPrune` and `TestHandoffOver` do both.
+- A handoff that is used after its end (`TestHandoffOver`).
+- Other calls that change the chain meanwhile: `InvalidateBlock`,
+  `ReconsiderBlock`, `ProcessBlock` and `FlushUtxoCache` must all fail, which
+  `TestHandoff` tries once.

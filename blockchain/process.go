@@ -153,6 +153,10 @@ func (b *BlockChain) ProcessBlock(block *btcutil.Block, flags BehaviorFlags) (bo
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
+	if b.handoff {
+		return false, false, errHandoff
+	}
+
 	blockHash := block.Hash()
 	log.Tracef("Processing block %v", blockHash)
 	if flags&BFFastAdd != 0 && !b.canFastAdd(blockHash) {
