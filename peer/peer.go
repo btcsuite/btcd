@@ -44,8 +44,8 @@ const (
 	// outputBufferSize is the number of elements the output channels use.
 	outputBufferSize = 50
 
-	// maxPendingMessages is the number of complete messages retained behind
-	// the message currently being written to a peer.
+	// maxPendingMessages bounds complete messages from enqueue through
+	// completion, including the message currently being written.
 	maxPendingMessages = outputBufferSize
 
 	// invTrickleSize is the maximum amount of inventory to send in a single
