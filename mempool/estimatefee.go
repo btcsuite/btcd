@@ -314,22 +314,40 @@ func (ef *FeeEstimator) RegisterBlock(block *btcutil.Block) error {
 		ef.bin[blocksToConfirm] = bin
 	}
 
-	// Go through the mempool for txs that have been in too long.
-	for hash, o := range ef.observed {
-		if o.mined == mining.UnminedHeight && height-o.observed >= estimateFeeDepth {
-			delete(ef.observed, hash)
+	// Add the dropped list to history before finding the samples still needed.
+	if ef.maxRollback != 0 {
+		if uint32(len(ef.dropped)) == ef.maxRollback {
+			ef.dropped = append(ef.dropped[1:], dropped)
+		} else {
+			ef.dropped = append(ef.dropped, dropped)
 		}
 	}
 
-	// Add dropped list to history.
-	if ef.maxRollback == 0 {
-		return nil
+	// Keep every sample needed by estimates, rollback and serialization.
+	retained := make(map[*observedTransaction]struct{})
+	for _, bin := range ef.bin {
+		for _, o := range bin {
+			retained[o] = struct{}{}
+		}
+	}
+	for _, block := range ef.dropped {
+		for _, o := range block.transactions {
+			retained[o] = struct{}{}
+		}
 	}
 
-	if uint32(len(ef.dropped)) == ef.maxRollback {
-		ef.dropped = append(ef.dropped[1:], dropped)
-	} else {
-		ef.dropped = append(ef.dropped, dropped)
+	// Retire mined samples after their last reference expires, and preserve
+	// the existing age limit for unmined observations.
+	for hash, o := range ef.observed {
+		if o.mined == mining.UnminedHeight {
+			if height-o.observed >= estimateFeeDepth {
+				delete(ef.observed, hash)
+			}
+			continue
+		}
+		if _, ok := retained[o]; !ok {
+			delete(ef.observed, hash)
+		}
 	}
 
 	return nil
