@@ -165,7 +165,7 @@ func TestCommitCrash(t *testing.T) {
 	disk := newCrashDisk()
 	ldb, err := leveldb.Open(disk, opts)
 	require.NoError(t, err)
-	cache := newDbCache(ldb, nil, defaultCacheSize, defaultFlushSecs)
+	cache := newDbCache(ldb, nil, nil, defaultCacheSize, defaultFlushSecs)
 
 	// states has the rows after each commit.
 	rng := rand.New(rand.NewPCG(2, 2))

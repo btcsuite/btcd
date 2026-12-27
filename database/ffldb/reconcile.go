@@ -59,7 +59,7 @@ func reconcileDB(pdb *db, create bool) (database.DB, error) {
 	}
 
 	// Load the current write cursor position from the metadata.
-	var curFileNum, curOffset uint32
+	var curFileNum, curOffset, dataFileNum, dataOffset uint32
 	err := pdb.View(func(tx database.Tx) error {
 		writeRow := tx.Metadata().Get(writeLocKeyName)
 		if writeRow == nil {
@@ -69,12 +69,36 @@ func reconcileDB(pdb *db, create bool) (database.DB, error) {
 
 		var err error
 		curFileNum, curOffset, err = deserializeWriteRow(writeRow)
+		if err != nil {
+			return err
+		}
+
+		// Without a row, no value got into the other files.
+		writeRow = tx.Metadata().Get(dataWriteLocKeyName)
+		if writeRow == nil {
+			return nil
+		}
+		dataFileNum, dataOffset, err = deserializeWriteRow(writeRow)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 
+	err = reconcileStore(pdb.store, curFileNum, curOffset)
+	if err != nil {
+		return nil, err
+	}
+	err = reconcileStore(pdb.data, dataFileNum, dataOffset)
+	if err != nil {
+		return nil, err
+	}
+
+	return pdb, nil
+}
+
+// reconcileStore makes flat files end where the metadata says that they do.
+func reconcileStore(store *blockStore, curFileNum, curOffset uint32) error {
 	// When the write cursor position found by scanning the block files on
 	// disk is AFTER the position the metadata believes to be true, truncate
 	// the files on disk to match the metadata.  This can be a fairly common
@@ -82,7 +106,7 @@ func reconcileDB(pdb *db, create bool) (database.DB, error) {
 	// the middle of being written.  Since the metadata isn't updated until
 	// after the block data is written, this is effectively just a rollback
 	// to the known good point before the unclean shutdown.
-	wc := pdb.store.writeCursor
+	wc := store.writeCursor
 	if wc.curFileNum > curFileNum || (wc.curFileNum == curFileNum &&
 		wc.curOffset > curOffset) {
 
@@ -90,7 +114,7 @@ func reconcileDB(pdb *db, create bool) (database.DB, error) {
 		log.Debugf("Metadata claims file %d, offset %d. Block data is "+
 			"at file %d, offset %d", curFileNum, curOffset,
 			wc.curFileNum, wc.curOffset)
-		pdb.store.handleRollback(curFileNum, curOffset)
+		store.handleRollback(curFileNum, curOffset)
 		log.Infof("Database sync complete")
 	}
 
@@ -110,8 +134,8 @@ func reconcileDB(pdb *db, create bool) (database.DB, error) {
 			"block data is at file %d, offset %d", curFileNum,
 			curOffset, wc.curFileNum, wc.curOffset)
 		log.Warnf("***Database corruption detected***: %v", str)
-		return nil, makeDbErr(database.ErrCorruption, str, nil)
+		return makeDbErr(database.ErrCorruption, str, nil)
 	}
 
-	return pdb, nil
+	return nil
 }

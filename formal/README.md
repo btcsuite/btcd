@@ -285,3 +285,25 @@ has more than 255 blocks only in memory. A rebuild from the blocks is one step.
 `TestCoinStoreModel` runs the Go code next to a chain without a store, with reorgs,
 kills and changes of the option at random, and `TestHandoffCoinStore` kills a
 handoff.
+
+## `tla/datafile`: large values in flat files
+
+A TLA+ model of what `database/ffldb` does with `PutInFile`, which `--spendfiles` uses.
+Its block files follow the same rules. Run `check.sh` as above.
+
+Values reach the disk on their own at any time, and for certain with a sync of their
+file. The metadata with the locations and the end of the files gets there in atomic
+batches. TLC checks that every location leads to its value (`Right`), and that the files
+end where the metadata says so (`Ends`), with commits, failed commits, deletions, pruning
+and two crashes. Each of the seven canaries leaves out one rule, and must fail.
+
+| Action | Go |
+| --- | --- |
+| `Put`, `Fail` | `transaction.writePendingAndCommit`, `blockStore.writeBlock` |
+| `Flush` | `dbCache.flush` |
+| `Prune`, `Remove` | `transaction.PruneFiles`, and the end of `writePendingAndCommit` |
+| `Open` | `reconcileStore` |
+
+A commit has one value here, and a value is written completely or not at all.
+`TestFileValuesCrash` runs the Go code with random transactions and cuts the files off
+at any byte that wasn't synced.

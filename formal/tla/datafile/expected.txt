@@ -1,0 +1,8 @@
+Main pass
+Canary_NoSyncFirst Right
+Canary_NoSyncOnRoll Right
+Canary_NoEndWithRows Right
+Canary_NoCut Ends
+Canary_NoUndo Ends
+Canary_NoLookAtRows Right
+Canary_NoFlushFirst Right
