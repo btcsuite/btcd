@@ -354,6 +354,32 @@ type outMsg struct {
 	msg      wire.Message
 	doneChan chan<- struct{}
 	encoding wire.MessageEncoding
+	doneFlag *uint32
+}
+
+// signalDone notifies the caller exactly once that the message is no longer
+// pending, whether it was sent or discarded during disconnect.
+func (m *outMsg) signalDone() {
+	if m.doneChan == nil || m.doneFlag == nil ||
+		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
+
+		return
+	}
+
+	m.doneChan <- struct{}{}
+}
+
+// signalDoneAsync releases a waiter without blocking the queueing caller.
+func (m *outMsg) signalDoneAsync() {
+	if m.doneChan == nil || m.doneFlag == nil ||
+		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
+
+		return
+	}
+
+	go func() {
+		m.doneChan <- struct{}{}
+	}()
 }
 
 // stallControlCmd represents the command of a stall control message.
@@ -1810,17 +1836,13 @@ out:
 	for e := pendingMsgs.Front(); e != nil; e = pendingMsgs.Front() {
 		val := pendingMsgs.Remove(e)
 		msg := val.(outMsg)
-		if msg.doneChan != nil {
-			msg.doneChan <- struct{}{}
-		}
+		msg.signalDone()
 	}
 cleanup:
 	for {
 		select {
 		case msg := <-p.outputQueue:
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 		case <-p.outputInvChan:
 			// Just drain channel
 		// sendDoneQueue is buffered so doesn't need draining.
@@ -1881,9 +1903,7 @@ out:
 					log.Errorf("Failed to send message to "+
 						"%s: %v", p, err)
 				}
-				if msg.doneChan != nil {
-					msg.doneChan <- struct{}{}
-				}
+				msg.signalDone()
 				continue
 			}
 
@@ -1893,9 +1913,7 @@ out:
 			// signal the send queue to the deliver the next queued
 			// message.
 			atomic.StoreInt64(&p.lastSend, time.Now().Unix())
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 			p.sendDoneQueue <- struct{}{}
 
 		case <-p.quit:
@@ -1912,9 +1930,7 @@ cleanup:
 	for {
 		select {
 		case msg := <-p.sendQueue:
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 			// no need to send on sendDoneQueue since queueHandler
 			// has been waited on and already exited.
 		default:
@@ -1966,15 +1982,29 @@ func (p *Peer) QueueMessageWithEncoding(msg wire.Message, doneChan chan<- struct
 	// Avoid risk of deadlock if goroutine already exited.  The goroutine
 	// we will be sending to hangs around until it knows for a fact that
 	// it is marked as disconnected and *then* it drains the channels.
+	queuedMsg := outMsg{msg: msg, encoding: encoding, doneChan: doneChan}
+	if doneChan != nil {
+		queuedMsg.doneFlag = new(uint32)
+	}
 	if !p.Connected() {
-		if doneChan != nil {
-			go func() {
-				doneChan <- struct{}{}
-			}()
-		}
+		queuedMsg.signalDoneAsync()
 		return
 	}
-	p.outputQueue <- outMsg{msg: msg, encoding: encoding, doneChan: doneChan}
+
+	select {
+	case p.outputQueue <- queuedMsg:
+		// Disconnect may race the send after queueHandler has drained the
+		// channel. Ensure waiters are released even if the message is left
+		// behind in that window.
+		select {
+		case <-p.quit:
+			queuedMsg.signalDoneAsync()
+		default:
+		}
+
+	case <-p.quit:
+		queuedMsg.signalDoneAsync()
+	}
 }
 
 // QueueInventory adds the passed inventory to the inventory send queue which
@@ -1996,7 +2026,10 @@ func (p *Peer) QueueInventory(invVect *wire.InvVect) {
 		return
 	}
 
-	p.outputInvChan <- invVect
+	select {
+	case p.outputInvChan <- invVect:
+	case <-p.quit:
+	}
 }
 
 // Connected returns whether or not the peer is currently connected.
