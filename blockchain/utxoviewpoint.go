@@ -668,9 +668,25 @@ func (b *BlockChain) FetchUtxoView(tx *btcutil.Tx) (*UtxoViewpoint, error) {
 	// Request the utxos from the point of view of the end of the main
 	// chain.
 	view := NewUtxoViewpoint()
-	b.chainLock.Lock()
-	err := view.fetchUtxosFromCache(b.utxoCache, needed)
-	b.chainLock.Unlock()
+	b.chainLock.RLock()
+	defer b.chainLock.RUnlock()
+	err := b.db.View(func(dbTx database.Tx) error {
+		bucket := dbTx.Metadata().Bucket(utxoSetBucketName)
+		for _, outpoint := range needed {
+			entry, cached := b.utxoCache.cachedEntries.get(outpoint)
+			if !cached {
+				var err error
+				entry, err = dbFetchUtxoEntry(dbTx, bucket, outpoint)
+				if err != nil {
+					return err
+				}
+			}
+
+			// What is read for a caller stays in this view.
+			view.entries[outpoint] = entry.Clone()
+		}
+		return nil
+	})
 	return view, err
 }
 
@@ -689,7 +705,7 @@ func (b *BlockChain) FetchUtxoEntry(outpoint wire.OutPoint) (*UtxoEntry, error) 
 	defer b.chainLock.RUnlock()
 
 	if entry, ok := b.utxoCache.cachedEntries.get(outpoint); ok {
-		return entry, nil
+		return entry.Clone(), nil
 	}
 
 	// Inventory lookups can be chosen by a remote peer. Read uncached

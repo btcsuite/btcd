@@ -82,7 +82,7 @@ func TestMapSliceBudgetExhaustion(t *testing.T) {
 }
 
 // TestConcurrentUtxoFetchAccounting checks that concurrent public reads of
-// on-disk outputs do not race while filling the cache and its byte count.
+// on-disk outputs do not race or populate the shared cache.
 func TestConcurrentUtxoFetchAccounting(t *testing.T) {
 	chain, _, tearDown := utxoCacheTestChain(t.Name())
 	t.Cleanup(tearDown)
@@ -127,5 +127,5 @@ func TestConcurrentUtxoFetchAccounting(t *testing.T) {
 	for err := range results {
 		require.NoError(t, err)
 	}
-	require.Equal(t, count, chain.utxoCache.cachedEntries.length())
+	require.Zero(t, chain.utxoCache.cachedEntries.length())
 }
