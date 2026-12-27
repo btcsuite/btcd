@@ -241,6 +241,11 @@ type Engine struct {
 	hashCache      *TxSigHashes
 	prevOutFetcher PrevOutputFetcher
 
+	// schnorrBatch, when set, receives the BIP-340 checks of taproot key
+	// spends and tapscript signatures instead of having them verified
+	// during execution; see DeferSchnorrChecks.
+	schnorrBatch *SchnorrBatch
+
 	// The following fields handle keeping track of the current execution state
 	// of the engine.
 	//
@@ -698,9 +703,10 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// removing the annex), we'll do normal taproot
 			// keyspend validation.
 			rawSig := witness[0]
-			err := VerifyTaprootKeySpend(
+			err := verifyTaprootKeySpend(
 				vm.witnessProgram, rawSig, &vm.tx, vm.txIdx,
 				vm.prevOutFetcher, vm.hashCache, vm.sigCache,
+				vm.schnorrBatch,
 			)
 			if err != nil {
 				// TODO(roasbeef): proper error

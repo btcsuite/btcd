@@ -61,6 +61,18 @@ func VerifyTaprootKeySpend(witnessProgram []byte, rawSig []byte, tx *wire.MsgTx,
 	inputIndex int, prevOuts PrevOutputFetcher, hashCache *TxSigHashes,
 	sigCache *SigCache) error {
 
+	return verifyTaprootKeySpend(
+		witnessProgram, rawSig, tx, inputIndex, prevOuts, hashCache,
+		sigCache, nil,
+	)
+}
+
+// verifyTaprootKeySpend is VerifyTaprootKeySpend with an optional batch that
+// receives the signature check instead of verifying it here.
+func verifyTaprootKeySpend(witnessProgram []byte, rawSig []byte,
+	tx *wire.MsgTx, inputIndex int, prevOuts PrevOutputFetcher,
+	hashCache *TxSigHashes, sigCache *SigCache, batch *SchnorrBatch) error {
+
 	// First, we'll need to extract the public key from the witness
 	// program.
 	rawKey := witnessProgram
@@ -83,6 +95,7 @@ func VerifyTaprootKeySpend(witnessProgram []byte, rawSig []byte, tx *wire.MsgTx,
 	if err != nil {
 		return err
 	}
+	keySpendVerifier.batch = batch
 
 	result := keySpendVerifier.Verify()
 	if result.sigValid {
@@ -246,7 +259,23 @@ func ComputeTaprootOutputKey(pubKey *btcec.PublicKey,
 
 	// This routine only operates on x-only public keys where the public
 	// key always has an even y coordinate, so we'll re-parse it as such.
-	internalKey, _ := schnorr.ParsePubKey(schnorr.SerializePubKey(pubKey))
+	// A valid key that already has an even y is its own x-only form,
+	// which saves the square root of re-parsing it. Any other key, such as
+	// one not on the curve or one built from field values that are not
+	// normalized, is re-parsed from its serialized x coordinate as before.
+	var pj btcec.JacobianPoint
+	pubKey.AsJacobian(&pj)
+	pj.X.Normalize()
+	pj.Y.Normalize()
+	internalKey := btcec.NewPublicKey(&pj.X, &pj.Y)
+	if pj.Y.IsOdd() || !internalKey.IsOnCurve() || !bytes.Equal(
+		schnorr.SerializePubKey(pubKey),
+		schnorr.SerializePubKey(internalKey),
+	) {
+		internalKey, _ = schnorr.ParsePubKey(
+			schnorr.SerializePubKey(pubKey),
+		)
+	}
 
 	// First, we'll compute the tap tweak hash that commits to the internal
 	// key and the merkle script root.
@@ -260,6 +289,15 @@ func ComputeTaprootOutputKey(pubKey *btcec.PublicKey,
 	// N.
 	var tweakScalar btcec.ModNScalar
 	tweakScalar.SetBytes((*[32]byte)(tapTweakHash))
+
+	// taprootKey = internalKey + tapTweak*G. The fast path only fails when
+	// the sum is the point at infinity, which the reference code below
+	// turns into the key it has always returned for that case.
+	if taprootKey, ok := btcec.TweakAddPubKey(
+		internalKey, &tweakScalar,
+	); ok {
+		return taprootKey
+	}
 
 	// Next, we'll need to convert the internal key to jacobian coordinates
 	// as the routines we need only operate on this type.
