@@ -265,6 +265,31 @@ func CalcBlockSubsidy(height int32, chainParams *chaincfg.Params) int64 {
 	return baseSubsidy >> uint(height/chainParams.SubsidyReductionInterval)
 }
 
+// hasDuplicateInputs returns whether two inputs spend the same output.
+func hasDuplicateInputs(tx *wire.MsgTx) bool {
+	// Most transactions have so few inputs that it takes less time to compare
+	// all of them than to make a map.
+	const few = 16
+	if len(tx.TxIn) <= few {
+		for i, a := range tx.TxIn {
+			for _, b := range tx.TxIn[:i] {
+				if a.PreviousOutPoint == b.PreviousOutPoint {
+					return true
+				}
+			}
+		}
+
+		return false
+	}
+
+	seen := make(map[wire.OutPoint]struct{}, len(tx.TxIn))
+	for _, txIn := range tx.TxIn {
+		seen[txIn.PreviousOutPoint] = struct{}{}
+	}
+
+	return len(seen) < len(tx.TxIn)
+}
+
 // CheckTransactionSanity performs some preliminary checks on a transaction to
 // ensure it is sane.  These checks are context free.
 func CheckTransactionSanity(tx *btcutil.Tx) error {
@@ -329,13 +354,9 @@ func CheckTransactionSanity(tx *btcutil.Tx) error {
 	}
 
 	// Check for duplicate transaction inputs.
-	existingTxOut := make(map[wire.OutPoint]struct{})
-	for _, txIn := range msgTx.TxIn {
-		if _, exists := existingTxOut[txIn.PreviousOutPoint]; exists {
-			return ruleError(ErrDuplicateTxInputs, "transaction "+
-				"contains duplicate inputs")
-		}
-		existingTxOut[txIn.PreviousOutPoint] = struct{}{}
+	if hasDuplicateInputs(msgTx) {
+		return ruleError(ErrDuplicateTxInputs, "transaction "+
+			"contains duplicate inputs")
 	}
 
 	// Coinbase script length must be between min and max length.
@@ -1036,22 +1057,28 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 		return 0, nil
 	}
 
+	// Ensure the referenced input transactions are available.
+	coins, err := utxoView.inputCoins(tx)
+	if err != nil {
+		return 0, err
+	}
+
+	return checkInputCoins(tx, txHeight, coins, chainParams)
+}
+
+// checkInputCoins does the checks of CheckTransactionInputs for a transaction that is
+// not a coinbase, given the coins of its inputs.
+func checkInputCoins(tx *btcutil.Tx, txHeight int32, coins []SpentTxOut,
+	chainParams *chaincfg.Params) (int64, error) {
+
 	var totalSatoshiIn int64
 	for txInIndex, txIn := range tx.MsgTx().TxIn {
-		// Ensure the referenced input transaction is available.
-		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
-		if utxo == nil || utxo.IsSpent() {
-			str := fmt.Sprintf("output %v referenced from "+
-				"transaction %s:%d either does not exist or "+
-				"has already been spent", txIn.PreviousOutPoint,
-				tx.Hash(), txInIndex)
-			return 0, ruleError(ErrMissingTxOut, str)
-		}
+		coin := &coins[txInIndex]
 
 		// Ensure the transaction is not spending coins which have not
 		// yet reached the required coinbase maturity.
-		if utxo.IsCoinBase() {
-			originHeight := utxo.BlockHeight()
+		if coin.IsCoinBase {
+			originHeight := coin.Height
 			blocksSincePrev := txHeight - originHeight
 			coinbaseMaturity := int32(chainParams.CoinbaseMaturity)
 			if blocksSincePrev < coinbaseMaturity {
@@ -1071,7 +1098,7 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 		// a transaction are in a unit value known as a satoshi.  One
 		// bitcoin is a quantity of satoshi as defined by the
 		// SatoshiPerBitcoin constant.
-		originTxSatoshi := utxo.Amount()
+		originTxSatoshi := coin.Amount
 		if originTxSatoshi < 0 {
 			str := fmt.Sprintf("transaction output has negative "+
 				"value of %v", btcutil.Amount(originTxSatoshi))
