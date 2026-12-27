@@ -150,15 +150,18 @@ func main() {
 
 	// Setup chain.  Ignore notifications since they aren't needed for this
 	// util.
+	// Without --coinstore the store is used if the database records that.
 	var coinDir string
+	defaultCoinDir := filepath.Join(cfg.DataDir, "coins")
 	if cfg.CoinStore {
-		coinDir = filepath.Join(cfg.DataDir, "coins")
+		coinDir = defaultCoinDir
 	}
 	chain, err := blockchain.New(&blockchain.Config{
-		DB:          db,
-		ChainParams: activeNetParams,
-		TimeSource:  blockchain.NewMedianTime(),
-		CoinDir:     coinDir,
+		DB:             db,
+		ChainParams:    activeNetParams,
+		TimeSource:     blockchain.NewMedianTime(),
+		CoinDir:        coinDir,
+		DefaultCoinDir: defaultCoinDir,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize chain: %v\n", err)

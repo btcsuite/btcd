@@ -59,6 +59,10 @@ type Config struct {
 	// blockchain.Config. If it is empty, the coins go to the DB.
 	CoinDir string
 
+	// DefaultCoinDir and CoinStoreForNew are as in blockchain.Config.
+	DefaultCoinDir  string
+	CoinStoreForNew bool
+
 	// SpendFiles, NoSpendFiles and SpendFilesForNew say where the spent outputs
 	// of each block are kept, as in blockchain.Config.
 	SpendFiles, NoSpendFiles, SpendFilesForNew bool
@@ -577,7 +581,8 @@ func openHeaders(opts *Config) (*headerChain, error) {
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: db, ChainParams: opts.Params, Checkpoints: opts.Checkpoints,
 		TimeSource: blockchain.NewMedianTime(), ResumeHandoff: true,
-		CoinDir: opts.CoinDir, SpendFiles: opts.SpendFiles,
+		CoinDir: opts.CoinDir, DefaultCoinDir: opts.DefaultCoinDir,
+		CoinStoreForNew: opts.CoinStoreForNew, SpendFiles: opts.SpendFiles,
 		NoSpendFiles: opts.NoSpendFiles, SpendFilesForNew: opts.SpendFilesForNew,
 	})
 	if err != nil {
