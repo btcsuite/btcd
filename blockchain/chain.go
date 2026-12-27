@@ -644,13 +644,12 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 		if b.pruneTarget != 0 {
 			// When the total block size is under the prune target, prune blocks is
 			// a no-op and the deleted hashes are nil.
-			retainHeight := node.height - (minPruneBlocksToKeep - 1)
-			if retainHeight < 0 {
-				retainHeight = 0
-			}
-			retainNode := node.Ancestor(retainHeight)
-			deletedHashes, err := dbTx.PruneBlocks(
-				b.pruneTarget, &retainNode.hash)
+			//
+			// Blocks on other branches stay too, since the chain may return
+			// to them.
+			retain := b.index.recentHashes(
+				node.height - (minPruneBlocksToKeep - 1))
+			deletedHashes, err := dbTx.PruneBlocks(b.pruneTarget, retain)
 			if err != nil {
 				return err
 			}
