@@ -130,6 +130,7 @@ type config struct {
 	BlockPrioritySize    uint32        `long:"blockprioritysize" description:"Size in bytes for high-priority/low-fee transactions when creating a block"`
 	BlocksOnly           bool          `long:"blocksonly" description:"Do not accept transactions from remote peers."`
 	IndexStore           bool          `long:"indexstore" description:"Keep the transaction and address indexes in a store of their own instead of the block database, which takes much less space. It is built during the first sync, or at the first start"`
+	FilterStore          bool          `long:"filterstore" description:"Keep the compact filters in files of their own instead of the block database, which writes less and serves them faster. Can't be combined with prune"`
 	CoinStore            bool          `long:"coinstore" description:"Keep the UTXO set in a store of its own instead of the block database. The first start copies the set there"`
 	ConfigFile           string        `short:"C" long:"configfile" description:"Path to configuration file"`
 	ConnectPeers         []string      `long:"connect" description:"Connect only to the specified peers at startup"`
@@ -1213,6 +1214,14 @@ func loadConfig() (*config, []string, error) {
 
 	if cfg.Prune != 0 && cfg.TxIndex {
 		err := fmt.Errorf("%s: the --prune and --txindex options may "+
+			"not be activated at the same time", funcName)
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, usageMessage)
+		return nil, nil, err
+	}
+
+	if cfg.Prune != 0 && cfg.FilterStore {
+		err := fmt.Errorf("%s: the --prune and --filterstore options may "+
 			"not be activated at the same time", funcName)
 		fmt.Fprintln(os.Stderr, err)
 		fmt.Fprintln(os.Stderr, usageMessage)

@@ -313,6 +313,10 @@ type server struct {
 	// otherwise.
 	storeIndex *indexers.StoreIndex
 
+	// filterIndex has the filters of cfIndex if --filterstore is set, and is
+	// nil otherwise.
+	filterIndex *indexers.FilterIndex
+
 	// The fee estimator keeps track of how long transactions are left in
 	// the mempool before they are mined into blocks.
 	feeEstimator *mempool.FeeEstimator
@@ -3180,14 +3184,28 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 	}
 	if !cfg.NoCFilters {
 		indxLog.Info("Committed filter index is enabled")
-		s.cfIndex = indexers.NewCfIndex(db, chainParams)
-		indexes = append(indexes, s.cfIndex)
+		if !cfg.FilterStore {
+			s.cfIndex = indexers.NewCfIndex(db, chainParams)
+			indexes = append(indexes, s.cfIndex)
+		}
 	}
 
 	// Create an index manager if any of the optional indexes are enabled.
 	var indexManager blockchain.IndexManager
 	if len(indexes) > 0 {
 		indexManager = indexers.NewManager(db, indexes)
+	}
+	if !cfg.NoCFilters && cfg.FilterStore {
+		s.filterIndex = indexers.NewFilterIndex(
+			filterDir(), db, chainParams, indexManager,
+		)
+		s.cfIndex = indexers.NewStoreCfIndex(s.filterIndex)
+		indexManager = s.filterIndex
+		defer func() {
+			if err != nil {
+				_ = s.filterIndex.Close()
+			}
+		}()
 	}
 	if cfg.TxIndex && cfg.IndexStore {
 		s.storeIndex = indexers.NewStoreIndex(

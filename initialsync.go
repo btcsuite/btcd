@@ -145,7 +145,22 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.Memory = memory
 	opts.CoinDir, opts.BadBlockDir = coinDir(), cfg.LogDir
 	opts.PruneTarget = cfg.Prune * 1024 * 1024
-	if !cfg.NoCFilters {
+	switch {
+	case cfg.NoCFilters:
+
+	case cfg.FilterStore:
+		index := indexers.NewFilterIndex(
+			filterDir(), db, opts.Params, nil,
+		)
+		defer func() {
+			if err := index.Close(); err != nil {
+				syncLog.Errorf("Unable to close the filter "+
+					"store: %v", err)
+			}
+		}()
+		opts.Indexes = append(opts.Indexes, index)
+
+	default:
 		opts.Indexes = append(opts.Indexes, indexers.NewCfIndex(
 			db, opts.Params,
 		))

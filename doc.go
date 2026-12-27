@@ -75,6 +75,10 @@ Application Options:
 	                            database on start up and then exits.
 	    --externalip=           Add an ip to the list of local addresses we claim
 	                            to listen on to peers
+	    --filterstore           Keep the compact filters in files of their own
+	                            instead of the block database, which writes less
+	                            and serves them faster. Can't be combined with
+	                            prune
 	    --generate              Generate (mine) bitcoins using the CPU
 	    --limitfreerelay=       Limit relay of transactions with no transaction
 	                            fee to the given amount in thousands of bytes per

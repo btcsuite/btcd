@@ -36,6 +36,10 @@ const (
 	// indexDirName is the directory below the data directory for the store
 	// of the transaction and address indexes.
 	indexDirName = "txindex"
+
+	// filterDirName is the directory below the data directory for the store
+	// of the compact filters, if --filterstore is set.
+	filterDirName = "cfilters"
 )
 
 var (
@@ -185,6 +189,10 @@ func btcdMain(serverChan chan<- *server) error {
 		return nil
 	}
 	if cfg.DropCfIndex {
+		if err := indexers.DropFilterIndex(filterDir()); err != nil {
+			btcdLog.Errorf("%v", err)
+			return err
+		}
 		if err := indexers.DropCfIndex(db, interrupt); err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
@@ -299,6 +307,12 @@ func btcdMain(serverChan chan<- *server) error {
 			"deleted", dir)
 	}
 
+	if dir := filterDir(); !cfg.FilterStore && fileExists(dir) {
+		btcdLog.Warnf("The filter store in %s is not used without "+
+			"--filterstore. If it isn't needed any more, it can be "+
+			"deleted", dir)
+	}
+
 	// Do most of the initial sync before anything else needs the chain.
 	defer initialRPC.stop()
 	if err := runFastSync(db, initialRPC, interrupt); err != nil {
@@ -331,6 +345,12 @@ func btcdMain(serverChan chan<- *server) error {
 					"store: %v", err)
 			}
 		}
+		if server.filterIndex != nil {
+			if err := server.filterIndex.Close(); err != nil {
+				btcdLog.Errorf("Unable to close the filter "+
+					"store: %v", err)
+			}
+		}
 		srvrLog.Infof("Server shutdown complete")
 	}()
 	server.Start()
@@ -357,6 +377,9 @@ func coinDir() string {
 
 // indexDir returns the directory of the index store.
 func indexDir() string { return filepath.Join(cfg.DataDir, indexDirName) }
+
+// filterDir returns the directory of the filter store.
+func filterDir() string { return filepath.Join(cfg.DataDir, filterDirName) }
 
 // removeRegressionDB removes the existing regression test database if running
 // in regression test mode and it already exists.
