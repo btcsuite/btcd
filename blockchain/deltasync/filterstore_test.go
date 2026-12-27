@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/blockchain"
+	"github.com/btcsuite/btcd/blockchain/filterstore"
 	"github.com/btcsuite/btcd/blockchain/indexers"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -250,4 +251,51 @@ func TestFilterStoreMoves(t *testing.T) {
 	back.loadIndexed(t)
 	requireSameFilters(t, cfIndex(want), cfIndex(back), main, fork)
 	require.Equal(t, databaseFilters(t, want), databaseFilters(t, back))
+}
+
+// TestCheckFilterStore checks that the tool finds a wrong filter in a store that is
+// otherwise in order.
+func TestCheckFilterStore(t *testing.T) {
+	rng := rand.New(rand.NewPCG(19, 20))
+	main := (&branch{rng: rng}).mine(120)
+	n, index := openFiltered(t, filepath.Join(t.TempDir(), "db"))
+	n.process(t, main.blocks)
+	require.NoError(t, index.Close())
+	dir := filepath.Join(filepath.Dir(n.path), "filters")
+	sum, err := indexers.CheckFilterStore(n.db, dir, 1000, 3, 1)
+	require.NoError(t, err)
+	require.Equal(t, 121, sum.Built)
+	require.Len(t, sum.Headers, 121)
+	require.NotZero(t, sum.Bytes)
+
+	// The filter of block 100 is that of the block before.
+	store, err := filterstore.Open(dir)
+	require.NoError(t, err)
+	hashes := []chainhash.Hash{*chaincfg.RegressionNetParams.GenesisHash}
+	for _, block := range main.blocks {
+		hashes = append(hashes, block.BlockHash())
+	}
+	_, err = store.Settle(func(height int32) (chainhash.Hash, bool) {
+		if int(height) >= len(hashes) {
+			return chainhash.Hash{}, false
+		}
+
+		return hashes[height], true
+	})
+	require.NoError(t, err)
+	filters := make([][]byte, len(hashes))
+	for i := range hashes {
+		filters[i], err = store.Filter(int32(i), &hashes[i])
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.Truncate(100))
+	filters[100] = filters[99]
+	for i := 100; i < len(hashes); i++ {
+		require.NoError(t, store.Connect(&hashes[i], filters[i]))
+	}
+	require.NoError(t, store.Close())
+	_, err = indexers.CheckFilterStore(n.db, dir, 1000, 3, 1)
+	require.ErrorContains(t, err, "at height 100 is wrong")
+	_, err = indexers.CheckFilterStore(n.db, dir, 0, 3, 1)
+	require.NoError(t, err)
 }
