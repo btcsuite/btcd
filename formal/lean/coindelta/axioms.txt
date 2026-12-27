@@ -1,0 +1,17 @@
+'CoinDelta.eval_run' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.unsound_without_uniqueness' depends on axioms: [propext]
+'CoinDelta.runAll_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.delta_decides' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.ledger_order' depends on axioms: [propext, Quot.sound]
+'CoinDelta.early' depends on axioms: [propext, Quot.sound]
+'CoinDelta.no_overdraft' depends on axioms: [propext, Quot.sound]
+'CoinDelta.ids_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.accepted_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.check_unique' depends on axioms: [propext, Quot.sound]
+'CoinDelta.skip_overwritten' does not depend on any axioms
+'CoinDelta.skip_needs_unspent' does not depend on any axioms
+'CoinDelta.resume_decides' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.resume_matches' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.stale' depends on axioms: [propext, Classical.choice, Quot.sound]
