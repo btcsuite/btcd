@@ -7,7 +7,6 @@ package blockchain
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"math"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -65,10 +64,7 @@ func HashMerkleBranches(left, right *chainhash.Hash) chainhash.Hash {
 	copy(hash[:chainhash.HashSize], left[:])
 	copy(hash[chainhash.HashSize:], right[:])
 
-	return chainhash.DoubleHashRaw(func(w io.Writer) error {
-		_, err := w.Write(hash[:])
-		return err
-	})
+	return chainhash.DoubleHashH(hash[:])
 }
 
 // BuildMerkleTreeStore creates a merkle tree from a slice of transactions,
