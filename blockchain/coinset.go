@@ -29,6 +29,35 @@ const (
 	hashScanBatch = 4096
 )
 
+// coinStoreKeyName is set in a database that was made with Config.CoinStoreForNew,
+// so that it uses the coin store without any option.
+var coinStoreKeyName = []byte("coinstoredefault")
+
+// CoinStoreByDefault returns whether a database records that its UTXO set is in a
+// coin store. See Config.CoinStoreForNew.
+func CoinStoreByDefault(db database.DB) (bool, error) {
+	var recorded bool
+	err := db.View(func(dbTx database.Tx) error {
+		recorded = dbTx.Metadata().Get(coinStoreKeyName) != nil
+		return nil
+	})
+
+	return recorded, err
+}
+
+// coinDir returns the directory of the coin store to use, or an empty string.
+func (b *BlockChain) coinDir(config *Config) (string, error) {
+	if config.CoinDir != "" || config.DefaultCoinDir == "" {
+		return config.CoinDir, nil
+	}
+	recorded, err := CoinStoreByDefault(b.db)
+	if err != nil || !recorded {
+		return "", err
+	}
+
+	return config.DefaultCoinDir, nil
+}
+
 // coinSet keeps the coins of a chain in a coinstore.Store instead of the
 // database.
 //

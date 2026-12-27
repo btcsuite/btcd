@@ -51,8 +51,9 @@ Application Options:
 	                            50000)
 	    --blocksonly            Do not accept transactions from remote peers.
 	    --coinstore             Keep the UTXO set in a store of its own instead
-	                            of the block database. The first start copies
-	                            the set there
+	                            of the block database. A new database does this
+	                            without the option, except on Windows. The
+	                            first start of another one copies the set there
 	-C, --configfile=           Path to configuration file
 	    --connect=              Connect only to the specified peers at startup
 	    --cpuprofile=           Write CPU profile to the specified file
@@ -103,6 +104,11 @@ Application Options:
 	    --minrelaytxfee=        The minimum transaction fee in BTC/kB to be
 	                            considered a non-zero fee. (default: 1e-05)
 	    --nobanning             Disable banning of misbehaving peers
+	    --nocoinstore           Keep the UTXO set in the block database, as older
+	                            versions of btcd do. On a database that has
+	                            used the coin store, btcd then connects all the
+	                            blocks again that the set in the database lacks,
+	                            which can take days
 	    --nocfilters            Disable committed filtering (CF) support
 	    --nocheckpoints         Disable built-in checkpoints.  Don't do this
 	                            unless you know what you're doing.

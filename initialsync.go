@@ -144,6 +144,8 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.Bury, opts.AssumeValid = fastSyncBury, cfg.assumeValid
 	opts.Memory = memory
 	opts.CoinDir, opts.BadBlockDir = coinDir(), cfg.LogDir
+	opts.DefaultCoinDir = defaultCoinDir(runtime.GOOS)
+	opts.CoinStoreForNew = opts.DefaultCoinDir != ""
 	opts.PruneTarget = cfg.Prune * 1024 * 1024
 	opts.SpendFiles, opts.NoSpendFiles = cfg.SpendFiles, cfg.NoSpendFiles
 	opts.SpendFilesForNew = true

@@ -17,6 +17,7 @@ import (
 	"runtime/trace"
 	"time"
 
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/blockchain/indexers"
 	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/limits"
@@ -293,12 +294,9 @@ func btcdMain(serverChan chan<- *server) error {
 	// drop unveil and tty
 	pledgex("stdio rpath wpath cpath flock dns inet")
 
-	if dir := filepath.Join(cfg.DataDir, coinDirName); !cfg.CoinStore &&
-		fileExists(dir) {
-
-		btcdLog.Warnf("The coin store in %s is not used without "+
-			"--coinstore. If it isn't needed any more, it can be "+
-			"deleted", dir)
+	if err := warnUnusedCoinStore(db); err != nil {
+		btcdLog.Errorf("%v", err)
+		return err
 	}
 
 	if dir := indexDir(); !cfg.IndexStore && fileExists(dir) {
@@ -373,6 +371,33 @@ func coinDir() string {
 	}
 
 	return filepath.Join(cfg.DataDir, coinDirName)
+}
+
+// defaultCoinDir returns where the coin store is for a database that uses it
+// without --coinstore, or an empty string if none may.
+func defaultCoinDir(goos string) string {
+	if cfg.NoCoinStore || goos == "windows" {
+		return ""
+	}
+
+	return filepath.Join(cfg.DataDir, coinDirName)
+}
+
+// warnUnusedCoinStore says so if there is a coin store that this start leaves
+// alone.
+func warnUnusedCoinStore(db database.DB) error {
+	dir := filepath.Join(cfg.DataDir, coinDirName)
+	if cfg.CoinStore || !fileExists(dir) {
+		return nil
+	}
+	recorded, err := blockchain.CoinStoreByDefault(db)
+	if err != nil || recorded && defaultCoinDir(runtime.GOOS) != "" {
+		return err
+	}
+	btcdLog.Warnf("The coin store in %s is not used. If it isn't needed any "+
+		"more, it can be deleted", dir)
+
+	return nil
 }
 
 // indexDir returns the directory of the index store.

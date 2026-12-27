@@ -131,7 +131,8 @@ type config struct {
 	BlocksOnly           bool          `long:"blocksonly" description:"Do not accept transactions from remote peers."`
 	IndexStore           bool          `long:"indexstore" description:"Keep the transaction and address indexes in a store of their own instead of the block database, which takes much less space. It is built during the first sync, or at the first start"`
 	FilterStore          bool          `long:"filterstore" description:"Keep the compact filters in files of their own instead of the block database, which writes less and serves them faster. Can't be combined with prune"`
-	CoinStore            bool          `long:"coinstore" description:"Keep the UTXO set in a store of its own instead of the block database. The first start copies the set there"`
+	CoinStore            bool          `long:"coinstore" description:"Keep the UTXO set in a store of its own instead of the block database. A new database does this without the option, except on Windows. The first start of another one copies the set there"`
+	NoCoinStore          bool          `long:"nocoinstore" description:"Keep the UTXO set in the block database, as older versions of btcd do. On a database that has used the coin store, btcd then connects all the blocks again that the set in the database lacks, which can take days"`
 	ConfigFile           string        `short:"C" long:"configfile" description:"Path to configuration file"`
 	ConnectPeers         []string      `long:"connect" description:"Connect only to the specified peers at startup"`
 	CPUProfile           string        `long:"cpuprofile" description:"Write CPU profile to the specified file"`
@@ -1193,6 +1194,14 @@ func loadConfig() (*config, []string, error) {
 	if cfg.CoinStore && runtime.GOOS == "windows" {
 		err := fmt.Errorf("%s: the --coinstore option doesn't work on "+
 			"Windows", funcName)
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, usageMessage)
+		return nil, nil, err
+	}
+
+	if cfg.CoinStore && cfg.NoCoinStore {
+		err := fmt.Errorf("%s: the --coinstore and --nocoinstore "+
+			"options may not be activated at the same time", funcName)
 		fmt.Fprintln(os.Stderr, err)
 		fmt.Fprintln(os.Stderr, usageMessage)
 		return nil, nil, err
