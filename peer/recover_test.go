@@ -122,3 +122,76 @@ func TestOutMsgSignalDoneExactlyOnce(t *testing.T) {
 	default:
 	}
 }
+
+// newQueueBudgetTestPeer returns a connected peer with only its queue handler
+// running.
+func newQueueBudgetTestPeer() *Peer {
+	p := newPeerBase(&Config{TrickleInterval: time.Hour}, true)
+	atomic.StoreInt32(&p.connected, 1)
+	return p
+}
+
+// requireQueueDisconnect waits for a queue budget to disconnect the peer and
+// for its handler to finish draining.
+func requireQueueDisconnect(t *testing.T, p *Peer) {
+	t.Helper()
+
+	select {
+	case <-p.quit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer did not disconnect after reaching its queue budget")
+	}
+
+	select {
+	case <-p.queueQuit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("queue handler did not finish after disconnect")
+	}
+}
+
+// TestQueueHandlerMessageBudget verifies that complete messages retained
+// behind an active write stay within the queue budget.
+func TestQueueHandlerMessageBudget(t *testing.T) {
+	p := newQueueBudgetTestPeer()
+	go p.queueHandler()
+
+	for i := 0; i < maxPendingMessages; i++ {
+		p.QueueMessage(wire.NewMsgPing(uint64(i)), nil)
+	}
+	if got := atomic.LoadInt64(&p.pendingOutput); got != maxPendingMessages {
+		t.Fatalf("pending output slots: got %d, want %d", got,
+			maxPendingMessages)
+	}
+
+	p.QueueMessage(wire.NewMsgPing(maxPendingMessages), nil)
+	p.QueueMessage(wire.NewMsgPing(maxPendingMessages+1), nil)
+
+	requireQueueDisconnect(t, p)
+	select {
+	case msg := <-p.sendQueue:
+		msg.signalDone()
+	default:
+	}
+	if got := atomic.LoadInt64(&p.pendingOutput); got != 0 {
+		t.Fatalf("pending output slots after cleanup: got %d, want 0", got)
+	}
+}
+
+// TestQueueHandlerInventoryBudget verifies that trickled inventory has a
+// finite number of retained batches.
+func TestQueueHandlerInventoryBudget(t *testing.T) {
+	p := newQueueBudgetTestPeer()
+	p.flagsMtx.Lock()
+	p.versionKnown = true
+	p.flagsMtx.Unlock()
+	go p.queueHandler()
+
+	for i := 0; i <= maxPendingInventory; i++ {
+		hash := chainhash.Hash{
+			byte(i), byte(i >> 8), byte(i >> 16), byte(i >> 24),
+		}
+		p.outputInvChan <- wire.NewInvVect(wire.InvTypeTx, &hash)
+	}
+
+	requireQueueDisconnect(t, p)
+}

@@ -35,8 +35,8 @@ const (
 // handshake then drop, stressing the sync manager's ordering of
 // NewPeer/DonePeer.
 func fakePeerConn(
-	nodeAddr string, handshakeSlots chan struct{}, ready chan<- struct{},
-	disconnect <-chan struct{},
+	nodeAddr string, sourceIndex int, handshakeSlots chan struct{},
+	ready chan<- struct{}, disconnect <-chan struct{},
 ) error {
 
 	select {
@@ -63,7 +63,16 @@ func fakePeerConn(
 	default:
 	}
 
-	conn, err := net.DialTimeout("tcp", nodeAddr, 5*time.Second)
+	// Assign each worker a separate loopback /24 so this lifecycle test
+	// remains independent from per-source peer policy.
+	sourceIP := net.IPv4(
+		127, byte(sourceIndex/256+1), byte(sourceIndex%256), 1,
+	)
+	dialer := net.Dialer{
+		Timeout:   5 * time.Second,
+		LocalAddr: &net.TCPAddr{IP: sourceIP},
+	}
+	conn, err := dialer.Dial("tcp", nodeAddr)
 	if err != nil {
 		return err
 	}
@@ -79,7 +88,7 @@ func fakePeerConn(
 		nodeTCP, wire.SFNodeNetwork|wire.SFNodeWitness,
 	)
 	me := wire.NewNetAddress(
-		&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0},
+		&net.TCPAddr{IP: sourceIP, Port: 0},
 		wire.SFNodeNetwork|wire.SFNodeWitness,
 	)
 	you.Timestamp = time.Time{}
@@ -226,11 +235,12 @@ func runFakePeerBatch(
 	defer disconnectAll()
 
 	for i := 0; i < syncRaceConcurrency; i++ {
-		go func() {
+		go func(sourceIndex int) {
 			errCh <- fakePeerConn(
-				nodeAddr, handshakeSlots, ready, disconnect,
+				nodeAddr, sourceIndex, handshakeSlots, ready,
+				disconnect,
 			)
-		}()
+		}(i)
 	}
 
 	var firstErr error
