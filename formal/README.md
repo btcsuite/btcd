@@ -49,6 +49,73 @@ known on mainnet. The two coinbases that were overwritten there are left out by
 same ID have the same inputs, which holds as long as nobody finds a collision of
 the hash function.
 
+## `tla/blockfetch`: the download
+
+A TLA+ model of `netsync/blockfetch`. Run `check.sh` with `TLA_JAR` set to the
+path of `tla2tools.jar`.
+
+TLC checks for all behaviors of 3 blocks and 3 peers, of which one is honest,
+that no block is forgotten (`Placed`), that limits hold (`WithinLimits`), and
+that every block arrives in the end (`Complete`). Two of the blocks are twice as
+large as expected, and the blocks in memory still stay within the budget
+(`MemoryBound`), with at most one more that waits for each peer (`HeldOnce`). In
+`Short.cfg`, one of the peers has the first block only. `Large.cfg` does the same
+as `Main.cfg` for 4 blocks. It takes much longer and isn't part of `check.sh`.
+In `Replace.cfg` and `ReplaceTwo.cfg`, any peer can be replaced for being slow, also
+the only honest one.
+Each `Canary_*.cfg` switches off one rule of the design, and must fail.
+
+| Action | Go |
+| --- | --- |
+| `Ask`, `Assign` | `Core.request`, `Core.assign` with `Core.pick` |
+| `Fits`, `Affordable` | `Core.fits`, `Core.affordable` |
+| `Arrive` | `Core.arrived` |
+| `Admits`, `Admit` | `Core.admits`, `Core.admit` |
+| `Check` | `Core.checked` |
+| `Release` | the `Released` event |
+| `Stall`, `DropUseless` | `Core.tick` |
+| `Forget`, `Leave` | `Core.forget`, `Core.drop` |
+| `Review` | `Core.review` |
+| `Reconnect` | the dialer, see below |
+
+Four canaries are about mistakes that are easy to make. `AdmitCountsRequests` keeps
+a block waiting for memory that is set aside for blocks in flight, which may be
+stuck behind it on the same connection, so that nothing moves any more.
+`EvictForgets` was a bug in the first version. A peer whose only request was given
+up stayed stalled forever, because it had nothing left to send. The model missed
+that, because its honest peers never stalled. Now they do. `ReplaceAlways` replaces a
+peer although no other one has sent anything, and `NoReturn` never finds an honest
+node again. Either way, the download may never end.
+
+The model has no clock, so it says nothing about speed. Hedged requests at the end
+of the chain can come at any time. The windows are constant, and the header chain
+is assumed to be valid. `TestDownloadCompletes` runs the Go code against simulated
+peers with clocks, windows, hedging and blocks that suddenly get larger.
+
+## `tla/dialer`: the choice of nodes
+
+A TLA+ model of `netsync/dialer`. Run `check.sh` as above.
+
+TLC checks for two good nodes, five bad ones and every way to spread these over
+two network groups, one of which is that of a good node, that no group gets more
+connections than allowed (`GroupLimit`), and that the good nodes are connected in
+the end (`Connected`). The canaries leave out the limit, and let bad connections
+last forever. Both must fail.
+
+| Action | Go |
+| --- | --- |
+| `Dial` | `Core.pick` with `Core.allowed` |
+| `Close` | the `Closed` event |
+
+That bad connections end is an assumption here. `netsync/blockfetch` drops peers
+that are silent, that send altered blocks, or whose chain has nothing that is
+missing. It also replaces the slowest peer if it has less than half of the average
+speed. Bad peers can only keep their slots by sending good blocks about as fast as
+the others, and need a network group for each slot.
+
+The model says nothing about how soon a good node is chosen.
+`TestManySources` measures that for a source that names thousands of bad ones.
+
 ## `tla/resume`: going on after a crash
 
 A TLA+ model of the checkpoints of `blockchain/deltasync`. Run `check.sh` as

@@ -1,0 +1,13 @@
+Main pass
+Short pass
+Replace pass
+ReplaceTwo pass
+Canary_NoRetryStalled liveness
+Canary_NoRetryBad Placed
+Canary_NoReleaseOnDrop Placed
+Canary_NoFreeRetry liveness
+Canary_NoHold MemoryBound
+Canary_AdmitCountsRequests liveness
+Canary_EvictForgets liveness
+Canary_ReplaceAlways liveness
+Canary_NoReturn liveness
