@@ -399,6 +399,10 @@ type dbCache struct {
 //
 // The snapshot must be released after use by calling Release.
 func (c *dbCache) Snapshot() (*dbCacheSnapshot, error) {
+	// Keep disk and cache generations together until both are captured.
+	c.cacheLock.RLock()
+	defer c.cacheLock.RUnlock()
+
 	dbSnapshot, err := c.ldb.GetSnapshot()
 	if err != nil {
 		str := "failed to open transaction"
@@ -408,13 +412,11 @@ func (c *dbCache) Snapshot() (*dbCacheSnapshot, error) {
 	// Since the cached keys to be added and removed use an immutable treap,
 	// a snapshot is simply obtaining the root of the tree under the lock
 	// which is used to atomically swap the root.
-	c.cacheLock.RLock()
 	cacheSnapshot := &dbCacheSnapshot{
 		dbSnapshot:    dbSnapshot,
 		pendingKeys:   c.cachedKeys,
 		pendingRemove: c.cachedRemove,
 	}
-	c.cacheLock.RUnlock()
 	return cacheSnapshot, nil
 }
 
