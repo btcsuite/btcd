@@ -109,22 +109,44 @@ func (b *BlockChain) calcEasiestDifficulty(bits uint32, duration time.Duration) 
 // findPrevTestNetDifficulty returns the difficulty of the previous block which
 // did not have the special testnet minimum difficulty rule applied.
 func findPrevTestNetDifficulty(startNode HeaderCtx, c ChainCtx) uint32 {
-	// Search backwards through the chain for the last block without
-	// the special rule applied.
-	iterNode := startNode
-	for iterNode != nil && iterNode.Height()%c.BlocksPerRetarget() != 0 &&
-		iterNode.Bits() == c.ChainParams().PowLimitBits {
+	// A long run of blocks with the minimum difficulty would be walked again
+	// for each of its headers. So the walk ends where the last one began.
+	var known *prevDifficulty
+	chain, _ := c.(*BlockChain)
+	if chain != nil {
+		known = chain.prevDifficulty.Load()
+	}
 
+	// Search backwards through the chain for the last block without
+	// the special rule applied. The first block of a period never has it.
+	// Without such a block, the answer is the minimum difficulty.
+	bits := c.ChainParams().PowLimitBits
+	iterNode := startNode
+	for iterNode != nil {
+		if known != nil && iterNode == known.start {
+			bits = known.bits
+			break
+		}
+		if iterNode.Height()%c.BlocksPerRetarget() == 0 ||
+			iterNode.Bits() != c.ChainParams().PowLimitBits {
+
+			bits = iterNode.Bits()
+			break
+		}
 		iterNode = iterNode.Parent()
 	}
-
-	// Return the found difficulty or the minimum difficulty if no
-	// appropriate block was found.
-	lastBits := c.ChainParams().PowLimitBits
-	if iterNode != nil {
-		lastBits = iterNode.Bits()
+	if chain != nil && iterNode != startNode {
+		chain.prevDifficulty.Store(&prevDifficulty{startNode, bits})
 	}
-	return lastBits
+
+	return bits
+}
+
+// prevDifficulty is a result of findPrevTestNetDifficulty. It stays true, because
+// the ancestors of a block never change.
+type prevDifficulty struct {
+	start HeaderCtx
+	bits  uint32
 }
 
 // calcNextRequiredDifficulty calculates the required difficulty for the block
