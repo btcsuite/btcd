@@ -124,6 +124,9 @@ type BlockChain struct {
 	// is pruned.
 	pruneTarget uint64
 
+	// spendFiles is Config.SpendFiles.
+	spendFiles bool
+
 	// These fields are related to the memory block index.  They both have
 	// their own locks, however they are often also protected by the chain
 	// lock to help prevent logic races when blocks are being processed.
@@ -715,7 +718,9 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 
 		// Update the transaction spend journal by adding a record for
 		// the block that contains all txos spent by it.
-		err = dbPutSpendJournalEntry(dbTx, block.Hash(), stxos)
+		err = dbPutSpendJournalEntry(
+			dbTx, block.Hash(), stxos, b.spendFiles,
+		)
 		if err != nil {
 			return err
 		}
@@ -2358,6 +2363,12 @@ type Config struct {
 	// the chain is opened. Close must be called at the end.
 	CoinDir string
 
+	// SpendFiles keeps new entries of the spend journal in flat files, which the
+	// database writes only once. It can be changed at any time, since the chain
+	// finds the entries wherever they are. But a version without this option can't
+	// disconnect the blocks whose entries are in files.
+	SpendFiles bool
+
 	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
 	// from retained best-chain blocks before optional indexes initialize.
 	RebuildUtxoSet bool
@@ -2425,6 +2436,7 @@ func New(config *Config) (_ *BlockChain, err error) {
 		warningCaches:       newThresholdCaches(vbNumBits),
 		deploymentCaches:    newThresholdCaches(chaincfg.DefinedDeployments),
 		pruneTarget:         config.Prune,
+		spendFiles:          config.SpendFiles,
 	}
 
 	// Ensure all the deployments are synchronized with our clock if
@@ -2446,6 +2458,11 @@ func New(config *Config) (_ *BlockChain, err error) {
 	// will be initialized to contain only the genesis block.
 	if err := b.initChainState(); err != nil {
 		return nil, err
+	}
+	if b.spendFiles {
+		if err := b.openSpendFiles(); err != nil {
+			return nil, err
+		}
 	}
 	if err := b.verifyStoredSignetBlocks(config.Interrupt); err != nil {
 		return nil, err

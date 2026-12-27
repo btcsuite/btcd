@@ -59,6 +59,10 @@ type Config struct {
 	// blockchain.Config. If it is empty, the coins go to the DB.
 	CoinDir string
 
+	// SpendFiles keeps the spent outputs of each block in flat files, as in
+	// blockchain.Config.
+	SpendFiles bool
+
 	// Indexes are filled during the sync if there is a DB.
 	Indexes []blockchain.HandoffIndex
 
@@ -573,7 +577,7 @@ func openHeaders(opts *Config) (*headerChain, error) {
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: db, ChainParams: opts.Params, Checkpoints: opts.Checkpoints,
 		TimeSource: blockchain.NewMedianTime(), ResumeHandoff: true,
-		CoinDir: opts.CoinDir,
+		CoinDir: opts.CoinDir, SpendFiles: opts.SpendFiles,
 	})
 	if err != nil {
 		if opts.DB == nil {

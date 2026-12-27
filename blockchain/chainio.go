@@ -459,8 +459,10 @@ func serializeSpendJournalEntry(stxos []SpentTxOut) []byte {
 // caller to handle this properly by looking the information up in the utxo set.
 func dbFetchSpendJournalEntry(dbTx database.Tx, block *btcutil.Block) ([]SpentTxOut, error) {
 	// Exclude the coinbase transaction since it can't spend anything.
-	spendBucket := dbTx.Metadata().Bucket(spendJournalBucketName)
-	serialized := spendBucket.Get(block.Hash()[:])
+	serialized, err := dbFetchSerializedSpent(dbTx, block.Hash())
+	if err != nil {
+		return nil, err
+	}
 	blockTxns := block.MsgBlock().Transactions[1:]
 	stxos, err := deserializeSpendJournalEntry(serialized, blockTxns)
 	if err != nil {
@@ -484,25 +486,31 @@ func dbFetchSpendJournalEntry(dbTx database.Tx, block *btcutil.Block) ([]SpentTx
 // dbPutSpendJournalEntry uses an existing database transaction to update the
 // spend journal entry for the given block hash using the provided slice of
 // spent txouts.   The spent txouts slice must contain an entry for every txout
-// the transactions in the block spend in the order they are spent.
-func dbPutSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash, stxos []SpentTxOut) error {
-	spendBucket := dbTx.Metadata().Bucket(spendJournalBucketName)
+// the transactions in the block spend in the order they are spent.  If files is set,
+// the entry is stored in a flat file.
+func dbPutSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash,
+	stxos []SpentTxOut, files bool) error {
+
 	serialized := serializeSpendJournalEntry(stxos)
-	return spendBucket.Put(blockHash[:], serialized)
+	return dbPutSerializedSpent(dbTx, blockHash, serialized, files)
 }
 
 // dbRemoveSpendJournalEntry uses an existing database transaction to remove the
 // spend journal entry for the passed block hash.
 func dbRemoveSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash) error {
-	spendBucket := dbTx.Metadata().Bucket(spendJournalBucketName)
-	return spendBucket.Delete(blockHash[:])
+	return dbDeleteSpent(dbTx, blockHash)
 }
 
 // dbHasSpendJournalEntry returns whether there is a spend journal entry for a
 // block, even if it is empty. Every block of the best chain has one until it is
 // pruned.
 func dbHasSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash) bool {
-	cursor := dbTx.Metadata().Bucket(spendJournalBucketName).Cursor()
+	meta := dbTx.Metadata()
+	files := meta.Bucket(spendFilesBucketName)
+	if files != nil && files.Get(blockHash[:]) != nil {
+		return true
+	}
+	cursor := meta.Bucket(spendJournalBucketName).Cursor()
 	return cursor.Seek(blockHash[:]) &&
 		bytes.Equal(cursor.Key(), blockHash[:])
 }
@@ -510,16 +518,13 @@ func dbHasSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash) bool {
 // dbPruneSpendJournalEntry uses an existing database transaction to remove all
 // the spend journal entries for the pruned blocks.
 func dbPruneSpendJournalEntry(dbTx database.Tx, blockHashes []chainhash.Hash) error {
-	spendBucket := dbTx.Metadata().Bucket(spendJournalBucketName)
-
-	for _, blockHash := range blockHashes {
-		err := spendBucket.Delete(blockHash[:])
-		if err != nil {
+	for i := range blockHashes {
+		if err := dbDeleteSpent(dbTx, &blockHashes[i]); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return dbPruneSpendFiles(dbTx)
 }
 
 // -----------------------------------------------------------------------------
