@@ -21,6 +21,37 @@ import (
 // without outputs are always in the spend journal bucket.
 var spendFilesBucketName = []byte("spendjournalfiles")
 
+// spendFilesKeyName is set in a database that was made with
+// Config.SpendFilesForNew, so that it keeps new entries in files without any option.
+var spendFilesKeyName = []byte("spendfilesdefault")
+
+// dbPutSpendFilesDefault records in a new database that it keeps the spend journal
+// in files, if the database can do that.
+func dbPutSpendFilesDefault(dbTx database.Tx) error {
+	if _, ok := dbTx.(database.FileValues); !ok {
+		return nil
+	}
+
+	return dbTx.Metadata().Put(spendFilesKeyName, []byte{1})
+}
+
+// useSpendFiles returns whether new entries of the spend journal go to files.
+func (b *BlockChain) useSpendFiles(config *Config) (bool, error) {
+	if config.NoSpendFiles {
+		return false, nil
+	}
+	if config.SpendFiles {
+		return true, nil
+	}
+	var recorded bool
+	err := b.db.View(func(dbTx database.Tx) error {
+		recorded = dbTx.Metadata().Get(spendFilesKeyName) != nil
+		return nil
+	})
+
+	return recorded, err
+}
+
 // openSpendFiles prepares the database for spend journal entries in files.
 func (b *BlockChain) openSpendFiles() error {
 	return b.db.Update(func(dbTx database.Tx) error {

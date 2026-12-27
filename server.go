@@ -3249,6 +3249,8 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		RebuildUtxoSet:   cfg.RebuildUtxoSet,
 		CoinDir:          coinDir(),
 		SpendFiles:       cfg.SpendFiles,
+		NoSpendFiles:     cfg.NoSpendFiles,
+		SpendFilesForNew: true,
 	})
 	if err != nil {
 		return nil, err

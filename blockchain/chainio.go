@@ -1175,6 +1175,12 @@ func (b *BlockChain) createChainState() error {
 			return err
 		}
 
+		if b.spendFilesForNew {
+			if err := dbPutSpendFilesDefault(dbTx); err != nil {
+				return err
+			}
+		}
+
 		// Save the genesis block to the block index database.
 		err = dbStoreBlockNode(dbTx, node)
 		if err != nil {

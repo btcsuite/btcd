@@ -163,7 +163,11 @@ Application Options:
 	    --spendfiles            Keep the outputs that each block spends, which
 	                            reorganizations need, in files of their own
 	                            instead of the block database, which writes much
-	                            less. Can be turned on and off at any time
+	                            less. A new database does this without the
+	                            option. An older btcd can't disconnect a block
+	                            whose data is in a file
+	    --nospendfiles          Keep the outputs that each new block spends in
+	                            the block database, as older versions of btcd do
 	    --testnet               Use the test network
 	    --torisolation          Enable Tor stream isolation by randomizing user
 	                            credentials for each connection.

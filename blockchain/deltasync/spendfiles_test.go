@@ -15,6 +15,7 @@ import (
 
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
@@ -214,5 +215,70 @@ func TestHandoffSpendFiles(t *testing.T) {
 				require.Equal(t, want.BestSnapshot(), got.BestSnapshot())
 			})
 		}
+	}
+}
+
+// TestSpendFilesDefault checks that a database made with SpendFilesForNew keeps the
+// spend journal in files without any option, that no other database does, and that
+// NoSpendFiles has the last word.
+func TestSpendFilesDefault(t *testing.T) {
+	main := (&branch{rng: rand.New(rand.NewPCG(44, 45))}).mine(200)
+	open := func(path string, config blockchain.Config) *node {
+		params := chaincfg.RegressionNetParams
+		db, err := database.Open("ffldb", path, params.Net)
+		if err != nil {
+			db, err = database.Create("ffldb", path, params.Net)
+		}
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		config.DB, config.ChainParams = db, &params
+		config.TimeSource = blockchain.NewMedianTime()
+		chain, err := blockchain.New(&config)
+		require.NoError(t, err)
+
+		return &node{BlockChain: chain, db: db, path: path}
+	}
+
+	// connect connects the blocks up to a height, and returns how many more
+	// entries are in files.
+	var done int
+	connect := func(n *node, height int) int {
+		before, _ := n.inFiles(t)
+		n.process(t, main.blocks[:height])
+		require.Equal(t, int32(height), n.BestSnapshot().Height)
+		done = height
+		after, _ := n.inFiles(t)
+		require.NoError(t, n.FlushUtxoCache(blockchain.FlushRequired))
+		require.NoError(t, n.db.Close())
+
+		return after - before
+	}
+	forNew := blockchain.Config{SpendFilesForNew: true}
+	for _, test := range []struct {
+		name  string
+		made  blockchain.Config
+		files bool
+	}{
+		{"new", forNew, true},
+		{"old", blockchain.Config{}, false},
+		{"off", blockchain.Config{SpendFilesForNew: true,
+			NoSpendFiles: true}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db")
+			requireFiles := func(want bool, entries int) {
+				require.Equal(t, want, entries > 0, "after %d", done)
+			}
+			requireFiles(test.files, connect(open(path, test.made), 120))
+
+			// btcd always sets SpendFilesForNew. It changes nothing
+			// for a database that is there.
+			requireFiles(test.files, connect(open(path, forNew), 140))
+			off := blockchain.Config{NoSpendFiles: true}
+			requireFiles(false, connect(open(path, off), 160))
+			requireFiles(test.files, connect(open(path, forNew), 180))
+			on := blockchain.Config{SpendFiles: true}
+			requireFiles(true, connect(open(path, on), 200))
+		})
 	}
 }
