@@ -34,6 +34,7 @@ type importResults struct {
 type blockImporter struct {
 	db                database.DB
 	chain             *blockchain.BlockChain
+	storeIndex        *indexers.StoreIndex
 	r                 io.ReadSeeker
 	processQueue      chan []byte
 	doneChan          chan bool
@@ -328,10 +329,14 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 		} else {
 			log.Info("Transaction index is enabled")
 		}
-		indexes = append(indexes, indexers.NewTxIndex(db))
+		if !cfg.IndexStore {
+			indexes = append(indexes, indexers.NewTxIndex(db))
+		}
 	}
 	if cfg.AddrIndex {
 		log.Info("Address index is enabled")
+	}
+	if cfg.AddrIndex && !cfg.IndexStore {
 		indexes = append(indexes, indexers.NewAddrIndex(db, activeNetParams))
 	}
 
@@ -339,6 +344,14 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 	var indexManager blockchain.IndexManager
 	if len(indexes) > 0 {
 		indexManager = indexers.NewManager(db, indexes)
+	}
+	var storeIndex *indexers.StoreIndex
+	if cfg.TxIndex && cfg.IndexStore {
+		storeIndex = indexers.NewStoreIndex(
+			filepath.Join(cfg.DataDir, "txindex"), db,
+			activeNetParams, cfg.AddrIndex, indexManager,
+		)
+		indexManager = storeIndex
 	}
 
 	var coinDir string
@@ -353,6 +366,9 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 		CoinDir:      coinDir,
 	})
 	if err != nil {
+		if storeIndex != nil {
+			_ = storeIndex.Close()
+		}
 		return nil, err
 	}
 
@@ -364,6 +380,7 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 		errChan:      make(chan error),
 		quit:         make(chan struct{}),
 		chain:        chain,
+		storeIndex:   storeIndex,
 		lastLogTime:  time.Now(),
 	}, nil
 }

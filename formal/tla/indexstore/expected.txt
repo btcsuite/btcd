@@ -1,0 +1,13 @@
+Main pass
+Canary_NoSyncRun Recoverable
+Canary_NoSyncNames Recoverable
+Canary_NoCarryCut Current
+Canary_NoKeepUsed Stable
+Canary_NoDeleteLate Recoverable
+Canary_NoWaitForBurial Current
+Canary_NoCompare Current
+Canary_NoNeighbors Current
+Load pass IndexLoad
+Load_OnlyAtStart pass IndexLoad
+Canary_Load_OnlyAtEnd Current IndexLoad
+Canary_Load_OnlyNewest Current IndexLoad

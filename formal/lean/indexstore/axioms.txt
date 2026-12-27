@@ -1,0 +1,8 @@
+'IndexStore.merge' depends on axioms: [propext, Quot.sound]
+'IndexStore.any_merges' depends on axioms: [propext, Quot.sound]
+'IndexStore.cut' depends on axioms: [propext, Classical.choice, Quot.sound]
+'IndexStore.cut_merge' depends on axioms: [propext, Classical.choice, Quot.sound]
+'IndexStore.sorted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'IndexStore.verified' depends on axioms: [propext]
+'IndexStore.page_eq' depends on axioms: [propext, Quot.sound]
+'IndexStore.page_reverse' depends on axioms: [propext, Quot.sound]

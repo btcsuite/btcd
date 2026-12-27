@@ -39,6 +39,7 @@ type config struct {
 	CoinStore      bool   `long:"coinstore" description:"Use the coin store of the data directory, as btcd does with the same option"`
 	DataDir        string `short:"b" long:"datadir" description:"Location of the btcd data directory"`
 	DbType         string `long:"dbtype" description:"Database backend to use for the Block Chain"`
+	IndexStore     bool   `long:"indexstore" description:"Use the index store of the data directory, as btcd does with the same option"`
 	InFile         string `short:"i" long:"infile" description:"File containing the block(s)"`
 	Progress       int    `short:"p" long:"progress" description:"Show a progress message each time this number of seconds have passed -- Use 0 to disable progress announcements"`
 	RegressionTest bool   `long:"regtest" description:"Use the regression test network"`

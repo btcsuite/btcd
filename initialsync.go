@@ -150,6 +150,21 @@ func runFastSync(db database.DB, warmup *warmupServer,
 			db, opts.Params,
 		))
 	}
+	if cfg.IndexStore && (cfg.TxIndex || cfg.AddrIndex) {
+		index := indexers.NewStoreIndex(
+			indexDir(), db, opts.Params, cfg.AddrIndex, nil,
+		)
+		if memory > 0 {
+			index.SetMemory(memory)
+		}
+		defer func() {
+			if err := index.Close(); err != nil {
+				syncLog.Errorf("Unable to close the index "+
+					"store: %v", err)
+			}
+		}()
+		opts.Indexes = append(opts.Indexes, index)
+	}
 	opts.Progress = func(p fastsync.Progress) { warmup.progress.Store(&p) }
 	if !cfg.DisableCheckpoints {
 		opts.Checkpoints = mergeCheckpoints(
