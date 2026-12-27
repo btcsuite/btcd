@@ -79,6 +79,9 @@ func dbDeleteFilterIdxEntry(dbTx database.Tx, key []byte, h *chainhash.Hash) err
 type CfIndex struct {
 	db          database.DB
 	chainParams *chaincfg.Params
+
+	// batch is the number of blocks that catchUp stores in one transaction.
+	batch int32
 }
 
 // Ensure the CfIndex type implements the Indexer interface.
@@ -482,7 +485,9 @@ func (idx *CfIndex) FilterHashesByBlockHashes(blockHashes []*chainhash.Hash,
 // in turn is used by the blockchain package. This allows the index to be
 // seamlessly maintained along with the chain.
 func NewCfIndex(db database.DB, chainParams *chaincfg.Params) *CfIndex {
-	return &CfIndex{db: db, chainParams: chainParams}
+	return &CfIndex{
+		db: db, chainParams: chainParams, batch: catchUpBatch,
+	}
 }
 
 // DropCfIndex drops the CF index from the provided database if exists.
