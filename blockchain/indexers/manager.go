@@ -423,6 +423,28 @@ func (m *Manager) Init(chain *blockchain.BlockChain, interrupt <-chan struct{}) 
 		return nil
 	}
 
+	// Let the indexes that have a faster way to catch up do so first.  The
+	// loop below does the others.
+	lowestOther := bestHeight
+	for i, indexer := range m.enabledIndexes {
+		fast, ok := indexer.(catchUpper)
+		if ok && indexerHeights[i] < bestHeight {
+			log.Infof("Catching up the %s from height %d to %d",
+				indexer.Name(), indexerHeights[i], bestHeight)
+			err := fast.catchUp(chain, bestHeight, interrupt)
+			if err != nil {
+				return err
+			}
+			indexerHeights[i] = bestHeight
+		}
+		lowestOther = min(lowestOther, indexerHeights[i])
+	}
+	lowestHeight = lowestOther
+	if lowestHeight == bestHeight {
+		log.Infof("Indexes caught up to height %d", bestHeight)
+		return nil
+	}
+
 	// Create a progress logger for the indexing process below.
 	progressLogger := newBlockProgressLogger("Indexed", log)
 
