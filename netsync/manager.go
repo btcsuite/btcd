@@ -712,7 +712,7 @@ func (sm *SyncManager) updateSyncPeer(dcSyncPeer bool) {
 // handleTxMsg handles transaction messages from all peers.
 func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 	peer := tmsg.peer
-	state, exists := sm.peerStates[peer]
+	_, exists := sm.peerStates[peer]
 	if !exists {
 		log.Warnf("Received tx message from unknown peer %s", peer)
 		return
@@ -727,11 +727,14 @@ func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 	// to disconnect peers for sending unsolicited transactions to provide
 	// interoperability.
 	txHash := tmsg.tx.Hash()
+	rejectionHash := tmsg.tx.WitnessHash()
 
 	// Ignore transactions that we have already rejected.  Do not
 	// send a reject message here because if the transaction was already
 	// rejected, the transaction was unsolicited.
-	if _, exists = sm.rejectedTxns[*txHash]; exists {
+	if _, exists = sm.rejectedTxns[*rejectionHash]; exists {
+		sm.completeTransactionRequest(txHash, peer,
+			sm.txMemPool.HaveTransaction(txHash))
 		log.Debugf("Ignoring unsolicited previously rejected "+
 			"transaction %v from %s", txHash, peer)
 		return
@@ -742,17 +745,15 @@ func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 	acceptedTxs, err := sm.txMemPool.ProcessTransaction(tmsg.tx,
 		true, true, mempool.Tag(peer.ID()))
 
-	// Remove transaction from request maps. Either the mempool/chain
-	// already knows about it and as such we shouldn't have any more
-	// instances of trying to fetch it, or we failed to insert and thus
-	// we'll retry next time we get an inv.
-	delete(state.requestedTxns, *txHash)
-	delete(sm.requestedTxns, *txHash)
+	// Only the peer that was asked, or a transaction that we have, completes
+	// a request.
+	sm.completeTransactionRequest(txHash, peer,
+		sm.txMemPool.HaveTransaction(txHash))
 
 	if err != nil {
 		// Do not request this transaction again until a new block
 		// has been processed.
-		limitAdd(sm.rejectedTxns, *txHash, maxRejectedTxns)
+		limitAdd(sm.rejectedTxns, *rejectionHash, maxRejectedTxns)
 
 		// When the error is a rule error, it means the transaction was
 		// simply rejected as opposed to something actually going wrong,
@@ -774,6 +775,24 @@ func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 	}
 
 	sm.peerNotifier.AnnounceNewTransactions(acceptedTxs)
+}
+
+// completeTransactionRequest releases an owner response or a request whose
+// transaction is now present in the main or orphan pool.
+func (sm *SyncManager) completeTransactionRequest(hash *chainhash.Hash,
+	respondingPeer *peerpkg.Peer, known bool) {
+
+	if state := sm.peerStates[respondingPeer]; state != nil {
+		delete(state.requestedTxns, *hash)
+	}
+	request, exists := sm.requestedTxns[*hash]
+	if !exists || !known && request.peer != respondingPeer {
+		return
+	}
+	delete(sm.requestedTxns, *hash)
+	if state := sm.peerStates[request.peer]; state != nil {
+		delete(state.requestedTxns, *hash)
+	}
 }
 
 // current returns true when the validated chain is recent and the best header
@@ -1515,13 +1534,8 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 			continue
 		}
 		if !haveInv {
-			if iv.Type == wire.InvTypeTx {
-				// Skip the transaction if it has already been
-				// rejected.
-				if _, exists := sm.rejectedTxns[iv.Hash]; exists {
-					continue
-				}
-			}
+			// Rejections are kept by wtxid, which inventory by txid doesn't
+			// name.
 
 			// Ignore invs block invs from non-witness enabled
 			// peers, as after segwit activation we only want to

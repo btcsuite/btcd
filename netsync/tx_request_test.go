@@ -1,0 +1,59 @@
+package netsync
+
+import (
+	"testing"
+	"time"
+
+	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/require"
+)
+
+// TestRejectedTransactionCompletesOwnRequest checks that a rejected transaction
+// is remembered by wtxid and completes the request of the peer that sends it.
+func TestRejectedTransactionCompletesOwnRequest(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, pool, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
+	defer cleanup()
+	_, valid := setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
+	owner := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	hash := valid.TxHash()
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessTx, &hash)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: owner})
+	require.Same(t, owner, sm.requestedTxns[hash].peer)
+
+	bad := valid.Copy()
+	bad.TxIn[0].Witness = wire.TxWitness{[]byte{1}}
+	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(bad), peer: owner})
+	require.False(t, pool.HaveTransaction(&hash))
+	require.Contains(t, sm.rejectedTxns, bad.WitnessHash())
+	require.NotContains(t, sm.requestedTxns, hash)
+	require.NotContains(t, sm.peerStates[owner].requestedTxns, hash)
+}
+
+// TestUnsolicitedAcceptedTransactionCompletesOriginalOwner checks that useful
+// data from any peer releases both global and original-owner accounting.
+func TestUnsolicitedAcceptedTransactionCompletesOriginalOwner(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, pool, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
+	defer cleanup()
+	_, valid := setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
+	owner := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	other := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	hash := valid.TxHash()
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessTx, &hash)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: owner})
+	require.Same(t, owner, sm.requestedTxns[hash].peer)
+	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(valid), peer: other})
+	require.True(t, pool.HaveTransaction(&hash))
+	require.NotContains(t, sm.requestedTxns, hash)
+	require.NotContains(t, sm.peerStates[owner].requestedTxns, hash)
+	require.NotContains(t, sm.peerStates[other].requestedTxns, hash)
+	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(valid.Copy()), peer: other})
+	require.True(t, pool.HaveTransaction(&hash))
+}
