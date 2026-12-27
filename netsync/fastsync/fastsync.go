@@ -8,6 +8,7 @@
 package fastsync
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -617,20 +618,34 @@ func openHeaders(opts *Config) (*headerChain, error) {
 
 // add validates and stores headers that aren't known yet.
 func (h *headerChain) add(headers []*wire.BlockHeader) error {
-	for _, header := range headers {
-		if _, err := h.HeaderHeightByHash(header.BlockHash()); err == nil {
-			continue
+	// The valid headers are stored with one write, even if others follow.
+	var valid bytes.Buffer
+	err := func() error {
+		for _, header := range headers {
+			hash := header.BlockHash()
+			if _, err := h.HeaderHeightByHash(hash); err == nil {
+				continue
+			}
+			_, err := h.ProcessBlockHeader(
+				header, blockchain.BFNone, false,
+			)
+			if err != nil {
+				return err
+			}
+			if err := header.Serialize(&valid); err != nil {
+				return err
+			}
 		}
-		_, err := h.ProcessBlockHeader(header, blockchain.BFNone, false)
-		if err != nil {
-			return err
-		}
-		if err := header.Serialize(h.file); err != nil {
-			return err
-		}
+
+		return nil
+	}()
+
+	// A failed write must not look like the fault of the peer.
+	if _, writeErr := h.file.Write(valid.Bytes()); writeErr != nil {
+		return writeErr
 	}
 
-	return nil
+	return err
 }
 
 func (h *headerChain) Close() error {
