@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -340,11 +341,16 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 		indexManager = indexers.NewManager(db, indexes)
 	}
 
+	var coinDir string
+	if cfg.CoinStore {
+		coinDir = filepath.Join(cfg.DataDir, "coins")
+	}
 	chain, err := blockchain.New(&blockchain.Config{
 		DB:           db,
 		ChainParams:  activeNetParams,
 		TimeSource:   blockchain.NewMedianTime(),
 		IndexManager: indexManager,
+		CoinDir:      coinDir,
 	})
 	if err != nil {
 		return nil, err

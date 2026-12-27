@@ -98,6 +98,11 @@ func realMain() error {
 		log.Errorf("Failed create block importer: %v", err)
 		return err
 	}
+	defer func() {
+		if err := importer.chain.Close(); err != nil {
+			log.Errorf("Failed to close the chain: %v", err)
+		}
+	}()
 
 	// Perform the import asynchronously.  This allows blocks to be
 	// processed and read in parallel.  The results channel returned from

@@ -25,7 +25,9 @@ import (
 
 // stores has the stores that can be measured.
 var stores = map[string]func(dir string) (coinbench.Store, error){
-	"ffldb": coinbench.OpenFFLDB,
+	"ffldb":            coinbench.OpenFFLDB,
+	"coinstore":        coinbench.OpenCoinStore,
+	"coinstore-replay": coinbench.OpenCoinStoreReplay,
 }
 
 // limitMemory puts this process into a new cgroup with a limit in MiB.
@@ -58,6 +60,8 @@ func run() error {
 		"blocks between flushes of the coins")
 	flag.IntVar(&cfg.Readers, "readers", 1,
 		"goroutines that look up the coins of a block")
+	flag.BoolVar(&cfg.CoinsOnly, "coinsonly", false,
+		"leave out the spend journals of the blocks")
 	store := flag.String("store", "ffldb", "store to measure")
 	memory := flag.Int64("memory", 0,
 		"limit in MiB for the process and the cache of its files")

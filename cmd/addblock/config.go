@@ -36,6 +36,7 @@ var (
 // See loadConfig for details on the configuration load process.
 type config struct {
 	AddrIndex      bool   `long:"addrindex" description:"Build a full address-based transaction index which makes the searchrawtransactions RPC available"`
+	CoinStore      bool   `long:"coinstore" description:"Use the coin store of the data directory, as btcd does with the same option"`
 	DataDir        string `short:"b" long:"datadir" description:"Location of the btcd data directory"`
 	DbType         string `long:"dbtype" description:"Database backend to use for the Block Chain"`
 	InFile         string `short:"i" long:"infile" description:"File containing the block(s)"`

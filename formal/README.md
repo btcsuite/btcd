@@ -255,3 +255,33 @@ missing, cut off or garbled. The model assumes that the caller has the blocks af
 `Buried`, which a pruned node must keep, and that it undoes a buried block only in
 the order that `Undo` asks for: the block stays part of the chain until `Undo` has
 returned.
+
+## `tla/coinset`: the coin store and the chain together
+
+A TLA+ model of `blockchain/coinset.go`: what `--coinstore` does with a chain
+whose database writes to disk only now and then. Run `check.sh` as above.
+
+A set of coins is modeled by the block that it is the state after. Blocks on two
+branches are connected, disconnected, written to disk by the store in the
+background, and pruned. The option is switched on and off between starts, the coins
+in the database are converted or left behind, a handoff replaces the store, and a
+crash may come between any two steps. TLC checks that validation only uses the coins
+after the tip (`Right`), and that the block that the store on disk belongs to is
+always in the chain that a crash leaves, with all the blocks after it (`Usable`).
+Each of the seven canaries leaves out one rule, or keeps too few blocks, and must
+fail.
+
+| Action | Go |
+| --- | --- |
+| `StartOn` | `BlockChain.openCoins`, `replayCoins` |
+| `StartOff` | `InitConsistentState`, with its check of the branch |
+| `Connect`, `Connected` | `connectBlock`: `prepare` and the transaction, then `connect` |
+| `Disconnect`, `Disconnected` | `disconnectBlock`: `coinSet.disconnect`, then the transaction |
+| `Bury`, `BuryFlush`, `Buried` | `Store.bury`, which calls `Options.BeforeBury` first |
+| `Load` to `Commit` | `NewHandoff`, `buildCoinStore`, `Handoff.Commit` |
+
+The model relies on two numbers: a pruned node has 288 blocks, and the store never
+has more than 255 blocks only in memory. A rebuild from the blocks is one step.
+`TestCoinStoreModel` runs the Go code next to a chain without a store, with reorgs,
+kills and changes of the option at random, and `TestHandoffCoinStore` kills a
+handoff.

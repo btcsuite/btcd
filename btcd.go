@@ -28,6 +28,10 @@ const (
 	// database type is appended to this value to form the full block
 	// database name.
 	blockDbNamePrefix = "blocks"
+
+	// coinDirName is the directory below the data directory for the coin
+	// store.
+	coinDirName = "coins"
 )
 
 var (
@@ -269,6 +273,14 @@ func btcdMain(serverChan chan<- *server) error {
 	// drop unveil and tty
 	pledgex("stdio rpath wpath cpath flock dns inet")
 
+	if dir := filepath.Join(cfg.DataDir, coinDirName); !cfg.CoinStore &&
+		fileExists(dir) {
+
+		btcdLog.Warnf("The coin store in %s is not used without "+
+			"--coinstore. If it isn't needed any more, it can be "+
+			"deleted", dir)
+	}
+
 	// Do most of the initial sync before anything else needs the chain.
 	defer initialRPC.stop()
 	if err := runFastSync(db, initialRPC, interrupt); err != nil {
@@ -292,6 +304,9 @@ func btcdMain(serverChan chan<- *server) error {
 		btcdLog.Infof("Gracefully shutting down the server...")
 		server.Stop()
 		server.WaitForShutdown()
+		if err := server.chain.Close(); err != nil {
+			btcdLog.Errorf("Unable to close the chain: %v", err)
+		}
 		srvrLog.Infof("Server shutdown complete")
 	}()
 	server.Start()
@@ -304,6 +319,16 @@ func btcdMain(serverChan chan<- *server) error {
 	// server.
 	<-interrupt
 	return nil
+}
+
+// coinDir returns the directory of the coin store, or an empty string if the UTXO
+// set is in the block database.
+func coinDir() string {
+	if !cfg.CoinStore {
+		return ""
+	}
+
+	return filepath.Join(cfg.DataDir, coinDirName)
 }
 
 // removeRegressionDB removes the existing regression test database if running
@@ -404,6 +429,10 @@ func loadBlockDB() (database.DB, error) {
 	// The regression test is special in that it needs a clean database for
 	// each run, so remove it now if it already exists.
 	removeRegressionDB(dbPath)
+	err := removeRegressionDB(filepath.Join(cfg.DataDir, coinDirName))
+	if err != nil {
+		return nil, err
+	}
 
 	btcdLog.Infof("Loading block database from '%s'", dbPath)
 	db, err := database.Open(cfg.DbType, dbPath, activeNetParams.Net)

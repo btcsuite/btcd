@@ -5,6 +5,7 @@
 package blockchain
 
 import (
+	"cmp"
 	"container/list"
 	"fmt"
 	"sync"
@@ -231,6 +232,10 @@ const (
 type utxoCache struct {
 	db database.DB
 
+	// coins keeps the UTXO set in place of the database if it is not nil.
+	// Then nothing below is used, because it has all that it needs in memory.
+	coins *coinSet
+
 	// maxTotalMemoryUsage is the maximum memory usage in bytes that the state
 	// should contain in normal circumstances.
 	maxTotalMemoryUsage uint64
@@ -274,6 +279,10 @@ func newUtxoCache(db database.DB, maxTotalMemoryUsage uint64) *utxoCache {
 
 // totalMemoryUsage returns the total memory usage in bytes of the UTXO cache.
 func (s *utxoCache) totalMemoryUsage() uint64 {
+	if s.coins != nil {
+		return s.coins.memoryUsage()
+	}
+
 	// Total memory is the map size + the size that the utxo entries are
 	// taking up.
 	size := uint64(s.cachedEntries.size())
@@ -289,6 +298,10 @@ func (s *utxoCache) totalMemoryUsage() uint64 {
 //
 // The returned entries are NOT safe for concurrent access.
 func (s *utxoCache) fetchEntries(outpoints []wire.OutPoint) ([]*UtxoEntry, error) {
+	if s.coins != nil {
+		return s.coins.fetchEntries(outpoints, true)
+	}
+
 	entries := make([]*UtxoEntry, len(outpoints))
 	var (
 		missingOps    []wire.OutPoint
@@ -509,7 +522,13 @@ func (s *utxoCache) connectTransaction(
 // the transactions spend as spent, and setting the best hash for the view to
 // the passed block.  In addition, when the 'stxos' argument is not nil, it will
 // be updated to append an entry for each spent txout.
+//
+// With a coin store, the changes only take effect with blockConnected.
 func (s *utxoCache) connectTransactions(block *btcutil.Block, stxos *[]SpentTxOut) error {
+	if s.coins != nil {
+		return s.coins.prepare(block, stxos)
+	}
+
 	for _, tx := range block.Transactions() {
 		err := s.connectTransaction(tx, block.Height(), stxos)
 		if err != nil {
@@ -518,6 +537,16 @@ func (s *utxoCache) connectTransactions(block *btcutil.Block, stxos *[]SpentTxOu
 	}
 
 	return nil
+}
+
+// blockConnected is called once the database has committed a block that
+// connectTransactions was called for.
+func (s *utxoCache) blockConnected(hash *chainhash.Hash) error {
+	if s.coins == nil {
+		return nil
+	}
+
+	return s.coins.connect(hash)
 }
 
 // writeCache writes all the entries that are cached in memory to the database atomically.
@@ -595,6 +624,10 @@ func (b *BlockChain) updateWithUtxoFlush(fn func(database.Tx) error) error {
 // This function MUST be called with the chain state lock held (for writes).
 // Its transaction must use updateWithUtxoFlush so cache eviction follows commit.
 func (s *utxoCache) flush(dbTx database.Tx, mode FlushMode, bestState *BestState) error {
+	if s.coins != nil {
+		return nil
+	}
+
 	var threshold uint64
 	switch mode {
 	case FlushRequired:
@@ -642,6 +675,15 @@ func (b *BlockChain) FlushUtxoCache(mode FlushMode) error {
 	if b.handoff {
 		return errHandoff
 	}
+	if c := b.utxoCache.coins; c != nil {
+		// The store writes older blocks by itself. The newest ones are
+		// only written to make the next start faster.
+		if mode != FlushRequired {
+			return c.fail
+		}
+
+		return cmp.Or(c.fail, c.store.Flush())
+	}
 
 	return b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return b.utxoCache.flush(dbTx, mode, b.BestSnapshot())
@@ -673,26 +715,7 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 			return nil
 		}
 
-		pruned, err := dbTx.BeenPruned()
-		if err != nil {
-			return err
-		}
-		if pruned {
-			return fmt.Errorf("cannot rebuild UTXO set from a pruned " +
-				"database; resync from genesis")
-		}
-		for height := int32(1); height <= tip.height; height++ {
-			if interruptRequested(interrupt) {
-				return errInterruptRequested
-			}
-			node := b.bestChain.NodeByHeight(height)
-			if _, err := dbTx.FetchBlock(&node.hash); err != nil {
-				return fmt.Errorf("cannot rebuild UTXO set: block %s "+
-					"at height %d is unreadable: %w; resync from "+
-					"genesis", node.hash, height, err)
-			}
-		}
-		return nil
+		return b.checkReplayTx(dbTx, interrupt)
 	})
 	if err != nil || !rebuild {
 		return err
@@ -705,6 +728,39 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 	log.Infof("Rebuilding UTXO set from genesis to height %d", tip.height)
 	b.utxoCache = newUtxoCache(b.db, b.utxoCache.maxTotalMemoryUsage)
 	return b.InitConsistentState(tip, interrupt)
+}
+
+// checkReplay returns an error unless all blocks of the best chain can be read.
+func (b *BlockChain) checkReplay(interrupt <-chan struct{}) error {
+	return b.db.View(func(dbTx database.Tx) error {
+		return b.checkReplayTx(dbTx, interrupt)
+	})
+}
+
+func (b *BlockChain) checkReplayTx(dbTx database.Tx,
+	interrupt <-chan struct{}) error {
+
+	pruned, err := dbTx.BeenPruned()
+	if err != nil {
+		return err
+	}
+	if pruned {
+		return fmt.Errorf("cannot rebuild UTXO set from a pruned " +
+			"database; resync from genesis")
+	}
+	for height := int32(1); height <= b.bestChain.Tip().height; height++ {
+		if interruptRequested(interrupt) {
+			return errInterruptRequested
+		}
+		node := b.bestChain.NodeByHeight(height)
+		if _, err := dbTx.FetchBlock(&node.hash); err != nil {
+			return fmt.Errorf("cannot rebuild UTXO set: block %s "+
+				"at height %d is unreadable: %w; resync from "+
+				"genesis", node.hash, height, err)
+		}
+	}
+
+	return nil
 }
 
 // clearUtxoSet empties the persisted UTXO set, which is that of the genesis
@@ -759,6 +815,9 @@ func (b *BlockChain) clearUtxoSet(interrupt <-chan struct{}) error {
 // get changed during the execution of this method.
 func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct{}) error {
 	s := b.utxoCache
+	if s.coins != nil {
+		return b.replayCoins(tip, interrupt)
+	}
 
 	// Load the consistency status from the database.
 	var statusBytes []byte
@@ -805,7 +864,24 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 		return nil
 	}
 
-	lastFlushNode := b.index.LookupNode(statusHash)
+	// A chain that has gone on with a coin store may have left the set behind.
+	// The changes of a block on another branch can't be taken back.
+	lastFlushNode, usable, err := b.blockAt(statusHash)
+	if err != nil {
+		return err
+	}
+	if lastFlushNode == nil {
+		return fmt.Errorf("the UTXO set in the database belongs to block "+
+			"%v, which is not in the best chain. --rebuildutxoset "+
+			"makes it again from the blocks, and --coinstore uses the "+
+			"coin store if there is one", statusHash)
+	}
+	if !usable {
+		return fmt.Errorf("the UTXO set in the database is the one at "+
+			"height %d, and the blocks after that were pruned. "+
+			"--coinstore uses the coin store if there is one",
+			lastFlushNode.height)
+	}
 	log.Infof("Reconstructing UTXO state after an unclean shutdown. The UTXO state is "+
 		"consistent at block %s (%d) but the chainstate is at block %s (%d),  This may "+
 		"take a long time...", statusHash.String(), lastFlushNode.height,
@@ -894,7 +970,11 @@ func (b *BlockChain) InitConsistentState(tip *blockNode, interrupt <-chan struct
 // Example: if the last flush hash was at height 100 and one of the deleted blocks was at
 // height 98, this function will return true.
 func (b *BlockChain) flushNeededAfterPrune(deletedBlockHashes []chainhash.Hash) (bool, error) {
-	node := b.index.LookupNode(&b.utxoCache.lastFlushHash)
+	lastFlushHash := b.utxoCache.lastFlushHash
+	if b.utxoCache.coins != nil {
+		_, lastFlushHash = b.utxoCache.coins.store.Buried()
+	}
+	node := b.index.LookupNode(&lastFlushHash)
 	if node == nil {
 		// If we couldn't find the node where we last flushed at, have the utxo cache
 		// flush to be safe and that will set the last flush hash again.

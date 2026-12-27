@@ -68,6 +68,9 @@ type Config struct {
 	// btcd uses one.
 	Readers int
 
+	// CoinsOnly leaves out the spend journals of the blocks.
+	CoinsOnly bool
+
 	// Out gets a line for each phase.
 	Out io.Writer
 }
@@ -290,8 +293,11 @@ func (b *bench) connect(c *Chain) (string, error) {
 
 		hash, data := Journal(b.Journals + height)
 		start = time.Now()
-		if err := b.store.PutSpent(hash, data); err != nil {
-			return "", err
+		if !b.CoinsOnly {
+			err := b.store.PutSpent(hash, data)
+			if err != nil {
+				return "", err
+			}
 		}
 		journals = append(journals, time.Since(start))
 
@@ -401,6 +407,13 @@ func Run(cfg Config) (err error) {
 		}},
 		{"settle", false, b.settle},
 		{"size", false, b.size},
+		{"stats", false, func() (string, error) {
+			s, ok := b.store.(*coinStore)
+			if !ok {
+				return "", nil
+			}
+			return fmt.Sprintf("%+v", s.Stats()), nil
+		}},
 		{"reopen", false, func() (string, error) {
 			return b.reopen(coin(0))
 		}},
