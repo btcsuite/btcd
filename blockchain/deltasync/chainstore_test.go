@@ -240,6 +240,9 @@ type node struct {
 	// resume is the option ResumeHandoff.
 	resume bool
 
+	// spendFiles is the option SpendFiles.
+	spendFiles bool
+
 	// config is for handOver. If it prunes, handOver goes on from its last
 	// checkpoint.
 	config blockchain.HandoffConfig
@@ -277,6 +280,7 @@ func (n *node) loadPruned(db database.DB, target uint64) error {
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: struct{ database.DB }{db}, ChainParams: &params,
 		Prune: target, ResumeHandoff: n.resume,
+		SpendFiles: n.spendFiles,
 		TimeSource: blockchain.NewMedianTime(),
 		SigCache:   txscript.NewSigCache(1000),
 	})
@@ -308,7 +312,8 @@ func (n *node) process(t *testing.T, blocks []*wire.MsgBlock) {
 	}
 }
 
-// dump returns everything in the database but the location of the blocks.
+// dump returns everything in the database but the location of the blocks. It doesn't
+// tell whether spent outputs are in a file.
 func (n *node) dump(t *testing.T) map[string]string {
 	require.NoError(t, n.FlushUtxoCache(blockchain.FlushRequired))
 	rows := make(map[string]string)
@@ -322,7 +327,15 @@ func (n *node) dump(t *testing.T) map[string]string {
 					rows[fmt.Sprintf("%s/%x", path, k)] =
 						fmt.Sprintf("%x", v)
 				}
-				return nil
+				if path != "/spendjournalfiles" {
+					return nil
+				}
+				delete(rows, fmt.Sprintf("%s/%x", path, k))
+				v, err := tx.(database.FileValues).GetFromFile(b, k)
+				rows[fmt.Sprintf("/spendjournal/%x", k)] =
+					fmt.Sprintf("%x", v)
+
+				return err
 			})
 			if err != nil {
 				return err

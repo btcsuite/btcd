@@ -63,8 +63,11 @@ func DBFetchBlockScripts(dbTx database.Tx, hash *chainhash.Hash) (*BlockScripts,
 	copy(s.PrevHash[:], raw[4:])
 
 	// The decoded scripts don't use the memory of the database.
-	journal := dbTx.Metadata().Bucket(spendJournalBucketName)
-	s.Spent, err = decodeSpentScripts(journal.Get(hash[:]), inputs)
+	journal, err := dbFetchSerializedSpent(dbTx, hash)
+	if err != nil {
+		return nil, err
+	}
+	s.Spent, err = decodeSpentScripts(journal, inputs)
 	if err != nil {
 		return nil, fmt.Errorf("block %v: %w", hash, err)
 	}

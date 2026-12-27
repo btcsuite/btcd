@@ -3248,6 +3248,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		UtxoCacheMaxSize: uint64(cfg.UtxoCacheMaxSizeMiB) * 1024 * 1024,
 		RebuildUtxoSet:   cfg.RebuildUtxoSet,
 		CoinDir:          coinDir(),
+		SpendFiles:       cfg.SpendFiles,
 	})
 	if err != nil {
 		return nil, err

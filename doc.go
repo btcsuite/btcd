@@ -160,6 +160,10 @@ Application Options:
 	    --sigcachemaxsize=      The maximum number of entries in the signature
 	                            verification cache (default: 100000)
 	    --simnet                Use the simulation test network
+	    --spendfiles            Keep the outputs that each block spends, which
+	                            reorganizations need, in files of their own
+	                            instead of the block database, which writes much
+	                            less. Can be turned on and off at any time
 	    --testnet               Use the test network
 	    --torisolation          Enable Tor stream isolation by randomizing user
 	                            credentials for each connection.
