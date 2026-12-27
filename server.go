@@ -1866,25 +1866,34 @@ func (s *server) pushMerkleBlockMsg(sp *serverPeer, hash *chainhash.Hash,
 	// to the filter for the peer.
 	merkle, matchedTxIndices := bloom.NewMerkleBlock(blk, sp.filter)
 
-	// Send the merkleblock.  Only send the done channel with this message
-	// if no transactions will be sent afterwards.
-	var dc chan<- struct{}
-	if len(matchedTxIndices) == 0 {
-		dc = doneChan
+	// The reply is one message per matched transaction, which can be far
+	// more than a peer's send queue holds.  Send them one at a time.
+	send := func(msg wire.Message, encoding wire.MessageEncoding) bool {
+		done := make(chan struct{}, 1)
+		sp.QueueMessageWithEncoding(msg, done, encoding)
+		select {
+		case <-done:
+			return sp.Connected()
+		case <-sp.Done():
+			return false
+		}
 	}
-	sp.QueueMessage(merkle, dc)
+	if doneChan != nil {
+		defer func() { doneChan <- struct{}{} }()
+	}
+
+	// Send the merkleblock.
+	if !send(merkle, wire.BaseEncoding) {
+		return nil
+	}
 
 	// Finally, send any matched transactions.
 	blkTransactions := blk.MsgBlock().Transactions
-	for i, txIndex := range matchedTxIndices {
-		// Only send the done channel on the final transaction.
-		var dc chan<- struct{}
-		if i == len(matchedTxIndices)-1 {
-			dc = doneChan
-		}
-		if txIndex < uint32(len(blkTransactions)) {
-			sp.QueueMessageWithEncoding(blkTransactions[txIndex], dc,
-				encoding)
+	for _, txIndex := range matchedTxIndices {
+		if txIndex < uint32(len(blkTransactions)) &&
+			!send(blkTransactions[txIndex], encoding) {
+
+			return nil
 		}
 	}
 
