@@ -160,6 +160,10 @@ func NewUtxoEntry(
 type UtxoViewpoint struct {
 	entries  map[wire.OutPoint]*UtxoEntry
 	bestHash chainhash.Hash
+
+	// coins is where fetchEntryByHash looks if the UTXO set is not in the
+	// database.
+	coins *coinSet
 }
 
 // BestHash returns the hash of the best block in the chain the view currently
@@ -391,6 +395,10 @@ func (view *UtxoViewpoint) fetchEntryByHash(db database.DB, hash *chainhash.Hash
 		if entry != nil {
 			return entry, nil
 		}
+	}
+
+	if view.coins != nil {
+		return view.coins.fetchByHash(hash)
 	}
 
 	// Check the database since it doesn't exist in the view.  This will
@@ -715,6 +723,16 @@ func (b *BlockChain) FetchUtxoView(tx *btcutil.Tx) (*UtxoViewpoint, error) {
 	view := NewUtxoViewpoint()
 	b.chainLock.RLock()
 	defer b.chainLock.RUnlock()
+
+	// The coin store returns entries of its own.
+	if coins := b.utxoCache.coins; coins != nil {
+		entries, err := coins.fetchEntries(needed, false)
+		for i, entry := range entries {
+			view.entries[needed[i]] = entry
+		}
+		return view, err
+	}
+
 	err := b.db.View(func(dbTx database.Tx) error {
 		bucket := dbTx.Metadata().Bucket(utxoSetBucketName)
 		for _, outpoint := range needed {
@@ -735,6 +753,21 @@ func (b *BlockChain) FetchUtxoView(tx *btcutil.Tx) (*UtxoViewpoint, error) {
 	return view, err
 }
 
+// fetchFromCoinStore looks up coins at the tip, next to other readers, and returns
+// false if the chain has no coin store.
+func (b *BlockChain) fetchFromCoinStore(ops []wire.OutPoint) ([]*UtxoEntry, bool,
+	error) {
+
+	b.chainLock.RLock()
+	defer b.chainLock.RUnlock()
+	if b.utxoCache.coins == nil {
+		return nil, false, nil
+	}
+	entries, err := b.utxoCache.coins.fetchEntries(ops, false)
+
+	return entries, true, err
+}
+
 // FetchUtxoEntry loads and returns the requested unspent transaction output
 // from the point of view of the end of the main chain.
 //
@@ -746,6 +779,14 @@ func (b *BlockChain) FetchUtxoView(tx *btcutil.Tx) (*UtxoViewpoint, error) {
 // This function is safe for concurrent access however the returned entry (if
 // any) is NOT.
 func (b *BlockChain) FetchUtxoEntry(outpoint wire.OutPoint) (*UtxoEntry, error) {
+	entries, ok, err := b.fetchFromCoinStore([]wire.OutPoint{outpoint})
+	if ok {
+		if err != nil {
+			return nil, err
+		}
+		return entries[0], nil
+	}
+
 	b.chainLock.RLock()
 	defer b.chainLock.RUnlock()
 
@@ -756,7 +797,7 @@ func (b *BlockChain) FetchUtxoEntry(outpoint wire.OutPoint) (*UtxoEntry, error) 
 	// Inventory lookups can be chosen by a remote peer. Read uncached
 	// outputs from disk without filling the shared cache.
 	var entry *UtxoEntry
-	err := b.utxoCache.db.View(func(tx database.Tx) error {
+	err = b.utxoCache.db.View(func(tx database.Tx) error {
 		var err error
 		entry, err = dbFetchUtxoEntry(
 			tx, tx.Metadata().Bucket(utxoSetBucketName), outpoint,

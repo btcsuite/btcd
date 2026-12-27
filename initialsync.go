@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -62,11 +63,16 @@ var fastSyncSimNet string
 
 // noFastSync returns the reason to use only the normal sync for an empty
 // database, or an empty string if there is none.
-func noFastSync(memory uint64) string {
+func noFastSync(goos string, memory uint64) string {
 	seeds := !cfg.DisableDNSSeed && len(activeNetParams.DNSSeeds) > 0
 	switch {
 	case cfg.NoFastSync:
 		return "--nofastsync is set"
+
+	case goos == "windows":
+		// Its files are renamed while they are open, and it makes the
+		// names in a directory durable, which Windows doesn't allow.
+		return "the fast one doesn't work on Windows"
 
 	case cfg.RegressionTest, cfg.SimNet && fastSyncSimNet == "":
 		// The first node of such a network has nobody to wait for.
@@ -105,7 +111,7 @@ func runFastSync(db database.DB, warmup *warmupServer,
 		return os.RemoveAll(dir)
 	}
 	memory := systemMemory()
-	if reason := noFastSync(memory); reason != "" {
+	if reason := noFastSync(runtime.GOOS, memory); reason != "" {
 		syncLog.Infof("Using the normal sync from the start, since %s",
 			reason)
 		return nil
@@ -137,7 +143,7 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.Peers = min(fastSyncPeers, max(cfg.MaxPeers, 1))
 	opts.Bury, opts.AssumeValid = fastSyncBury, cfg.assumeValid
 	opts.Memory = memory
-	opts.BadBlockDir = cfg.LogDir
+	opts.CoinDir, opts.BadBlockDir = coinDir(), cfg.LogDir
 	opts.PruneTarget = cfg.Prune * 1024 * 1024
 	if !cfg.NoCFilters {
 		opts.Indexes = append(opts.Indexes, indexers.NewCfIndex(

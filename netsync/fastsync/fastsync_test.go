@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/blockchain"
+	"github.com/btcsuite/btcd/blockchain/coinstore"
 	"github.com/btcsuite/btcd/blockchain/deltasync"
 	"github.com/btcsuite/btcd/blockchain/fullblocktests"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -286,20 +287,37 @@ func TestCancel(t *testing.T) {
 }
 
 // TestBtcd hands a chain to the database of btcd, after an attempt that was cut
-// short, and lets that go on with the blocks that follow.
+// short, and lets that go on with the blocks that follow. It does the same with a
+// coin store, and compares the coins.
 func TestBtcd(t *testing.T) {
 	chain := testChain(t)
+	dir := filepath.Join(t.TempDir(), "coins")
+	db := testBtcd(t, chain, "")
+	testBtcd(t, chain, dir)
+	store, err := coinstore.Open(dir, coinstore.DefaultOptions())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, store.Close()) }()
+	require.NoError(t, store.Flush())
+	n, err := blockchain.VerifyCoins(db, store)
+	require.NoError(t, err)
+	require.Greater(t, n, 100)
+}
+
+func testBtcd(t *testing.T, chain []*wire.MsgBlock,
+	coinDir string) database.DB {
+
 	tip := len(chain) - 20
 	var requests atomic.Int64
 	db, err := database.Create(
 		"ffldb", t.TempDir(), chaincfg.RegressionNetParams.Net,
 	)
 	require.NoError(t, err)
-	defer func() { require.NoError(t, db.Close()) }()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	opts := &Config{
 		Params: &chaincfg.RegressionNetParams,
 		Dir:    t.TempDir(), DB: db, CheckpointEvery: time.Second,
-		Peers: 1, Workers: 2, BufferMB: 32, Stop: int32(tip),
+		CoinDir: coinDir,
+		Peers:   1, Workers: 2, BufferMB: 32, Stop: int32(tip),
 		Connect: []string{serve(t, chain, &requests, func(
 			b *wire.MsgBlock) *wire.MsgBlock {
 
@@ -356,6 +374,9 @@ func TestBtcd(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.EqualValues(t, len(chain), node.BestSnapshot().Height)
+	require.NoError(t, node.FlushUtxoCache(blockchain.FlushRequired))
+
+	return db
 }
 
 // TestChooseTip checks that the tip only stays when there are coins for it.

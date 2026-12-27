@@ -3078,7 +3078,7 @@ func setupRPCListeners() ([]net.Listener, error) {
 // connections from peers.
 func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 	db database.DB, chainParams *chaincfg.Params,
-	interrupt <-chan struct{}) (*server, error) {
+	interrupt <-chan struct{}) (_ *server, err error) {
 
 	services := defaultServices
 	if cfg.NoPeerBloomFilters {
@@ -3194,7 +3194,6 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 	}
 
 	// Create a new block chain instance with the appropriate configuration.
-	var err error
 	s.chain, err = blockchain.New(&blockchain.Config{
 		DB:               s.db,
 		Interrupt:        interrupt,
@@ -3207,10 +3206,16 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 		Prune:            cfg.Prune * 1024 * 1024,
 		UtxoCacheMaxSize: uint64(cfg.UtxoCacheMaxSizeMiB) * 1024 * 1024,
 		RebuildUtxoSet:   cfg.RebuildUtxoSet,
+		CoinDir:          coinDir(),
 	})
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = s.chain.Close()
+		}
+	}()
 
 	// Search for a FeeEstimator state in the database. If none can be found
 	// or if it cannot be loaded, create a new one.

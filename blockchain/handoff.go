@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/btcsuite/btcd/blockchain/coindelta"
+	"github.com/btcsuite/btcd/blockchain/coinstore"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
@@ -119,8 +120,13 @@ var errHandoffOver = errors.New("the handoff is over")
 //   - Commit then writes the block index, the best state, the end of the indexes
 //     and the consistency hash of the UTXO set in one transaction.
 //
-// LoadCoins also records how far it is. A chain that is opened with ResumeHandoff
-// keeps the coins, and another handoff to the same block only adds the rest.
+// If the chain has a coin store, LoadCoins replaces it. The store then belongs to a
+// block that the chain doesn't have until Commit, and New either keeps it for
+// another handoff or empties it.
+//
+// Otherwise LoadCoins also records how far it is. A chain that is opened with
+// ResumeHandoff keeps the coins, and another handoff to the same block only adds the
+// rest.
 //
 // The database applies transactions in order, and the mark is durable before any
 // coin that bypasses its cache, so after a crash the chain is
@@ -142,6 +148,10 @@ type Handoff struct {
 	// have been written.
 	coins  *handoffCoins
 	loaded bool
+
+	// replaced is whether the coin store of the chain, if it has one, is no
+	// longer that of the genesis block.
+	replaced bool
 
 	// over is whether Commit has succeeded or Abort was called. From then on
 	// the chain may be anywhere, and must not be touched. It is guarded by
@@ -234,7 +244,7 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 	defer b.chainLock.Unlock()
 
 	switch {
-	case b.handoff && b.handoffCoins == nil:
+	case b.handoff && b.handoffCoins == nil && !b.handoffStore:
 		return nil, errHandoff
 
 	case b.indexManager != nil || b.pruneTarget != 0:
@@ -256,6 +266,7 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 		}
 	}
 
+	loaded := false
 	coins := b.handoffCoins
 	if coins != nil && coins.tip != node.hash {
 		if err := b.clearUtxoSet(nil); err != nil {
@@ -297,7 +308,17 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 			return nil, err
 		}
 	}
-	b.handoff, b.handoffCoins = true, nil
+	if b.handoffStore {
+		// An earlier handoff was interrupted before Commit.
+		_, hash := b.utxoCache.coins.store.Buried()
+		loaded = hash == node.hash
+		if !loaded {
+			if err := b.emptyCoinStore(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	b.handoff, b.handoffCoins, b.handoffStore = true, nil, false
 
 	// An orphan would be taken for known when it comes again, but nothing
 	// connects it after its parent any more.
@@ -308,6 +329,7 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 
 	h := &Handoff{
 		chain: b, tip: node, coins: coins, HandoffConfig: cfg,
+		loaded: loaded, replaced: loaded,
 		numTxns: make([]atomic.Uint32, tip+1),
 		done:    make(chan struct{}),
 	}
@@ -433,7 +455,8 @@ func (h *Handoff) Abort() error {
 
 	var clean bool
 	err := h.chain.db.View(func(dbTx database.Tx) error {
-		clean = string(dbFetchUtxoStateConsistency(dbTx)) != utxoClearing
+		clean = !h.replaced && string(
+			dbFetchUtxoStateConsistency(dbTx)) != utxoClearing
 		return nil
 	})
 	if err != nil {
@@ -727,6 +750,9 @@ func (h *Handoff) LoadCoins(ctx context.Context, utxos *coindelta.Delta,
 	if over {
 		return errHandoffOver
 	}
+	if h.chain.utxoCache.coins != nil {
+		return h.buildCoinStore(ctx, utxos, workers, memory)
+	}
 
 	err := h.chain.db.Update(func(dbTx database.Tx) error {
 		meta := dbTx.Metadata()
@@ -799,6 +825,99 @@ func (h *Handoff) LoadCoins(ctx context.Context, utxos *coindelta.Delta,
 	if err := cmp.Or(writeErr, readErr); err != nil {
 		return err
 	}
+	h.loaded = true
+
+	return nil
+}
+
+// emptyCoinStore replaces the coin store of a chain by that of the genesis block.
+func (b *BlockChain) emptyCoinStore() error {
+	c := b.utxoCache.coins
+	if err := c.store.Close(); err != nil {
+		return err
+	}
+	if err := coinstore.Remove(c.dir); err != nil {
+		return err
+	}
+	store, err := coinstore.New(
+		c.dir, b.bestChain.Genesis().hash, coinstore.DefaultOptions(),
+	)
+	if err != nil {
+		return err
+	}
+	if err := store.Close(); err != nil {
+		return err
+	}
+	if store, err = openCoinStore(c.dir, b.db); err != nil {
+		return err
+	}
+	b.utxoCache.coins = newCoinSet(store, c.dir)
+
+	return nil
+}
+
+// buildCoinStore does the work of LoadCoins for a chain with a coin store. The
+// delta is sorted the way that the store is, so the coins are only copied.
+func (h *Handoff) buildCoinStore(ctx context.Context, utxos *coindelta.Delta,
+	workers int, memory int64) error {
+
+	if h.loaded {
+		log.Infof("The coin store is complete already")
+		return nil
+	}
+	b := h.chain
+	c := b.utxoCache.coins
+	b.chainLock.Lock()
+	h.replaced = true
+	c.broken(errHandoff)
+	err := cmp.Or(c.store.Close(), coinstore.Remove(c.dir))
+	b.chainLock.Unlock()
+	if err != nil {
+		return err
+	}
+
+	// Every worker has the hashes of the coins in a shard of the store in memory.
+	need := int64(utxos.NumCreates())*8/coinstore.NumShards + 1
+	workers = int(min(int64(workers), max(memory/need, 1)))
+
+	const each = coindelta.NumShards / coinstore.NumShards
+	err = coinstore.Build(c.dir, utxos.Salt(), h.tip.height, h.tip.hash,
+		workers, func(shard int, add func(*wire.OutPoint, []byte) error) error {
+
+			n := 0
+			var value []byte
+			put := func(op wire.OutPoint, coin coindelta.Coin) error {
+				if n++; n%4096 == 0 && ctx.Err() != nil {
+					return ctx.Err()
+				}
+
+				// See readCoins.
+				if txscript.IsUnspendable(coin.PkScript) {
+					return nil
+				}
+				value = appendCoin(value[:0], &coin)
+
+				return add(&op, value)
+			}
+			for i := shard * each; i < (shard+1)*each; i++ {
+				err := cmp.Or(ctx.Err(), utxos.ForEachCoinIn(i, put))
+				if err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	store, err := openCoinStore(c.dir, b.db)
+	if err != nil {
+		return err
+	}
+	b.chainLock.Lock()
+	b.utxoCache.coins = newCoinSet(store, c.dir)
+	b.chainLock.Unlock()
 	h.loaded = true
 
 	return nil
@@ -1088,6 +1207,11 @@ func (h *Handoff) Commit() error {
 			return err
 		}
 
+		if b.utxoCache.coins != nil {
+			// The set in the database stays that of the genesis
+			// block, which is empty.
+			return nil
+		}
 		err = dbTx.Metadata().Delete(handoffCoinsKeyName)
 		if err != nil {
 			return err

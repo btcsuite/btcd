@@ -152,6 +152,10 @@ type BlockChain struct {
 	// starts.  It is protected by the chain lock.
 	handoffCoins *handoffCoins
 
+	// handoffStore is whether the coin store already belongs to the end of
+	// a handoff that was interrupted. It is reset like handoffCoins.
+	handoffStore bool
+
 	// These fields are related to handling of orphan blocks.  They are
 	// protected by a combination of the chain lock and the orphan lock.
 	orphanLock   sync.RWMutex
@@ -679,6 +683,12 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 				if err != nil {
 					return err
 				}
+				if needsFlush && b.utxoCache.coins != nil {
+					// The store keeps fewer blocks in memory
+					// than a pruned chain has.
+					return AssertError("pruned a block " +
+						"that the coin store needs")
+				}
 				if needsFlush {
 					// Since the deleted hashes are past our last
 					// flush block, flush the utxo cache now.
@@ -726,6 +736,10 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 		return err
 	}
 
+	if err := b.utxoCache.blockConnected(&node.hash); err != nil {
+		return err
+	}
+
 	// This node is now the end of the best chain.
 	b.bestChain.SetTip(node)
 
@@ -749,6 +763,9 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 
 	// Since we may have changed the UTXO cache, we make sure it didn't exceed its
 	// maximum size.  If we're pruned and have flushed already, this will be a no-op.
+	if b.utxoCache.coins != nil {
+		return nil
+	}
 	return b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return b.utxoCache.flush(dbTx, FlushIfNeeded, state)
 	})
@@ -795,6 +812,13 @@ func (b *BlockChain) disconnectBlock(node *blockNode, block *btcutil.Block, view
 	state := newBestState(prevNode, blockSize, blockWeight, numTxns,
 		newTotalTxns, CalcPastMedianTime(prevNode))
 
+	coins := b.utxoCache.coins
+	if coins != nil {
+		err := coins.disconnect(block, &prevNode.hash, view)
+		if err != nil {
+			return err
+		}
+	}
 	err = b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		// Update best block state.
 		err := dbPutBestState(dbTx, state, prevNode.workSum)
@@ -821,9 +845,11 @@ func (b *BlockChain) disconnectBlock(node *blockNode, block *btcutil.Block, view
 		// Update the utxo set using the state of the utxo view.  This
 		// entails restoring all of the utxos spent and removing the new
 		// ones created by the block.
-		err = dbPutUtxoView(dbTx, view)
-		if err != nil {
-			return err
+		if coins == nil {
+			err = dbPutUtxoView(dbTx, view)
+			if err != nil {
+				return err
+			}
 		}
 
 		// Before we delete the spend journal entry for this back,
@@ -853,6 +879,9 @@ func (b *BlockChain) disconnectBlock(node *blockNode, block *btcutil.Block, view
 		return nil
 	})
 	if err != nil {
+		if coins != nil {
+			coins.broken(err)
+		}
 		return err
 	}
 
@@ -928,6 +957,7 @@ func (b *BlockChain) reorganizeChain(detachNodes, attachNodes *list.List) error 
 	// view to be valid from the viewpoint of each block being disconnected.
 	view := NewUtxoViewpoint()
 	view.SetBestHash(&b.bestChain.Tip().hash)
+	view.coins = b.utxoCache.coins
 
 	// Disconnect blocks from the main chain.
 	for i, e := 0, detachNodes.Front(); e != nil; i, e = i+1, e.Next() {
@@ -1063,6 +1093,7 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 	// and remove the utxos created by the blocks.
 	view := NewUtxoViewpoint()
 	view.SetBestHash(&tip.hash)
+	view.coins = b.utxoCache.coins
 	for e := detachNodes.Front(); e != nil; e = e.Next() {
 		n := e.Value.(*blockNode)
 		var block *btcutil.Block
@@ -2320,6 +2351,13 @@ type Config struct {
 	// blocks will be deleted.
 	Prune uint64
 
+	// CoinDir is the directory of the coin store that has the UTXO set. If it
+	// is empty, the set is in the database. A store that doesn't exist is
+	// made from the set in the database, which is not updated any more from
+	// then on. The blocks that either of them lacks are connected to it when
+	// the chain is opened. Close must be called at the end.
+	CoinDir string
+
 	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
 	// from retained best-chain blocks before optional indexes initialize.
 	RebuildUtxoSet bool
@@ -2332,7 +2370,7 @@ type Config struct {
 }
 
 // New returns a BlockChain instance using the provided configuration details.
-func New(config *Config) (*BlockChain, error) {
+func New(config *Config) (_ *BlockChain, err error) {
 	// Enforce required config fields.
 	if config.DB == nil {
 		return nil, AssertError("blockchain.New database is nil")
@@ -2420,8 +2458,22 @@ func New(config *Config) (*BlockChain, error) {
 	if err := b.verifyUnreachedCheckpointScripts(config.Interrupt); err != nil {
 		return nil, err
 	}
-	if config.ResumeHandoff && !config.RebuildUtxoSet &&
-		config.IndexManager == nil && config.Prune == 0 {
+	resume := config.ResumeHandoff && config.IndexManager == nil &&
+		config.Prune == 0
+	if config.CoinDir != "" {
+		err := b.openCoins(
+			config.CoinDir, config.RebuildUtxoSet,
+			resume && !config.RebuildUtxoSet, config.Interrupt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				_ = b.Close()
+			}
+		}()
+	} else if resume && !config.RebuildUtxoSet {
 
 		coins, err := b.fetchHandoffCoins()
 		if err != nil {
@@ -2429,7 +2481,7 @@ func New(config *Config) (*BlockChain, error) {
 		}
 		b.handoff, b.handoffCoins = coins != nil, coins
 	}
-	if !b.handoff {
+	if !b.handoff && config.CoinDir == "" {
 		err := b.maybeRebuildUtxoSet(
 			config.RebuildUtxoSet, config.Interrupt,
 		)
