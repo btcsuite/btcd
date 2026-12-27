@@ -1360,6 +1360,7 @@ func setupMempoolSyncManager(t *testing.T, params *chaincfg.Params,
 		},
 		IsDeploymentActive: chain.IsDeploymentActive,
 		SigCache:           txscript.NewSigCache(1000),
+		HashCache:          txscript.NewHashCache(1000),
 		FeeEstimator:       feeEstimator,
 	})
 
