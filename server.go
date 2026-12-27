@@ -309,6 +309,10 @@ type server struct {
 	addrIndex *indexers.AddrIndex
 	cfIndex   *indexers.CfIndex
 
+	// storeIndex has the first two if --indexstore is set, and is nil
+	// otherwise.
+	storeIndex *indexers.StoreIndex
+
 	// The fee estimator keeps track of how long transactions are left in
 	// the mempool before they are mined into blocks.
 	feeEstimator *mempool.FeeEstimator
@@ -3162,11 +3166,15 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 			indxLog.Info("Transaction index is enabled")
 		}
 
-		s.txIndex = indexers.NewTxIndex(db)
-		indexes = append(indexes, s.txIndex)
+		if !cfg.IndexStore {
+			s.txIndex = indexers.NewTxIndex(db)
+			indexes = append(indexes, s.txIndex)
+		}
 	}
 	if cfg.AddrIndex {
 		indxLog.Info("Address index is enabled")
+	}
+	if cfg.AddrIndex && !cfg.IndexStore {
 		s.addrIndex = indexers.NewAddrIndex(db, chainParams)
 		indexes = append(indexes, s.addrIndex)
 	}
@@ -3180,6 +3188,21 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 	var indexManager blockchain.IndexManager
 	if len(indexes) > 0 {
 		indexManager = indexers.NewManager(db, indexes)
+	}
+	if cfg.TxIndex && cfg.IndexStore {
+		s.storeIndex = indexers.NewStoreIndex(
+			indexDir(), db, chainParams, cfg.AddrIndex, indexManager,
+		)
+		s.txIndex = indexers.NewStoreTxIndex(s.storeIndex)
+		if cfg.AddrIndex {
+			s.addrIndex = indexers.NewStoreAddrIndex(s.storeIndex)
+		}
+		indexManager = s.storeIndex
+		defer func() {
+			if err != nil {
+				_ = s.storeIndex.Close()
+			}
+		}()
 	}
 
 	// Merge given checkpoints with the default ones unless they are disabled.

@@ -79,6 +79,11 @@ Application Options:
 	    --limitfreerelay=       Limit relay of transactions with no transaction
 	                            fee to the given amount in thousands of bytes per
 	                            minute (default: 15)
+	    --indexstore            Keep the transaction and address indexes in a
+	                            store of their own instead of the block
+	                            database, which takes much less space. It is
+	                            built during the first sync, or at the first
+	                            start
 	    --listen=               Add an interface/port to listen for connections
 	                            (default all interfaces port: 8333, testnet:
 	                            18333, signet: 38333)

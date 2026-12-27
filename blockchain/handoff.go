@@ -209,6 +209,14 @@ type HandoffIndex interface {
 	FinishHandoff(dbTx database.Tx, blocks []chainhash.Hash) (int32, error)
 }
 
+// HandoffSyncer is a HandoffIndex that stores its entries by itself, outside of the
+// database.
+type HandoffSyncer interface {
+	// SyncHandoff makes the entries of all blocks durable whose HandoffBlock
+	// has returned.
+	SyncHandoff() error
+}
+
 // handoffWrite is a block, or what is derived from it, on its way to the database.
 type handoffWrite struct {
 	// block is nil for a journal entry. The size of its serialization, or of
@@ -524,6 +532,14 @@ func (h *Handoff) Sync() error {
 	flusher, ok := h.chain.db.(database.Flusher)
 	if !ok {
 		return errors.New("the database can't be flushed")
+	}
+
+	for _, index := range h.Indexes {
+		if syncer, ok := index.(HandoffSyncer); ok {
+			if err := syncer.SyncHandoff(); err != nil {
+				return err
+			}
+		}
 	}
 
 	// An empty write comes after all that was queued before.

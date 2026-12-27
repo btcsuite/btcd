@@ -610,6 +610,11 @@ type AddrIndex struct {
 	db          database.DB
 	chainParams *chaincfg.Params
 
+	// store has the index of confirmed transactions if it isn't nil.  Then
+	// only the methods to look up addresses, and the ones for unconfirmed
+	// transactions, may be used.
+	store *StoreIndex
+
 	// The following fields are used to quickly link transactions and
 	// addresses that have not been included into a block yet when an
 	// address index is being maintained.  The are protected by the
@@ -823,6 +828,12 @@ func (idx *AddrIndex) DisconnectBlock(dbTx database.Tx, block *btcutil.Block,
 // This function is safe for concurrent access.
 func (idx *AddrIndex) TxRegionsForAddress(dbTx database.Tx, addr address.Address,
 	numToSkip, numRequested uint32, reverse bool) ([]database.BlockRegion, uint32, error) {
+
+	if idx.store != nil {
+		return idx.store.addrRegions(
+			dbTx, addr, numToSkip, numRequested, reverse,
+		)
+	}
 
 	addrKey, err := addrToKey(addr)
 	if err != nil {

@@ -102,6 +102,12 @@ func realMain() error {
 		if err := importer.chain.Close(); err != nil {
 			log.Errorf("Failed to close the chain: %v", err)
 		}
+		if importer.storeIndex != nil {
+			if err := importer.storeIndex.Close(); err != nil {
+				log.Errorf("Failed to close the index "+
+					"store: %v", err)
+			}
+		}
 	}()
 
 	// Perform the import asynchronously.  This allows blocks to be
