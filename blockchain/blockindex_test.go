@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/require"
 )
 
 // countingDB wraps a database.DB and counts the number of Update calls.
@@ -177,4 +179,33 @@ func TestAncestor(t *testing.T) {
 				blockNode.ancestor.height)
 		}
 	}
+}
+
+// TestRecentHashes checks that the recent blocks are found on all branches, also
+// after blocks were added or the height went down.
+func TestRecentHashes(t *testing.T) {
+	index := newBlockIndex(nil, &chaincfg.RegressionNetParams)
+	add := func(height int32, nonce byte, status blockStatus) chainhash.Hash {
+		node := &blockNode{
+			hash:   chainhash.Hash{byte(height), nonce},
+			height: height, status: status,
+		}
+		index.addNode(node)
+		return node.hash
+	}
+	var main []chainhash.Hash
+	for h := range int32(10) {
+		main = append(main, add(h, 0, statusDataStored))
+	}
+	add(9, 1, statusHeaderStored)
+	side := add(8, 2, statusDataStored)
+
+	require.ElementsMatch(t, append([]chainhash.Hash{side}, main[7:]...),
+		index.recentHashes(7))
+	later := add(10, 0, statusDataStored)
+	add(3, 1, statusDataStored)
+	require.ElementsMatch(t, []chainhash.Hash{main[9], later},
+		index.recentHashes(9))
+	require.ElementsMatch(t, append([]chainhash.Hash{side, later},
+		main[5:]...), index.recentHashes(5))
 }

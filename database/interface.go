@@ -8,6 +8,8 @@
 package database
 
 import (
+	"iter"
+
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 )
@@ -390,10 +392,11 @@ type Tx interface {
 	FetchBlockRegions(regions []BlockRegion) ([][]byte, error)
 
 	// PruneBlocks deletes the oldest block files until it reaches the target
-	// size (specified in bytes), but retains the file containing retainFrom
-	// and all newer files. A nil retainFrom permits pruning to the target
-	// without a chain retention boundary. The target may be exceeded when
-	// retaining the protected files requires it.
+	// size (specified in bytes), but keeps the oldest file that contains one
+	// of the retained blocks and all newer files. Blocks may be stored in any
+	// order, so every block that must stay has to be named. Those that are
+	// not stored are ignored, but if none is, nothing is pruned. The target
+	// may be exceeded when keeping the protected files requires it.
 	//
 	// The interface contract guarantees at least the following errors will
 	// be returned (other implementation-specific errors are possible):
@@ -405,7 +408,7 @@ type Tx interface {
 	// has ended results in undefined behavior.  This constraint prevents
 	// additional data copies and allows support for memory-mapped database
 	// implementations.
-	PruneBlocks(targetSize uint64, retainFrom *chainhash.Hash) ([]chainhash.Hash, error)
+	PruneBlocks(targetSize uint64, retain []chainhash.Hash) ([]chainhash.Hash, error)
 
 	// BeenPruned returns if the block storage has ever been pruned.
 	//
@@ -486,4 +489,27 @@ type DB interface {
 	// block until all database transactions have been finalized (rolled
 	// back or committed).
 	Close() error
+}
+
+// BulkLoader is implemented by databases that can take in many sorted rows
+// faster than through transactions.
+type BulkLoader interface {
+	// BulkLoad stores rows in the bucket at the path below the metadata
+	// bucket. The keys must be in ascending order. The rows are read while
+	// other transactions go on, but no transaction may touch the same rows
+	// at that time, and rows itself must not use the database.
+	//
+	// This is not atomic. After a failure or a crash, any number of rows
+	// from the start may be there. All transactions that were committed
+	// before the call are durable before the first row is, and all rows are
+	// durable when the method returns without an error.
+	BulkLoad(path [][]byte, rows iter.Seq2[[]byte, []byte]) error
+}
+
+// Flusher is implemented by databases that keep committed transactions in memory
+// for a while.
+type Flusher interface {
+	// Flush makes all transactions durable that were committed before the
+	// call. It must not be called within a transaction.
+	Flush() error
 }

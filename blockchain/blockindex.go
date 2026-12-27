@@ -6,6 +6,7 @@ package blockchain
 
 import (
 	"math/big"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -371,6 +372,11 @@ type blockIndex struct {
 	sync.RWMutex
 	index map[chainhash.Hash]*blockNode
 	dirty map[*blockNode]struct{}
+
+	// recent has all nodes from height recentFrom on, once recentHashes was
+	// called. Otherwise it is nil.
+	recent     []*blockNode
+	recentFrom int32
 }
 
 // newBlockIndex returns a new empty instance of a block index.  The index will
@@ -425,6 +431,43 @@ func (bi *blockIndex) AddNode(node *blockNode) {
 // This function is NOT safe for concurrent access.
 func (bi *blockIndex) addNode(node *blockNode) {
 	bi.index[node.hash] = node
+	if bi.recent != nil && node.height >= bi.recentFrom {
+		bi.recent = append(bi.recent, node)
+	}
+}
+
+// recentHashes returns the hashes of the blocks on all branches that have data
+// and at least the given height. It only looks at the whole index for the first
+// call, or if the height is lower than in the call before.
+//
+// This function is safe for concurrent access.
+func (bi *blockIndex) recentHashes(height int32) []chainhash.Hash {
+	bi.Lock()
+	defer bi.Unlock()
+
+	if bi.recent == nil || height < bi.recentFrom {
+		bi.recent = make([]*blockNode, 0, 2*minPruneBlocksToKeep)
+		for _, node := range bi.index {
+			if node.height >= height {
+				bi.recent = append(bi.recent, node)
+			}
+		}
+	} else if height > bi.recentFrom {
+		bi.recent = slices.DeleteFunc(bi.recent,
+			func(node *blockNode) bool {
+				return node.height < height
+			})
+	}
+	bi.recentFrom = height
+
+	hashes := make([]chainhash.Hash, 0, len(bi.recent))
+	for _, node := range bi.recent {
+		if node.status.HaveData() {
+			hashes = append(hashes, node.hash)
+		}
+	}
+
+	return hashes
 }
 
 // NodeStatus provides concurrent-safe access to the status field of a node.

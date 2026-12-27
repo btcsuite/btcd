@@ -7,6 +7,7 @@ package ffldb
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -117,9 +118,9 @@ func TestPruneRetainsRecentChainFile(t *testing.T) {
 	require.True(t, found)
 
 	target := 2 * uint64(store.maxBlockFileSize)
-	missing := chainhash.Hash{0x42}
+	missing := []chainhash.Hash{{0x42}, {0x43}}
 	require.NoError(t, idb.Update(func(tx database.Tx) error {
-		_, err := tx.PruneBlocks(target, &missing)
+		_, err := tx.PruneBlocks(target, missing)
 		return err
 	}))
 	unchangedFirst, _, _, err := scanBlockFiles(store.basePath)
@@ -127,7 +128,10 @@ func TestPruneRetainsRecentChainFile(t *testing.T) {
 	require.Equal(t, first, unchangedFirst)
 
 	require.NoError(t, idb.Update(func(tx database.Tx) error {
-		_, err := tx.PruneBlocks(target, &retainHash)
+		// The order doesn't matter, only the file.
+		newest := *blocks[len(blocks)-1].Hash()
+		_, err := tx.PruneBlocks(target,
+			[]chainhash.Hash{newest, {0x42}, retainHash, newest})
 		return err
 	}))
 	first, _, _, err = scanBlockFiles(store.basePath)
@@ -146,6 +150,75 @@ func TestPruneRetainsRecentChainFile(t *testing.T) {
 	require.NoError(t, idb.View(func(tx database.Tx) error {
 		have, err := tx.HasBlock(&retainHash)
 		require.False(t, have)
+		return err
+	}))
+}
+
+// syncedFile notes whether it was closed with bytes that were never synced.
+type syncedFile struct {
+	filer
+	dirty bool
+	lost  *int
+}
+
+func (f *syncedFile) WriteAt(b []byte, offset int64) (int, error) {
+	f.dirty = true
+	return f.filer.WriteAt(b, offset)
+}
+
+func (f *syncedFile) Sync() error {
+	f.dirty = false
+	return f.filer.Sync()
+}
+
+func (f *syncedFile) Close() error {
+	if f.dirty {
+		*f.lost++
+	}
+	return f.filer.Close()
+}
+
+// TestPruneCrash checks what a crash leaves right after pruning. No location of
+// a block in a deleted file may come back, and all full files must be synced.
+func TestPruneCrash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	idb, err := openDB(path, blockDataNet, true)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, idb.Close()) }()
+	store := idb.(*db).store
+	store.maxBlockFileSize = 2048
+	lost, open := 0, store.openWriteFileFunc
+	store.openWriteFileFunc = func(fileNum uint32) (filer, error) {
+		file, err := open(fileNum)
+		return &syncedFile{filer: file, lost: &lost}, err
+	}
+	blocks, err := loadBlocks(t, blockDataFile, blockDataNet)
+	require.NoError(t, err)
+	require.NoError(t, idb.Update(func(tx database.Tx) error {
+		for _, block := range blocks {
+			if err := tx.StoreBlock(block); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	require.Zero(t, lost)
+	require.NoError(t, idb.(*db).cache.flush())
+	var deleted []chainhash.Hash
+	require.NoError(t, idb.Update(func(tx database.Tx) error {
+		deleted, err = tx.PruneBlocks(3*2048, nil)
+		return err
+	}))
+	require.NotEmpty(t, deleted)
+
+	copied := filepath.Join(t.TempDir(), "copy")
+	require.NoError(t, os.CopyFS(copied, os.DirFS(path)))
+	crashed, err := openDB(copied, blockDataNet, false)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, crashed.Close()) }()
+	require.NoError(t, crashed.View(func(tx database.Tx) error {
+		has, err := tx.HasBlocks(deleted)
+		require.NotContains(t, has, true)
 		return err
 	}))
 }
