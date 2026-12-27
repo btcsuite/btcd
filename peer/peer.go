@@ -44,9 +44,17 @@ const (
 	// outputBufferSize is the number of elements the output channels use.
 	outputBufferSize = 50
 
+	// maxPendingMessages is the number of complete messages retained behind
+	// the message currently being written to a peer.
+	maxPendingMessages = outputBufferSize
+
 	// invTrickleSize is the maximum amount of inventory to send in a single
 	// message when trickling inventory to remote peers.
 	maxInvTrickleSize = 1000
+
+	// maxPendingInventory keeps the inventory queue within the same number
+	// of full trickle batches as the complete-message queue.
+	maxPendingInventory = maxPendingMessages * maxInvTrickleSize
 
 	// maxKnownInventory is the maximum number of items to keep in the known
 	// inventory cache.
@@ -351,29 +359,42 @@ func newNetAddress(addr net.Addr, services wire.ServiceFlag) (*wire.NetAddress, 
 // when the message has been sent (or won't be sent due to things such as
 // shutdown)
 type outMsg struct {
-	msg      wire.Message
-	doneChan chan<- struct{}
-	encoding wire.MessageEncoding
-	doneFlag *uint32
+	msg         wire.Message
+	doneChan    chan<- struct{}
+	encoding    wire.MessageEncoding
+	doneFlag    *uint32
+	releaseSlot func()
 }
 
 // signalDone notifies the caller exactly once that the message is no longer
 // pending, whether it was sent or discarded during disconnect.
 func (m *outMsg) signalDone() {
-	if m.doneChan == nil || m.doneFlag == nil ||
+	if m.doneFlag == nil ||
 		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
 
 		return
 	}
 
-	m.doneChan <- struct{}{}
+	if m.releaseSlot != nil {
+		m.releaseSlot()
+	}
+	if m.doneChan != nil {
+		m.doneChan <- struct{}{}
+	}
 }
 
 // signalDoneAsync releases a waiter without blocking the queueing caller.
 func (m *outMsg) signalDoneAsync() {
-	if m.doneChan == nil || m.doneFlag == nil ||
+	if m.doneFlag == nil ||
 		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
 
+		return
+	}
+
+	if m.releaseSlot != nil {
+		m.releaseSlot()
+	}
+	if m.doneChan == nil {
 		return
 	}
 
@@ -526,6 +547,7 @@ type Peer struct {
 
 	stallControl  chan stallControlMsg
 	outputQueue   chan outMsg
+	pendingOutput int64
 	sendQueue     chan outMsg
 	sendDoneQueue chan struct{}
 	outputInvChan chan *wire.InvVect
@@ -1739,20 +1761,36 @@ func (p *Peer) queueHandler() {
 	waiting := false
 
 	// To avoid duplication below.
-	queuePacket := func(msg outMsg, list *list.List, waiting bool) bool {
+	queuePacket := func(
+		msg outMsg, list *list.List, waiting bool,
+	) (bool, bool) {
+		if msg.releaseSlot == nil && !p.reserveOutput(&msg) {
+			msg.signalDoneAsync()
+			return waiting, false
+		}
+
 		if !waiting {
 			p.sendQueue <- msg
-		} else {
-			list.PushBack(msg)
+			return true, true
 		}
-		// we are always waiting now.
-		return true
+
+		list.PushBack(msg)
+		return true, true
+	}
+	disconnectForQueueLimit := func(kind string) {
+		log.Debugf("Pending %s limit reached for %s", kind, p)
+		p.Disconnect()
 	}
 out:
 	for {
 		select {
 		case msg := <-p.outputQueue:
-			waiting = queuePacket(msg, pendingMsgs, waiting)
+			var queued bool
+			waiting, queued = queuePacket(msg, pendingMsgs, waiting)
+			if !queued {
+				disconnectForQueueLimit("message")
+				break out
+			}
 
 		// This channel is notified when a message has been sent across
 		// the network socket.
@@ -1781,9 +1819,20 @@ out:
 
 					invMsg := wire.NewMsgInvSizeHint(1)
 					invMsg.AddInvVect(iv)
-					waiting = queuePacket(outMsg{msg: invMsg},
-						pendingMsgs, waiting)
+					var queued bool
+					waiting, queued = queuePacket(
+						outMsg{msg: invMsg}, pendingMsgs, waiting,
+					)
+					if !queued {
+						disconnectForQueueLimit("message")
+						break out
+					}
 				} else {
+					if invSendQueue.Len() >= maxPendingInventory {
+						disconnectForQueueLimit("inventory")
+						break out
+					}
+
 					invSendQueue.PushBack(iv)
 				}
 			}
@@ -1811,9 +1860,14 @@ out:
 
 				invMsg.AddInvVect(iv)
 				if len(invMsg.InvList) >= maxInvTrickleSize {
-					waiting = queuePacket(
+					var queued bool
+					waiting, queued = queuePacket(
 						outMsg{msg: invMsg},
 						pendingMsgs, waiting)
+					if !queued {
+						disconnectForQueueLimit("message")
+						break out
+					}
 					invMsg = wire.NewMsgInvSizeHint(uint(invSendQueue.Len()))
 				}
 
@@ -1822,8 +1876,14 @@ out:
 				p.AddKnownInventory(iv)
 			}
 			if len(invMsg.InvList) > 0 {
-				waiting = queuePacket(outMsg{msg: invMsg},
-					pendingMsgs, waiting)
+				var queued bool
+				waiting, queued = queuePacket(
+					outMsg{msg: invMsg}, pendingMsgs, waiting,
+				)
+				if !queued {
+					disconnectForQueueLimit("message")
+					break out
+				}
 			}
 
 		case <-p.quit:
@@ -1970,6 +2030,30 @@ func (p *Peer) QueueMessage(msg wire.Message, doneChan chan<- struct{}) {
 	p.QueueMessageWithEncoding(msg, doneChan, wire.BaseEncoding)
 }
 
+// reserveOutput assigns one complete-message slot to msg.
+func (p *Peer) reserveOutput(msg *outMsg) bool {
+	for {
+		pending := atomic.LoadInt64(&p.pendingOutput)
+		if pending >= maxPendingMessages {
+			return false
+		}
+		if !atomic.CompareAndSwapInt64(
+			&p.pendingOutput, pending, pending+1,
+		) {
+
+			continue
+		}
+
+		if msg.doneFlag == nil {
+			msg.doneFlag = new(uint32)
+		}
+		msg.releaseSlot = func() {
+			atomic.AddInt64(&p.pendingOutput, -1)
+		}
+		return true
+	}
+}
+
 // QueueMessageWithEncoding adds the passed bitcoin message to the peer send
 // queue. This function is identical to QueueMessage, however it allows the
 // caller to specify the wire encoding type that should be used when
@@ -1987,6 +2071,11 @@ func (p *Peer) QueueMessageWithEncoding(msg wire.Message, doneChan chan<- struct
 		queuedMsg.doneFlag = new(uint32)
 	}
 	if !p.Connected() {
+		queuedMsg.signalDoneAsync()
+		return
+	}
+	if !p.reserveOutput(&queuedMsg) {
+		p.Disconnect()
 		queuedMsg.signalDoneAsync()
 		return
 	}
