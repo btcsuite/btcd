@@ -6,7 +6,6 @@ package fastsync
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"math/rand/v2"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"github.com/btcsuite/btcd/addrmgr"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/netsync/blockfetch"
 	"github.com/btcsuite/btcd/netsync/dialer"
 	"github.com/btcsuite/btcd/peer"
@@ -27,7 +25,9 @@ import (
 const (
 	dialTimeout      = 5 * time.Second
 	handshakeTimeout = 10 * time.Second
-	headersTimeout   = 20 * time.Second
+
+	// noPeersTimeout is how long the header sync waits for any headers.
+	noPeersTimeout = 2 * time.Minute
 )
 
 // peerPool keeps a number of connections open and turns their messages into
@@ -38,8 +38,10 @@ type peerPool struct {
 	opts   *Config
 	chain  *headerChain
 
-	// headers receives every headers message during the header sync.
+	// headers receives every headers message during the header sync, and
+	// synced is closed after it.
 	headers chan headersMsg
+	synced  chan struct{}
 
 	mu     sync.Mutex
 	dialer *dialer.Core
@@ -65,7 +67,7 @@ type peerPool struct {
 }
 
 type headersMsg struct {
-	peer    *peer.Peer
+	id      blockfetch.PeerID
 	headers []*wire.BlockHeader
 }
 
@@ -75,7 +77,7 @@ func newPeerPool(ctx context.Context, opts *Config,
 	ctx, cancel := context.WithCancel(ctx)
 	p := &peerPool{
 		ctx: ctx, cancel: cancel, opts: opts, chain: chain,
-		headers: make(chan headersMsg),
+		headers: make(chan headersMsg), synced: make(chan struct{}),
 		dialer: dialer.New(
 			dialer.DefaultConfig(opts.Peers),
 			rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
@@ -214,10 +216,10 @@ func (p *peerPool) connect(addr string) (useful bool) {
 			},
 			OnHeaders: func(r *peer.Peer, msg *wire.MsgHeaders) {
 				select {
-				case p.headers <- headersMsg{r, msg.Headers}:
+				case p.headers <- headersMsg{id, msg.Headers}:
+				case <-p.synced:
 				case <-r.Done():
 				case <-p.ctx.Done():
-				case <-time.After(headersTimeout):
 				}
 			},
 			OnBlock: func(r *peer.Peer, msg *wire.MsgBlock,
@@ -436,94 +438,4 @@ func (p *peerPool) get(id blockfetch.PeerID) *peer.Peer {
 	defer p.mu.Unlock()
 
 	return p.peers[id]
-}
-
-// syncHeaders asks one peer after the other for headers, until enough of them
-// have nothing new.
-func (p *peerPool) syncHeaders(ctx context.Context) error {
-	const want = 3
-	asked := make(map[*peer.Peer]bool)
-	agreed := 0
-	deadline := time.Now().Add(2 * time.Minute)
-	for agreed < want && time.Now().Before(deadline) {
-		var next *peer.Peer
-		p.mu.Lock()
-		for _, remote := range p.peers {
-			if !asked[remote] {
-				next = remote
-			}
-		}
-		numPeers := len(p.peers)
-		p.mu.Unlock()
-		if next == nil {
-			// With fixed peers there may be fewer than wanted.
-			if n := len(p.opts.Connect); n > 0 && agreed > 0 &&
-				agreed >= min(numPeers, n) {
-
-				return nil
-			}
-			select {
-			case <-p.changed:
-			case <-time.After(time.Second):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			continue
-		}
-		asked[next] = true
-		if err := p.headersFrom(ctx, next); err != nil {
-			log.Infof("headers from %s: %v", next.Addr(), err)
-			p.mu.Lock()
-			for id, remote := range p.peers {
-				if remote == next {
-					p.dropped[id] = true
-				}
-			}
-			p.mu.Unlock()
-			next.Disconnect()
-			continue
-		}
-		agreed++
-	}
-	if agreed == 0 {
-		return ErrNoPeers
-	}
-
-	return nil
-}
-
-func (p *peerPool) headersFrom(ctx context.Context, from *peer.Peer) error {
-	for {
-		locator, err := p.chain.LatestBlockLocatorByHeader()
-		if err != nil {
-			return err
-		}
-		err = from.PushGetHeadersMsg(locator, &chainhash.Hash{})
-		if err != nil {
-			return err
-		}
-		timeout := time.After(headersTimeout)
-		var msg headersMsg
-		for msg.peer != from {
-			select {
-			case msg = <-p.headers:
-			case <-timeout:
-				return errors.New("timeout")
-			case <-from.Done():
-				return errors.New("disconnected")
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		_, before := p.chain.BestHeader()
-		if err := p.chain.add(msg.headers); err != nil {
-			return err
-		}
-		_, after := p.chain.BestHeader()
-		if len(msg.headers) < wire.MaxBlockHeadersPerMsg ||
-			after == before {
-
-			return nil
-		}
-	}
 }
