@@ -2182,6 +2182,17 @@ func ldbOptions(create bool) *opt.Options {
 		// one is ten times as large.
 		CompactionTotalSize: 64 * opt.MiB,
 
+		// The next level has ten times that, and all of it is rewritten
+		// whenever tables with random keys come down from level 0. So they
+		// should be many.  With the default of 4, a sync of mainnet writes
+		// its spend journal more than 20 times, and with 16 about 13 times.
+		// Each table costs a lookup a check of its filter, less than a
+		// microsecond.  Writers are slowed down at twice the number and
+		// wait at three times, like by default.
+		CompactionL0Trigger:    16,
+		WriteL0SlowdownTrigger: 32,
+		WriteL0PauseTrigger:    48,
+
 		// Transactions are written in tables of this size.  With fewer of
 		// them there is less to search until they are compacted.
 		WriteBuffer: 16 * opt.MiB,
