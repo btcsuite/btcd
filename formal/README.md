@@ -49,6 +49,44 @@ known on mainnet. The two coinbases that were overwritten there are left out by
 same ID have the same inputs, which holds as long as nobody finds a collision of
 the hash function.
 
+## `tla/resume`: going on after a crash
+
+A TLA+ model of the checkpoints of `blockchain/deltasync`. Run `check.sh` as
+above. It takes several minutes.
+
+Blocks arrive, become deltas and are merged, the matches go to logs, and windows
+of blocks are checked, all while a checkpoint is under way in seven steps. A
+crash may come between any two steps and loses everything that wasn't synced.
+TLC checks for chains of four blocks that a sync only succeeds if every block
+was checked with all of its coins (`Sound`), that a valid chain is never refused
+(`Accepts`), that a checkpoint never names something that is gone (`Kept`), and,
+for three blocks, that the sync ends (`Complete`). The tip may grow with every
+restart. The eight canaries change the order of two steps, leave out a sync,
+delete a file too early, or save a window that the tip cuts off as checked. Each
+must fail.
+
+| Action | Go |
+| --- | --- |
+| `Resume` | `Pipeline.restore` and `windows.restore` |
+| `Match` | `windows.match` |
+| `Merge` | `Engine.merge` with `unpin` |
+| `Check` | `dispatch` and `verify` |
+| `ChooseDeltas`, `ChooseWindows` | `Engine.Pin` and `windows.checked` in `Pipeline.checkpoint` |
+| `SyncTheLogs`, `SyncTheStore` | `windows.sync` and `BlockStore.Sync` |
+| `WriteManifest`, `SyncTheManifest` | `manifest.write` |
+| `Delete` | the end of `Pipeline.checkpoint` |
+
+The proofs in `lean/coindelta/CoinDelta/Resume.lean` say that the deltas and
+logs of a checkpoint are enough. The model says that they are there. It takes for
+granted that a delta file is synced before the engine knows of it, which
+`fileWriter.finish` does. It doesn't have a chain that is reorganized below the
+tip while the node is off. `manifest.usable` starts from scratch then.
+
+`TestResume` copies the files at a random step, without what wasn't synced, goes
+on from the copy, and compares the coins and the set of checked blocks.
+`TestResumeInvalid` does the same with an invalid chain, and `TestResumeCorrupt`
+changes a byte of a file.
+
 ## `tla/handoff`: moving btcd to the synced state
 
 A TLA+ model of `blockchain/handoff.go`. Run `check.sh` as above.
