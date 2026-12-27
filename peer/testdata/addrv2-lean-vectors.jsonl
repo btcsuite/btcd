@@ -1,0 +1,8 @@
+{"kind":"sample","size":0,"count":0,"distinct":true}
+{"kind":"sample","size":1,"count":1,"distinct":true}
+{"kind":"sample","size":2,"count":2,"distinct":true}
+{"kind":"sample","size":999,"count":999,"distinct":true}
+{"kind":"sample","size":1000,"count":1000,"distinct":true}
+{"kind":"sample","size":1001,"count":1000,"distinct":true}
+{"kind":"sample","size":2000,"count":1000,"distinct":true}
+{"kind":"sample","size":5000,"count":1000,"distinct":true}
