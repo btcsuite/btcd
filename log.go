@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btcd/mining"
 	"github.com/btcsuite/btcd/mining/cpuminer"
 	"github.com/btcsuite/btcd/netsync"
+	"github.com/btcsuite/btcd/netsync/fastsync"
 	"github.com/btcsuite/btcd/peer"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/v2transport"
@@ -87,6 +88,7 @@ func init() {
 	peer.UseLogger(peerLog)
 	txscript.UseLogger(scrpLog)
 	netsync.UseLogger(syncLog)
+	fastsync.UseLogger(syncLog)
 	mempool.UseLogger(txmpLog)
 	v2transport.UseLogger(v2trLog)
 }

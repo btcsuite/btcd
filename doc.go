@@ -29,6 +29,10 @@ Application Options:
 	    --addrindex             Maintain a full address-based transaction index
 	                            which makes the searchrawtransactions RPC
 	                            available
+	    --assumevalid=          Hash of a block.  If it is in the best header
+	                            chain, the first sync trusts the scripts of the
+	                            block and its ancestors, and checks everything
+	                            else.  With --nofastsync it has no effect
 	    --banduration=          How long to ban misbehaving peers.  Valid time
 	                            units are {s, m, h}.  Minimum 1 second (default:
 	                            24h0m0s)
@@ -91,6 +95,10 @@ Application Options:
 	    --nocheckpoints         Disable built-in checkpoints.  Don't do this
 	                            unless you know what you're doing.
 	    --nodnsseed             Disable DNS seeding for peers
+	    --nofastsync            Sync an empty database block by block. By default
+	                            blocks are first validated in any order on all
+	                            cores, and the normal sync only does the last
+	                            ones
 	    --nolisten              Disable listening for incoming connections --
 	                            NOTE: Listening is automatically disabled if the
 	                            --connect or --proxy options are used without

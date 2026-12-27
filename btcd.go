@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"runtime/trace"
+	"time"
 
 	"github.com/btcsuite/btcd/blockchain/indexers"
 	"github.com/btcsuite/btcd/database"
@@ -67,6 +68,10 @@ func btcdMain(serverChan chan<- *server) error {
 
 	// Enable http profiling server if requested.
 	if cfg.Profile != "" {
+		// Sample what goroutines wait for, about once for each
+		// millisecond of waiting.
+		runtime.SetBlockProfileRate(int(time.Millisecond))
+		runtime.SetMutexProfileFraction(100)
 		go func() {
 			// Profiling exposes command-line arguments, including RPC
 			// credentials, so serve it on loopback only.
@@ -263,6 +268,16 @@ func btcdMain(serverChan chan<- *server) error {
 
 	// drop unveil and tty
 	pledgex("stdio rpath wpath cpath flock dns inet")
+
+	// Do most of the initial sync before anything else needs the chain.
+	defer initialRPC.stop()
+	if err := runFastSync(db, initialRPC, interrupt); err != nil {
+		btcdLog.Errorf("%v", err)
+		return err
+	}
+	if interruptRequested(interrupt) {
+		return nil
+	}
 
 	// Create server and start it.
 	server, err := newServer(cfg.Listeners, cfg.AgentBlacklist,
