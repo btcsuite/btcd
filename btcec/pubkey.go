@@ -5,6 +5,7 @@
 package btcec
 
 import (
+	"github.com/btcsuite/btcd/btcec/v2/internal/curve"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -33,7 +34,25 @@ func IsCompressedPubKey(pubKey []byte) bool {
 // ParsePubKey parses a public key for a koblitz curve from a bytestring into a
 // ecdsa.Publickey, verifying that it is valid. It supports compressed,
 // uncompressed and hybrid signature formats.
+//
+// Compressed keys, the common case, are decompressed with the faster square
+// root in internal/curve. Every other format, and every key that path does
+// not accept, goes to dcrd's parser, so errors are exactly the same.
 func ParsePubKey(pubKeyStr []byte) (*PublicKey, error) {
+	if len(pubKeyStr) == PubKeyBytesLenCompressed &&
+		(pubKeyStr[0] == secp.PubKeyFormatCompressedEven ||
+			pubKeyStr[0] == secp.PubKeyFormatCompressedOdd) {
+
+		odd := pubKeyStr[0] == secp.PubKeyFormatCompressedOdd
+		pt, ok := curve.DecompressPoint((*[32]byte)(pubKeyStr[1:]), odd)
+		if ok {
+			x, y := pt.XY()
+			var fx, fy FieldVal
+			fx.SetBytes(&x)
+			fy.SetBytes(&y)
+			return secp.NewPublicKey(&fx, &fy), nil
+		}
+	}
 	return secp.ParsePubKey(pubKeyStr)
 }
 

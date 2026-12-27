@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/internal/curve"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	ecdsa_schnorr "github.com/decred/dcrd/dcrec/secp256k1/v4/schnorr"
@@ -228,9 +229,69 @@ func schnorrVerify(sig *Signature, hash []byte, pubKeyBytes []byte) error {
 
 // Verify returns whether or not the signature is valid for the provided hash
 // and secp256k1 public key.
+//
+// Valid signatures are checked with the fast verifier in internal/curve. A
+// signature it does not accept is checked again with schnorrVerify, the
+// reference implementation, whose answer then stands; rejections are rare in
+// practice, so this costs nothing in the common case and guarantees that the
+// fast path can never turn a valid signature into an invalid one.
 func (sig *Signature) Verify(hash []byte, pubKey *btcec.PublicKey) bool {
+	if fastVerify(sig, hash, pubKey) {
+		return true
+	}
 	pubkeyBytes := SerializePubKey(pubKey)
 	return schnorrVerify(sig, hash, pubkeyBytes) == nil
+}
+
+// fastVerify reports whether the fast verifier accepts the signature. A false
+// result means "not accepted here", not "invalid".
+func fastVerify(sig *Signature, hash []byte, pubKey *btcec.PublicKey) bool {
+	if len(hash) != scalarSize {
+		return false
+	}
+
+	pt, px, ok := xOnlyPoint(pubKey)
+	if !ok {
+		return false
+	}
+	rBytes, e := challenge(sig, &px, hash)
+	valid, ok := curve.VerifySchnorr(&rBytes, &sig.s, &e, &pt)
+	return ok && valid
+}
+
+// xOnlyPoint returns the BIP-340 view of pubKey: the point with its x
+// coordinate and an even y, and that x coordinate.
+func xOnlyPoint(pubKey *btcec.PublicKey) (curve.Point, [32]byte, bool) {
+	var pj btcec.JacobianPoint
+	pubKey.AsJacobian(&pj)
+	var px, py [32]byte
+	pj.X.PutBytes(&px)
+	if pj.Y.IsOdd() {
+		pj.Y.Negate(1).Normalize()
+	}
+	pj.Y.PutBytes(&py)
+	pt, ok := curve.PointFromXY(&px, &py)
+	if !ok {
+		// BIP-340 only uses the x coordinate, as Verify does, so a key
+		// built with an inconsistent y is lifted from x alone.
+		pt, ok = curve.DecompressPoint(&px, false)
+	}
+	return pt, px, ok
+}
+
+// challenge returns r as bytes and
+// e = int(tagged_hash("BIP0340/challenge", r || P || m)) mod n.
+func challenge(sig *Signature, px *[32]byte, hash []byte) ([32]byte,
+	btcec.ModNScalar) {
+
+	var rBytes [32]byte
+	sig.r.PutBytesUnchecked(rBytes[:])
+	commitment := chainhash.TaggedHash(
+		chainhash.TagBIP0340Challenge, rBytes[:], px[:], hash,
+	)
+	var e btcec.ModNScalar
+	e.SetBytes((*[32]byte)(commitment))
+	return rBytes, e
 }
 
 // zeroArray zeroes the memory of a scalar array.
