@@ -1370,6 +1370,7 @@ func (p *Peer) stallHandler() {
 	// ioStopped is used to detect when both the input and output handler
 	// goroutines are done.
 	var ioStopped bool
+	inQuit, outQuit := p.inQuit, p.outQuit
 out:
 	for {
 		select {
@@ -1470,7 +1471,8 @@ out:
 			// Reset the deadline offset for the next tick.
 			deadlineOffset = 0
 
-		case <-p.inQuit:
+		case <-inQuit:
+			inQuit = nil
 			// The stall handler can exit once both the input and
 			// output handler goroutines are done.
 			if ioStopped {
@@ -1478,7 +1480,8 @@ out:
 			}
 			ioStopped = true
 
-		case <-p.outQuit:
+		case <-outQuit:
+			outQuit = nil
 			// The stall handler can exit once both the input and
 			// output handler goroutines are done.
 			if ioStopped {
@@ -2546,7 +2549,13 @@ func (p *Peer) negotiateOutboundProtocol() error {
 }
 
 // start begins processing input and output messages.
-func (p *Peer) start() error {
+func (p *Peer) start() (err error) {
+	defer func() {
+		if err != nil {
+			p.Disconnect()
+			p.drainNegotiationOutput()
+		}
+	}()
 	log.Tracef("Starting peer %s", p)
 
 	negotiateErr := make(chan error, 1)
@@ -2586,6 +2595,22 @@ func (p *Peer) start() error {
 	return nil
 }
 
+// drainNegotiationOutput completes queued messages when no queue or output
+// handler was started. Disconnect must precede this drain so late producers
+// use their existing quit-aware completion claim.
+func (p *Peer) drainNegotiationOutput() {
+	// A concurrent Disconnect may still be closing the connection.
+	<-p.quit
+	for {
+		select {
+		case msg := <-p.outputQueue:
+			msg.signalDoneAsync()
+		default:
+			return
+		}
+	}
+}
+
 // AssociateConnection associates the given conn to the peer. Calling this
 // function when the peer is already connected will have no effect. When the
 // peer is already disconnecting, the connection is closed instead.
@@ -2622,6 +2647,7 @@ func (p *Peer) AssociateConnection(conn net.Conn) {
 		if err != nil {
 			log.Errorf("Cannot create remote net address: %v", err)
 			p.Disconnect()
+			p.drainNegotiationOutput()
 			return
 		}
 
