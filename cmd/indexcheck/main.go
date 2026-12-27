@@ -2,17 +2,26 @@
 // Use of this source code is governed by an ISC
 // license that can be found in the LICENSE file.
 
-// Command indexcheck compares the index store of a stopped btcd node with random
-// blocks of its database, and times the lookups.
+// Command indexcheck compares the index store and the filter store of a stopped btcd
+// node, or the one that it has, with the blocks of its database.
 //
 //	indexcheck ~/.btcd/data/mainnet
 //
-// The argument is the directory that holds blocks_ffldb and txindex. For more
-// samples, set -blocks. The number of transactions can be compared with that of
-// getchaintxstats of Bitcoin Core at the same height.
+// The argument is the directory that holds blocks_ffldb, and txindex or cfilters. For
+// more samples, set -blocks.
+//
+// Of the index store, the tool checks the transactions of random blocks and times the
+// lookups. The number of transactions can be compared with that of getchaintxstats of
+// Bitcoin Core at the same height.
+//
+// Of the filter store, it reads everything, calculates all filter headers, and builds
+// the filters of random blocks again. It also compares the filter headers with those
+// that neutrino has for some heights. Each of them commits to all filters before. The
+// last header can be compared with that of getblockfilter of Bitcoin Core.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -43,9 +52,11 @@ func run(dir string, blocks, addrs, workers int) (err error) {
 	if params == nil {
 		return fmt.Errorf("%q isn't the name of a network", name)
 	}
-	index := filepath.Join(dir, "txindex")
-	if _, err := os.Stat(index); err != nil {
-		return err
+	index, filters := filepath.Join(dir, "txindex"), filepath.Join(dir, "cfilters")
+	_, noIndex := os.Stat(index)
+	_, noFilters := os.Stat(filters)
+	if noIndex != nil && noFilters != nil {
+		return errors.Join(noIndex, noFilters)
 	}
 	db, err := database.Open(
 		"ffldb", filepath.Join(dir, "blocks_ffldb"), params.Net,
@@ -54,6 +65,55 @@ func run(dir string, blocks, addrs, workers int) (err error) {
 		return err
 	}
 	defer func() { _ = db.Close() }()
+
+	if noFilters == nil {
+		err := checkFilters(db, params, filters, blocks, workers)
+		if err != nil {
+			return err
+		}
+	}
+	if noIndex == nil {
+		return checkIndex(db, params, index, blocks, addrs, workers)
+	}
+
+	return nil
+}
+
+// checkFilters checks the filter store.
+func checkFilters(db database.DB, params *chaincfg.Params, dir string, blocks,
+	workers int) error {
+
+	start := time.Now()
+	sum, err := indexers.CheckFilterStore(db, dir, blocks, workers,
+		uint64(start.UnixNano()))
+	if err != nil {
+		return err
+	}
+	best := len(sum.Headers) - 1
+	same, last := 0, 0
+	for height, want := range knownHeaders[params.Net] {
+		if height > best {
+			continue
+		}
+		if got := sum.Headers[height].String(); got != want {
+			return fmt.Errorf("the filter header at height %d is %v, "+
+				"but neutrino has %v", height, got, want)
+		}
+		same, last = same+1, max(last, height)
+	}
+	fmt.Printf("the filter store is right: %d filters with %d bytes, %d of "+
+		"them built again (%v)\n", best+1, sum.Bytes, sum.Built,
+		time.Since(start).Round(time.Second))
+	fmt.Printf("%d filter headers up to height %d are those of neutrino\n",
+		same, last)
+	fmt.Printf("height %d, filter header %v\n", best, sum.Headers[best])
+
+	return nil
+}
+
+// checkIndex checks the index store.
+func checkIndex(db database.DB, params *chaincfg.Params, index string, blocks,
+	addrs, workers int) error {
 
 	start := time.Now()
 	sum, err := indexers.CheckStore(db, params, index, blocks, addrs, workers,

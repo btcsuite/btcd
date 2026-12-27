@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -515,4 +516,51 @@ func TestCutThenCrash(t *testing.T) {
 	end, err := s.Settle(lookup(chain))
 	require.NoError(t, err)
 	require.Zero(t, end)
+}
+
+// TestCheck checks that Check finds everything that is wrong, and changes nothing.
+func TestCheck(t *testing.T) {
+	rng := rand.New(rand.NewPCG(21, 22))
+	chain := make([]block, 50)
+	hashes := make([]chainhash.Hash, len(chain))
+	d := &disk{crashAt: 1 << 30}
+	data, index := &memFile{disk: d}, &memFile{disk: d}
+	s, err := openFiles(data, index)
+	require.NoError(t, err)
+	for i := range chain {
+		chain[i] = randomBlock(rng)
+		hashes[i] = chain[i].hash
+		require.NoError(t, s.Connect(&chain[i].hash, chain[i].filter))
+	}
+	require.NoError(t, s.Check(hashes, 3))
+	require.NoError(t, s.Check(hashes[:20], 3))
+	require.ErrorContains(t, s.Check(append(hashes, hashes[0]), 3),
+		"at height 50")
+
+	other := slices.Clone(hashes)
+	other[30][0]++
+	require.ErrorContains(t, s.Check(other, 3), "at height 30")
+
+	// A record with the right checksum and a wrong hash.
+	change := func(f func(r *record)) (undo func()) {
+		at := index.data[recordOffset(40):][:recordSize]
+		before := bytes.Clone(at)
+		r, ok := parseRecord(at)
+		require.True(t, ok)
+		f(&r)
+		r.put(at)
+
+		return func() { copy(at, before) }
+	}
+	undo := change(func(r *record) { r.Header[5]++ })
+	require.ErrorContains(t, s.Check(hashes, 3), "header at height 40")
+	undo()
+	undo = change(func(r *record) { r.off++ })
+	require.ErrorIs(t, s.Check(hashes, 3), ErrCorrupt)
+	undo()
+
+	data.data[len(data.data)/2] ^= 1
+	require.ErrorIs(t, s.Check(hashes, 3), ErrCorrupt)
+	data.data[len(data.data)/2] ^= 1
+	require.NoError(t, s.Check(hashes, 3))
 }

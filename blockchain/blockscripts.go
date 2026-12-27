@@ -6,6 +6,7 @@ package blockchain
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -34,32 +35,68 @@ func (b *BlockChain) FetchBlockScripts(height int32) (*BlockScripts, error) {
 			"%d exists", height))
 	}
 
-	s := &BlockScripts{Hash: node.hash}
+	var s *BlockScripts
 	err := b.db.View(func(dbTx database.Tx) error {
-		raw, err := dbTx.FetchBlock(&node.hash)
-		if err != nil {
-			return err
-		}
-		outputs, inputs, err := scanBlockScripts(raw)
-		if err != nil {
-			return err
-		}
-		copy(s.PrevHash[:], raw[4:])
-		s.Outputs = outputs
-
-		// The decoded scripts don't use the memory of the database.
-		journal := dbTx.Metadata().Bucket(spendJournalBucketName)
-		s.Spent, err = decodeSpentScripts(
-			journal.Get(node.hash[:]), inputs,
-		)
+		var err error
+		s, err = DBFetchBlockScripts(dbTx, &node.hash)
 
 		return err
 	})
+
+	return s, err
+}
+
+// DBFetchBlockScripts returns the scripts of a block of the main chain, for a tool
+// that has the database without a BlockChain.
+func DBFetchBlockScripts(dbTx database.Tx, hash *chainhash.Hash) (*BlockScripts,
+	error) {
+
+	raw, err := dbTx.FetchBlock(hash)
 	if err != nil {
-		return nil, fmt.Errorf("block %v: %w", node.hash, err)
+		return nil, err
+	}
+	outputs, inputs, err := scanBlockScripts(raw)
+	if err != nil {
+		return nil, fmt.Errorf("block %v: %w", hash, err)
+	}
+	s := &BlockScripts{Hash: *hash, Outputs: outputs}
+	copy(s.PrevHash[:], raw[4:])
+
+	// The decoded scripts don't use the memory of the database.
+	journal := dbTx.Metadata().Bucket(spendJournalBucketName)
+	s.Spent, err = decodeSpentScripts(journal.Get(hash[:]), inputs)
+	if err != nil {
+		return nil, fmt.Errorf("block %v: %w", hash, err)
 	}
 
 	return s, nil
+}
+
+// DBFetchMainChain returns the hashes of all blocks of the main chain, from the
+// genesis block on.
+func DBFetchMainChain(dbTx database.Tx) ([]chainhash.Hash, error) {
+	row := dbTx.Metadata().Get(chainStateKeyName)
+	if row == nil {
+		return nil, errors.New("the database has no chain")
+	}
+	best, err := deserializeBestChainState(row)
+	if err != nil {
+		return nil, err
+	}
+	hashes := make([]chainhash.Hash, best.height+1)
+	for height := range hashes {
+		hash, err := dbFetchHashByHeight(dbTx, int32(height))
+		if err != nil {
+			return nil, err
+		}
+		hashes[height] = *hash
+	}
+	if hashes[best.height] != best.hash {
+		return nil, fmt.Errorf("block %v is not at height %d", best.hash,
+			best.height)
+	}
+
+	return hashes, nil
 }
 
 // decodeSpentScripts returns the scripts of a spend journal entry with count
