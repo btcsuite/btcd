@@ -888,6 +888,15 @@ func CalcMultiSigStats(script []byte) (int, int, error) {
 // output to a 20-byte pubkey hash. It is expected that the input is a valid
 // hash.
 func payToPubKeyHashScript(pubKeyHash []byte) ([]byte, error) {
+	// Every spend of a witness pubkey hash runs this script.
+	if len(pubKeyHash) == payToWitnessPubKeyHashDataSize {
+		script := make([]byte, 0, pubKeyHashLen)
+		script = append(script, OP_DUP, OP_HASH160, OP_DATA_20)
+		script = append(script, pubKeyHash...)
+
+		return append(script, OP_EQUALVERIFY, OP_CHECKSIG), nil
+	}
+
 	return NewScriptBuilder().AddOp(OP_DUP).AddOp(OP_HASH160).
 		AddData(pubKeyHash).AddOp(OP_EQUALVERIFY).AddOp(OP_CHECKSIG).
 		Script()

@@ -1925,7 +1925,9 @@ func opcodeHash160(op *opcode, data []byte, vm *Engine) error {
 	}
 
 	hash := sha256.Sum256(buf)
-	vm.dstack.PushByteArray(calcHash(hash[:], ripemd160.New()))
+	hasher := ripemd160.New()
+	hasher.Write(hash[:])
+	vm.dstack.PushByteArray(hasher.Sum(make([]byte, 0, ripemd160.Size)))
 	return nil
 }
 
