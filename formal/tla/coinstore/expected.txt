@@ -1,0 +1,11 @@
+Main pass
+Canary_NoCarryLate Consistent
+Canary_NoCopyBits Stable
+Canary_NoDeleteLate Recoverable
+Canary_NoDropWithInstall Current
+Canary_NoKeepUsed Stable
+Canary_NoRelocate Consistent
+Canary_NoSyncNames Recoverable
+Canary_NoSyncRun Recoverable
+Canary_NoSyncSpent Recoverable
+Canary_NoUndoFirst Consistent

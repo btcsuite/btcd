@@ -198,3 +198,60 @@ These things are not in the model, only in tests:
 - Other calls that change the chain meanwhile: `InvalidateBlock`,
   `ReconsiderBlock`, `ProcessBlock` and `FlushUtxoCache` must all fail, which
   `TestHandoff` tries once.
+
+## `lean/coinstore`: merges and the list of blocks
+
+Lean 4 proofs about `blockchain/coinstore`, without `sorry`. Run `check.sh` as for
+`lean/coindelta`.
+
+| Theorem | What it says |
+| --- | --- |
+| `merge_keeps_coins` | After a merge, the new run has the same unspent coins as its inputs together, whichever runs they are, however they are interleaved, and whatever is spent while the merge runs. So merges need no order. |
+| `mem_late` | The ranks that the first loop of `carry` collects are exactly those of the coins that were spent since. |
+| `blocks_push`, `blocks_pop` | Adding a block puts it in front of the others, and removing it gives the old list back. |
+| `skew_push` | Adding a block keeps the shape of a skew-binary list, whose trees grow in size, so there are only about log n of them. |
+| `lookup` | Looking at one tree after another finds the newest event about an outpoint. |
+
+| Lean | Go |
+| --- | --- |
+| `late`, `carried` | the two loops of `carry` |
+| `Merges` | `Store.mergeRuns`, which keeps the order of each input |
+| `push`, `pop` | `spine.push`, `spine.pop` |
+
+The proofs are about the model. `TestCarry` and `TestSpine` compare the Go code with
+simpler versions on random inputs. That a file has what was written, and that the
+index finds it, is left to `TestStoreModel` and `TestRankIndex`.
+
+## `tla/coinstore`: commits and recovery of the coin store
+
+A TLA+ model of how `blockchain/coinstore` writes. Run `check.sh` as above.
+
+Blocks are connected, disconnected, buried and undone, runs are merged, and a
+reader keeps a snapshot, all at the same time. A crash may come between any two
+steps. It loses what wasn't synced, and any choice of the names in the directory
+that weren't. TLC checks for two coins, two blocks and all blocks that these allow
+that whatever a crash leaves can be opened (`Recoverable`), that it has the coins
+after some block of the node's chain (`Consistent`), that lookups see the coins
+after the newest block (`Current`), that an unspent coin is in one run only
+(`Once`), and that a snapshot doesn't change (`Stable`). Each of the ten canaries
+leaves out one rule and must fail. `Large.cfg` has three blocks. It takes longer and
+isn't part of `check.sh`.
+
+| Action | Go |
+| --- | --- |
+| `StartBury` | `Store.writeCreates` and the first `Store.locate` |
+| `Moved` | the second `Store.locate` in `Store.apply` |
+| `StartMerge`, `Late` | `Store.mergeRuns`, `carry` |
+| `ListWrite` to `Durable` | `Store.tryCommit` with `manifest.commit` |
+| `Install` | `Store.install`, and the end of a burial |
+| `StartUndo` | `Store.Undo` |
+| `Delete` | `segFile.release` |
+| `Crash` | `Open`, and the caller connecting the blocks after `Buried` |
+
+The number of files that are ever written is bounded, so the model has at most three
+tasks in a run. `TestStoreModel` runs the Go code for longer: random operations on a
+file system in memory, with a crash at random steps that leaves unsynced data
+missing, cut off or garbled. The model assumes that the caller has the blocks after
+`Buried`, which a pruned node must keep, and that it undoes a buried block only in
+the order that `Undo` asks for: the block stays part of the chain until `Undo` has
+returned.

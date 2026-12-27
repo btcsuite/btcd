@@ -1,0 +1,9 @@
+name = "coinstore"
+version = "0.1.0"
+defaultTargets = ["CoinStore"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "CoinStore"

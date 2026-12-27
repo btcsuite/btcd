@@ -1,0 +1,6 @@
+'CoinStore.mem_late' depends on axioms: [propext, Quot.sound]
+'CoinStore.merge_keeps_coins' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinStore.blocks_push' depends on axioms: [propext]
+'CoinStore.blocks_pop' depends on axioms: [propext]
+'CoinStore.skew_push' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinStore.lookup' depends on axioms: [propext, Quot.sound]
