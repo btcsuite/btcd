@@ -379,13 +379,6 @@ func (b *BlockChain) CalcSequenceLock(tx *btcutil.Tx, utxoView *UtxoViewpoint, m
 //
 // This function MUST be called with the chain state lock held (for writes).
 func (b *BlockChain) calcSequenceLock(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint, mempool bool) (*SequenceLock, error) {
-	// A value of -1 for each relative lock type represents a relative time
-	// lock value that will allow a transaction to be included in a block
-	// at any given height or time. This value is returned as the relative
-	// lock time in the case that BIP 68 is disabled, or has not yet been
-	// activated.
-	sequenceLock := &SequenceLock{Seconds: -1, BlockHeight: -1}
-
 	// The sequence locks semantics are always active for transactions
 	// within the mempool.
 	csvSoftforkActive := mempool
@@ -402,6 +395,22 @@ func (b *BlockChain) calcSequenceLock(node *blockNode, tx *btcutil.Tx, utxoView 
 		}
 		csvSoftforkActive = csvState == ThresholdActive
 	}
+
+	return sequenceLockAt(node, tx, utxoView, csvSoftforkActive)
+}
+
+// sequenceLockAt computes the relative lock-times for the passed transaction as
+// seen from node. It reads only the immutable ancestry of node, so it needs no
+// lock.
+func sequenceLockAt(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint,
+	csvSoftforkActive bool) (*SequenceLock, error) {
+
+	// A value of -1 for each relative lock type represents a relative time
+	// lock value that will allow a transaction to be included in a block
+	// at any given height or time. This value is returned as the relative
+	// lock time in the case that BIP 68 is disabled, or has not yet been
+	// activated.
+	sequenceLock := &SequenceLock{Seconds: -1, BlockHeight: -1}
 
 	// If the transaction's version is less than 2, and BIP 68 has not yet
 	// been activated then sequence locks are disabled. Additionally,

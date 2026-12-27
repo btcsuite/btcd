@@ -165,7 +165,9 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 		if err != nil {
 			return err
 		}
-		if err := checkBlockScripts(block, view, flags, nil, nil); err != nil {
+		if err := checkBlockScripts(
+			block, view, flags, nil, nil, scriptMode{},
+		); err != nil {
 			return fmt.Errorf("stored block %s at height %d fails script "+
 				"validation below unreached checkpoint %d: %w; "+
 				"resync from genesis", node.hash, height,

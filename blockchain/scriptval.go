@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -21,6 +23,10 @@ type txValidateItem struct {
 	txIn      *wire.TxIn
 	tx        *btcutil.Tx
 	sigHashes *txscript.TxSigHashes
+
+	// index is the position among the inputs that are validated together.
+	// Only validateShared sets it.
+	index int
 }
 
 // txValidator provides a type which asynchronously validates transaction
@@ -47,76 +53,319 @@ func (v *txValidator) sendResult(result error) {
 	}
 }
 
+// validateItem runs the scripts of a single transaction input.
+func (v *txValidator) validateItem(txVI *txValidateItem) error {
+	return v.validateItemBatch(txVI, nil)
+}
+
+// validateItemBatch runs the scripts of a single transaction input. When batch
+// is not nil, the BIP-340 checks are deferred to it, so a nil result only
+// means the input is valid once batch.Verify holds (see
+// txscript.SchnorrBatch).
+func (v *txValidator) validateItemBatch(txVI *txValidateItem,
+	batch *txscript.SchnorrBatch) error {
+
+	// Ensure the referenced input utxo is available.
+	txIn := txVI.txIn
+	utxo := v.utxoView.LookupEntry(txIn.PreviousOutPoint)
+	if utxo == nil {
+		str := fmt.Sprintf("unable to find unspent output %v "+
+			"referenced from transaction %s:%d",
+			txIn.PreviousOutPoint, txVI.tx.Hash(), txVI.txInIndex)
+		return ruleError(ErrMissingTxOut, str)
+	}
+
+	// Create a new script engine for the script pair.
+	sigScript := txIn.SignatureScript
+	witness := txIn.Witness
+	pkScript := utxo.PkScript()
+	inputAmount := utxo.Amount()
+	vm, err := txscript.NewEngine(
+		pkScript, txVI.tx.MsgTx(), txVI.txInIndex, v.flags,
+		v.sigCache, txVI.sigHashes, inputAmount, v.utxoView,
+	)
+	if err != nil {
+		str := fmt.Sprintf("failed to parse input %s:%d which "+
+			"references output %v - %v (input witness %x, input "+
+			"script bytes %x, prev output script bytes %x)",
+			txVI.tx.Hash(), txVI.txInIndex, txIn.PreviousOutPoint,
+			err, witness, sigScript, pkScript)
+		return ruleError(ErrScriptMalformed, str)
+	}
+	if batch != nil {
+		vm.DeferSchnorrChecks(batch)
+	}
+
+	// Execute the script pair.
+	if err := vm.Execute(); err != nil {
+		str := fmt.Sprintf("failed to validate input %s:%d which "+
+			"references output %v - %v (input witness %x, input "+
+			"script bytes %x, prev output script bytes %x)",
+			txVI.tx.Hash(), txVI.txInIndex, txIn.PreviousOutPoint,
+			err, witness, sigScript, pkScript)
+		return ruleError(ErrScriptValidation, str)
+	}
+
+	return nil
+}
+
 // validateHandler consumes items to validate from the internal validate channel
 // and returns the result of the validation on the internal result channel. It
 // must be run as a goroutine.
 func (v *txValidator) validateHandler() {
-out:
 	for {
 		select {
 		case txVI := <-v.validateChan:
-			// Ensure the referenced input utxo is available.
-			txIn := txVI.txIn
-			utxo := v.utxoView.LookupEntry(txIn.PreviousOutPoint)
-			if utxo == nil {
-				str := fmt.Sprintf("unable to find unspent "+
-					"output %v referenced from "+
-					"transaction %s:%d",
-					txIn.PreviousOutPoint, txVI.tx.Hash(),
-					txVI.txInIndex)
-				err := ruleError(ErrMissingTxOut, str)
-				v.sendResult(err)
-				break out
-			}
-
-			// Create a new script engine for the script pair.
-			sigScript := txIn.SignatureScript
-			witness := txIn.Witness
-			pkScript := utxo.PkScript()
-			inputAmount := utxo.Amount()
-			vm, err := txscript.NewEngine(
-				pkScript, txVI.tx.MsgTx(), txVI.txInIndex,
-				v.flags, v.sigCache, txVI.sigHashes,
-				inputAmount, v.utxoView,
-			)
+			err := v.validateItem(txVI)
+			v.sendResult(err)
 			if err != nil {
-				str := fmt.Sprintf("failed to parse input "+
-					"%s:%d which references output %v - "+
-					"%v (input witness %x, input script "+
-					"bytes %x, prev output script bytes %x)",
-					txVI.tx.Hash(), txVI.txInIndex,
-					txIn.PreviousOutPoint, err, witness,
-					sigScript, pkScript)
-				err := ruleError(ErrScriptMalformed, str)
-				v.sendResult(err)
-				break out
+				return
 			}
-
-			// Execute the script pair.
-			if err := vm.Execute(); err != nil {
-				str := fmt.Sprintf("failed to validate input "+
-					"%s:%d which references output %v - "+
-					"%v (input witness %x, input script "+
-					"bytes %x, prev output script bytes %x)",
-					txVI.tx.Hash(), txVI.txInIndex,
-					txIn.PreviousOutPoint, err, witness,
-					sigScript, pkScript)
-				err := ruleError(ErrScriptValidation, str)
-				v.sendResult(err)
-				break out
-			}
-
-			// Validation succeeded.
-			v.sendResult(nil)
 
 		case <-v.quitChan:
-			break out
+			return
 		}
 	}
 }
 
+// validateSerial validates the scripts for all of the passed transaction inputs
+// on the calling goroutine and returns the first failure in input order, with
+// the same error as validateSerialExact. The BIP-340 checks are verified in
+// batches; see batchChecker.
+func (v *txValidator) validateSerial(items []*txValidateItem) error {
+	c := newBatchChecker(v)
+	for _, item := range items {
+		if err := c.check(item); err != nil {
+			return err
+		}
+	}
+	return c.flush()
+}
+
+// batchFlush is the number of deferred BIP-340 checks at which a batchChecker
+// verifies its batch. Larger batches save little more per signature, and
+// smaller ones bound the work redone when one fails.
+const batchFlush = 64
+
+// batchChecker validates inputs one at a time with their BIP-340 checks
+// deferred to a batch, which it verifies whenever it holds batchFlush checks
+// and on flush.
+//
+// An input that runs to success adding no deferred check is valid as it
+// stands. One that adds checks is pending until its batch is verified. So
+// when a batch fails, the pending inputs are checked again exactly, in
+// order, and the first error among them is the first error among all inputs
+// checked so far. When an input fails with its checks deferred, the batch of
+// the inputs before it is flushed in the same way, and then the input itself
+// is checked exactly. Either way an input is only accepted on an exact check
+// or a batch that holds, and checking goes on after an exact re-check that
+// passes, so the result never depends on the batch code rejecting correctly.
+type batchChecker struct {
+	v       *txValidator
+	batch   *txscript.SchnorrBatch
+	pending []*txValidateItem
+
+	// failed is the input that the last error is about.
+	failed *txValidateItem
+}
+
+func newBatchChecker(v *txValidator) *batchChecker {
+	return &batchChecker{v: v, batch: txscript.NewSchnorrBatch()}
+}
+
+// check validates one input, returning the first failure among the inputs
+// checked since the last flush and this one.
+func (c *batchChecker) check(item *txValidateItem) error {
+	mark := c.batch.Len()
+	if c.v.validateItemBatch(item, c.batch) == nil {
+		if c.batch.Len() > mark {
+			c.pending = append(c.pending, item)
+		}
+		if c.batch.Len() >= batchFlush {
+			return c.flush()
+		}
+		return nil
+	}
+
+	c.batch.Truncate(mark)
+	if err := c.flush(); err != nil {
+		return err
+	}
+	c.failed = item
+	return c.v.validateItem(item)
+}
+
+// flush verifies the batch and returns the first failure among the pending
+// inputs, which it checks exactly if the batch does not hold.
+func (c *batchChecker) flush() error {
+	pending := c.pending
+	ok := c.batch.Len() == 0 || c.batch.Verify()
+	c.batch.Reset()
+	c.pending = c.pending[:0]
+	if ok {
+		return nil
+	}
+	for _, item := range pending {
+		c.failed = item
+		if err := c.v.validateItem(item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateSerialExact validates the scripts for all of the passed transaction
+// inputs on the calling goroutine, verifying each signature as it is reached,
+// and stops at the first failure.
+func (v *txValidator) validateSerialExact(items []*txValidateItem) error {
+	for _, item := range items {
+		if err := v.validateItem(item); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// pieceSize is the number of inputs a validateParallel goroutine takes at a
+// time. It is small and fixed so that expensive inputs that sit together are
+// spread over the goroutines whatever the size of the block.
+const pieceSize = 4
+
+// validateParallel validates the scripts for all of the passed transaction
+// inputs using one goroutine per processor core. The goroutines take pieces of
+// pieceSize inputs from a shared counter and each checks them with its own
+// batchChecker, so batches span pieces.
+//
+// The first failure found is returned. As with Validate, which failure that
+// is depends on timing when several inputs are invalid; it is always the
+// exact error of an invalid input.
+func (v *txValidator) validateParallel(items []*txValidateItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+
+	numPieces := (len(items) + pieceSize - 1) / pieceSize
+	workers := min(max(1, runtime.NumCPU()), numPieces)
+
+	var (
+		next   atomic.Int64
+		failed atomic.Bool
+		errOut error
+		once   sync.Once
+		wg     sync.WaitGroup
+	)
+	fail := func(err error) {
+		once.Do(func() { errOut = err })
+		failed.Store(true)
+	}
+	for range workers {
+		wg.Go(func() {
+			c := newBatchChecker(v)
+			for !failed.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= numPieces {
+					break
+				}
+				lo := i * pieceSize
+				hi := min(lo+pieceSize, len(items))
+				for _, item := range items[lo:hi] {
+					if err := c.check(item); err != nil {
+						fail(err)
+						return
+					}
+				}
+			}
+			if failed.Load() {
+				return
+			}
+			if err := c.flush(); err != nil {
+				fail(err)
+			}
+		})
+	}
+	wg.Wait()
+
+	return errOut
+}
+
+// validateShared validates the scripts for all of the passed transaction inputs
+// on the calling goroutine and on those that offer finds.
+//
+// Before each piece of pieceSize inputs, a goroutine that sees work for another
+// one offers it. An offer costs next to nothing if it is declined, and one that
+// is accepted later still helps, so blocks are split when there are idle cores
+// and only then.
+//
+// The result is the same as that of validateSerial, whoever helps. Pieces are
+// taken in order, and after a failure every goroutine still finishes the inputs
+// before the failed one that it has taken. So the first failure in input order
+// is always found, and it is the one returned.
+func (v *txValidator) validateShared(items []*txValidateItem,
+	offer func(func()) bool) error {
+
+	for i, item := range items {
+		item.index = i
+	}
+	var (
+		next   atomic.Int64
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		errOut error
+
+		// failed is the index of the first input known to be invalid.
+		failed atomic.Int64
+	)
+	failed.Store(int64(len(items)))
+	fail := func(c *batchChecker, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if i := int64(c.failed.index); i < failed.Load() {
+			failed.Store(i)
+			errOut = err
+		}
+	}
+
+	var work func()
+	work = func() {
+		c := newBatchChecker(v)
+		for {
+			// The caller waits for its helpers, which count
+			// themselves out when they are done.
+			if next.Load()+pieceSize < failed.Load() {
+				wg.Add(1)
+				if !offer(func() { defer wg.Done(); work() }) {
+					wg.Done()
+				}
+			}
+
+			lo := next.Add(pieceSize) - pieceSize
+			hi := min(lo+pieceSize, failed.Load())
+			if lo >= hi {
+				break
+			}
+			for _, item := range items[lo:hi] {
+				if err := c.check(item); err != nil {
+					// The inputs before it are done, and
+					// those after it don't matter.
+					fail(c, err)
+					return
+				}
+			}
+		}
+		if err := c.flush(); err != nil {
+			fail(c, err)
+		}
+	}
+	work()
+	wg.Wait()
+
+	return errOut
+}
+
 // Validate validates the scripts for all of the passed transaction inputs using
-// multiple goroutines.
+// multiple goroutines, verifying each signature as it is reached.
 func (v *txValidator) Validate(items []*txValidateItem) error {
 	if len(items) == 0 {
 		return nil
@@ -240,11 +489,67 @@ func ValidateTransactionScripts(tx *btcutil.Tx, utxoView *UtxoViewpoint,
 	return validator.Validate(txValItems)
 }
 
+// scriptMode says on which goroutines the scripts of a block run. The zero value
+// uses one for each core.
+type scriptMode struct {
+	// serial uses only the calling goroutine. It is meant for callers that
+	// already check several blocks at once.
+	serial bool
+
+	// offer is asked for more goroutines if serial is set and it isn't nil.
+	// See BlockContext.ShareScripts.
+	offer func(work func()) bool
+}
+
 // checkBlockScripts executes and validates the scripts for all transactions in
-// the passed block using multiple goroutines.
+// the passed block.
 func checkBlockScripts(block *btcutil.Block, utxoView *UtxoViewpoint,
 	scriptFlags txscript.ScriptFlags, sigCache *txscript.SigCache,
-	hashCache *txscript.HashCache) error {
+	hashCache *txscript.HashCache, mode scriptMode) error {
+
+	segwitActive := scriptFlags&txscript.ScriptVerifyWitness == txscript.ScriptVerifyWitness
+	txValItems := blockValidateItems(block, utxoView, scriptFlags, hashCache)
+
+	// Validate all of the inputs.
+	validator := newTxValidator(utxoView, scriptFlags, sigCache, hashCache)
+	validate := validator.validateParallel
+	switch {
+	case mode.serial && mode.offer != nil:
+		validate = func(items []*txValidateItem) error {
+			return validator.validateShared(items, mode.offer)
+		}
+
+	case mode.serial:
+		validate = validator.validateSerial
+	}
+	start := time.Now()
+	if err := validate(txValItems); err != nil {
+		return err
+	}
+	elapsed := time.Since(start)
+
+	log.Tracef("block %v took %v to verify", block.Hash(), elapsed)
+
+	// If the HashCache is present, once we have validated the block, we no
+	// longer need the cached hashes for these transactions, so we purge
+	// them from the cache.
+	if segwitActive && hashCache != nil {
+		for _, tx := range block.Transactions() {
+			if tx.MsgTx().HasWitness() {
+				hashCache.PurgeSigHashes(tx.Hash())
+			}
+		}
+	}
+
+	return nil
+}
+
+// blockValidateItems collects the inputs of every transaction in the block,
+// other than the coinbase, for script validation, adding their sighash
+// midstates to hashCache when segwit is active.
+func blockValidateItems(block *btcutil.Block, utxoView *UtxoViewpoint,
+	scriptFlags txscript.ScriptFlags,
+	hashCache *txscript.HashCache) []*txValidateItem {
 
 	// First determine if segwit is active according to the scriptFlags. If
 	// it isn't then we don't need to interact with the HashCache.
@@ -298,26 +603,5 @@ func checkBlockScripts(block *btcutil.Block, utxoView *UtxoViewpoint,
 		}
 	}
 
-	// Validate all of the inputs.
-	validator := newTxValidator(utxoView, scriptFlags, sigCache, hashCache)
-	start := time.Now()
-	if err := validator.Validate(txValItems); err != nil {
-		return err
-	}
-	elapsed := time.Since(start)
-
-	log.Tracef("block %v took %v to verify", block.Hash(), elapsed)
-
-	// If the HashCache is present, once we have validated the block, we no
-	// longer need the cached hashes for these transactions, so we purge
-	// them from the cache.
-	if segwitActive && hashCache != nil {
-		for _, tx := range block.Transactions() {
-			if tx.MsgTx().HasWitness() {
-				hashCache.PurgeSigHashes(tx.Hash())
-			}
-		}
-	}
-
-	return nil
+	return txValItems
 }

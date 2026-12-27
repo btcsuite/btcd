@@ -67,3 +67,8 @@ retract (
 	v0.13.0-beta2
 	v0.13.0-beta
 )
+
+// Temporary, until the changed modules in this repository are tagged.
+replace github.com/btcsuite/btcd/btcec/v2 => ./btcec
+
+replace github.com/btcsuite/btcd/txscript/v2 => ./txscript
