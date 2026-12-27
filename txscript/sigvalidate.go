@@ -140,12 +140,12 @@ func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
 		copy(sigHashBytes[:], sigHash[:])
 
 		valid = b.vm.sigCache.Exists(sigHashBytes, b.sigBytes, b.pkBytes)
-		if !valid && b.sig.Verify(sigHash, b.pubKey) {
+		if !valid && ecdsa.Verify(b.sig, sigHash, b.pubKey) {
 			b.vm.sigCache.Add(sigHashBytes, b.sigBytes, b.pkBytes)
 			valid = true
 		}
 	} else {
-		valid = b.sig.Verify(sigHash, b.pubKey)
+		valid = ecdsa.Verify(b.sig, sigHash, b.pubKey)
 	}
 
 	return valid
@@ -248,6 +248,9 @@ type taprootSigVerifier struct {
 	annex []byte
 
 	prevOuts PrevOutputFetcher
+
+	// batch, if set, takes the BIP-340 check instead of verifySig.
+	batch *SchnorrBatch
 }
 
 // parseTaprootSigAndPubKey attempts to parse the public key and signature for
@@ -348,6 +351,17 @@ func (t *taprootSigVerifier) verifySig(sigHash []byte) bool {
 		}
 	}
 
+	// When the checks are deferred to a batch, the signature is taken to
+	// be valid here and the batch decides. Every caller turns an invalid
+	// non-empty BIP-340 signature into a script failure (BIP-341 key
+	// spends, and NULLFAIL for all tapscript signature opcodes in
+	// BIP-342), so execution under this assumption is the real execution
+	// whenever the batch holds, and the input fails whenever it does not.
+	if t.batch != nil {
+		t.batch.add(t.sig, sigHash, t.pubKey)
+		return true
+	}
+
 	// If we didn't find the entry in the cache, then we'll perform full
 	// verification as normal, adding the entry to the cache if it's found
 	// to be valid.
@@ -439,6 +453,7 @@ func newBaseTapscriptSigVerifier(pkBytes, rawSig []byte,
 		if err != nil {
 			return nil, err
 		}
+		baseTaprootVerifier.batch = vm.schnorrBatch
 
 		return &baseTapscriptSigVerifier{
 			taprootSigVerifier: baseTaprootVerifier,
