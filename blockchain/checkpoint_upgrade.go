@@ -112,36 +112,30 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 				"genesis", node.hash, height, b.nextCheckpoint.Height, err)
 		}
 
-		view := NewUtxoViewpoint()
-		fullCheck := !bip0030CheckNeeded(node, b.chainParams)
-		var externalInputs map[wire.OutPoint]struct{}
-		if fullCheck {
-			externalInputs = make(map[wire.OutPoint]struct{})
+		if !bip0030CheckNeeded(node, b.chainParams) {
+			view := NewUtxoViewpoint()
+			externalInputs := make(map[wire.OutPoint]struct{})
 			for _, outpoint := range view.findInputsToFetch(block) {
 				externalInputs[outpoint] = struct{}{}
 			}
-		}
-		stxoIndex := 0
-		for _, tx := range block.Transactions()[1:] {
-			for _, txIn := range tx.MsgTx().TxIn {
-				stxo := &stxos[stxoIndex]
-				stxoIndex++
-				if fullCheck {
-					if _, ok := externalInputs[txIn.PreviousOutPoint]; !ok {
+			stxoIndex := 0
+			for _, tx := range block.Transactions()[1:] {
+				for _, txIn := range tx.MsgTx().TxIn {
+					stxo := &stxos[stxoIndex]
+					stxoIndex++
+					op := txIn.PreviousOutPoint
+					if _, ok := externalInputs[op]; !ok {
 						continue
 					}
-				}
-				view.entries[txIn.PreviousOutPoint] = &UtxoEntry{
-					amount:      stxo.Amount,
-					pkScript:    stxo.PkScript,
-					blockHeight: stxo.Height,
-				}
-				if stxo.IsCoinBase {
-					view.entries[txIn.PreviousOutPoint].packedFlags |= tfCoinBase
+					view.entries[op] = NewUtxoEntry(
+						wire.NewTxOut(
+							stxo.Amount,
+							stxo.PkScript,
+						),
+						stxo.Height, stxo.IsCoinBase,
+					)
 				}
 			}
-		}
-		if fullCheck {
 			for _, stxo := range stxos {
 				if stxo.Height == 0 {
 					return fmt.Errorf("cannot verify stored block %s at "+
@@ -166,7 +160,7 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 			return err
 		}
 		if err := checkBlockScripts(
-			block, view, flags, nil, nil, scriptMode{},
+			block, stxos, flags, nil, nil, scriptMode{},
 		); err != nil {
 			return fmt.Errorf("stored block %s at height %d fails script "+
 				"validation below unreached checkpoint %d: %w; "+

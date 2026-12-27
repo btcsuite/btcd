@@ -267,6 +267,57 @@ func (view *UtxoViewpoint) AddTxOuts(tx *btcutil.Tx, blockHeight int32) {
 	}
 }
 
+// spentTxOut returns the coin of an entry in the form that spend journals have.
+func (entry *UtxoEntry) spentTxOut() SpentTxOut {
+	return SpentTxOut{
+		Amount:     entry.Amount(),
+		PkScript:   entry.PkScript(),
+		Height:     entry.BlockHeight(),
+		IsCoinBase: entry.IsCoinBase(),
+	}
+}
+
+// inputCoins returns the coins of all inputs of a transaction that is not a coinbase. If
+// one is missing, or spent, the error is a RuleError with ErrMissingTxOut.
+func (view *UtxoViewpoint) inputCoins(tx *btcutil.Tx) ([]SpentTxOut, error) {
+	coins := make([]SpentTxOut, len(tx.MsgTx().TxIn))
+	for i, txIn := range tx.MsgTx().TxIn {
+		entry := view.LookupEntry(txIn.PreviousOutPoint)
+		if entry == nil || entry.IsSpent() {
+			return nil, missingInput(tx, i)
+		}
+		coins[i] = entry.spentTxOut()
+	}
+
+	return coins, nil
+}
+
+// spendInputs is like inputCoins, but appends the coins to a slice and marks them as
+// spent.
+func (view *UtxoViewpoint) spendInputs(coins []SpentTxOut, tx *btcutil.Tx) (
+	[]SpentTxOut, error) {
+
+	for i, txIn := range tx.MsgTx().TxIn {
+		entry := view.LookupEntry(txIn.PreviousOutPoint)
+		if entry == nil || entry.IsSpent() {
+			return nil, missingInput(tx, i)
+		}
+		coins = append(coins, entry.spentTxOut())
+		entry.Spend()
+	}
+
+	return coins, nil
+}
+
+// missingInput is the error for an input whose coin is not there.
+func missingInput(tx *btcutil.Tx, input int) error {
+	str := fmt.Sprintf("output %v referenced from transaction %s:%d either "+
+		"does not exist or has already been spent",
+		tx.MsgTx().TxIn[input].PreviousOutPoint, tx.Hash(), input)
+
+	return ruleError(ErrMissingTxOut, str)
+}
+
 // connectTransaction updates the view by adding all new utxos created by the
 // passed transaction and marking all utxos that the transactions spend as
 // spent.  In addition, when the 'stxos' argument is not nil, it will be updated
@@ -295,13 +346,7 @@ func (view *UtxoViewpoint) connectTransaction(tx *btcutil.Tx, blockHeight int32,
 		// Only create the stxo details if requested.
 		if stxos != nil {
 			// Populate the stxo details using the utxo entry.
-			var stxo = SpentTxOut{
-				Amount:     entry.Amount(),
-				PkScript:   entry.PkScript(),
-				Height:     entry.BlockHeight(),
-				IsCoinBase: entry.IsCoinBase(),
-			}
-			*stxos = append(*stxos, stxo)
+			*stxos = append(*stxos, entry.spentTxOut())
 		}
 
 		// Mark the entry as spent.  This is not done until after the

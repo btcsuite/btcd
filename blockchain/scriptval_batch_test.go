@@ -190,6 +190,19 @@ func batchTestBlock(t testing.TB, numTx, inPerTx int) (*btcutil.Block,
 	return btcutil.NewBlock(block), view, sigs
 }
 
+// blockCoins returns the coins of all inputs of a block, which are in the view.
+func blockCoins(view *UtxoViewpoint, block *btcutil.Block) []SpentTxOut {
+	var coins []SpentTxOut
+	for _, tx := range block.Transactions()[1:] {
+		for _, txIn := range tx.MsgTx().TxIn {
+			coin := view.LookupEntry(txIn.PreviousOutPoint)
+			coins = append(coins, coin.spentTxOut())
+		}
+	}
+
+	return coins
+}
+
 // errString returns err's text, or "" for nil.
 func errString(err error) string {
 	if err == nil {
@@ -203,8 +216,8 @@ func errString(err error) string {
 func exactBlockScripts(block *btcutil.Block, view *UtxoViewpoint,
 	flags txscript.ScriptFlags) error {
 
-	items := blockValidateItems(block, view, flags, nil)
-	return newTxValidator(view, flags, nil, nil).validateSerialExact(items)
+	items := blockValidateItems(block, blockCoins(view, block), flags, nil)
+	return newTxValidator(flags, nil, nil).validateSerialExact(items)
 }
 
 // declineAll is an offer for BlockContext.ShareScripts that nobody takes.
@@ -250,7 +263,7 @@ func TestBatchedBlockScripts(t *testing.T) {
 			"shared":   {serial: true, offer: sometimes()},
 		} {
 			got := errString(checkBlockScripts(
-				block, view, flags, nil, nil, m,
+				block, blockCoins(view, block), flags, nil, nil, m,
 			))
 			if got != want {
 				t.Fatalf("%s (%s): got %q, want %q", name, mode,
@@ -261,8 +274,8 @@ func TestBatchedBlockScripts(t *testing.T) {
 
 	// The valid block must pass on the batched path alone, so that
 	// batching is really in use.
-	items := blockValidateItems(block, view, flags, nil)
-	v := newTxValidator(view, flags, nil, nil)
+	items := blockValidateItems(block, blockCoins(view, block), flags, nil)
+	v := newTxValidator(flags, nil, nil)
 	batch := txscript.NewSchnorrBatch()
 	for _, item := range items {
 		if err := v.validateItemBatch(item, batch); err != nil {
@@ -335,7 +348,7 @@ func TestBatchedBlockScriptsTwoBad(t *testing.T) {
 			"shared": {serial: true, offer: sometimes()},
 		} {
 			got := errString(checkBlockScripts(
-				block, view, flags, nil, nil, m,
+				block, blockCoins(view, block), flags, nil, nil, m,
 			))
 			if want == "" || got != want {
 				t.Fatalf("trial %d (%s): got %q, want %q",
@@ -359,8 +372,8 @@ func TestBatchedBlockScriptsTwoBad(t *testing.T) {
 func BenchmarkBlockScripts(b *testing.B) {
 	block, view, _ := batchTestBlock(b, 10, 30)
 	flags := txscript.StandardVerifyFlags
-	items := blockValidateItems(block, view, flags, nil)
-	v := newTxValidator(view, flags, nil, nil)
+	items := blockValidateItems(block, blockCoins(view, block), flags, nil)
+	v := newTxValidator(flags, nil, nil)
 
 	b.Run("batched", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -391,8 +404,8 @@ func BenchmarkBlockScripts(b *testing.B) {
 func BenchmarkSharedBlockScripts(b *testing.B) {
 	block, view, _ := batchTestBlock(b, 100, 60)
 	flags := txscript.StandardVerifyFlags
-	items := blockValidateItems(block, view, flags, nil)
-	v := newTxValidator(view, flags, nil, nil)
+	items := blockValidateItems(block, blockCoins(view, block), flags, nil)
+	v := newTxValidator(flags, nil, nil)
 
 	for _, helpers := range []int{0, 1, 3} {
 		b.Run(fmt.Sprintf("helpers=%d", helpers), func(b *testing.B) {

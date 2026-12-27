@@ -191,71 +191,140 @@ func (c *BlockContext) CheckConnect(block *btcutil.Block,
 	return c.connect(block, view, spent)
 }
 
+// CheckSpent is CheckConnect for a caller that knows the coin of every input, also of
+// those that spend an output of the block itself. It saves looking them up. The coins are
+// in the order of the inputs, without that of the coinbase. The caller vouches that each
+// one is the coin that its input names, that it exists before the transaction with the
+// input, and that nothing else spends it.
+//
+// This function is safe for concurrent access.
+func (c *BlockContext) CheckSpent(block *btcutil.Block, spent []SpentTxOut) error {
+	if *block.Hash() != c.node.hash {
+		return AssertError(fmt.Sprintf("block %v connected in the "+
+			"context of %v", block.Hash(), c.node.hash))
+	}
+	if len(spent) != countSpentOutputs(block) {
+		return AssertError(fmt.Sprintf("block %v has %d inputs, not %d",
+			block.Hash(), countSpentOutputs(block), len(spent)))
+	}
+
+	var sums blockSums
+	rest := spent
+	for i, tx := range block.Transactions() {
+		n := 0
+		if i > 0 {
+			n = len(tx.MsgTx().TxIn)
+		}
+		if err := c.checkTx(tx, rest[:n], &sums); err != nil {
+			return err
+		}
+		rest = rest[n:]
+	}
+
+	return c.checkSpent(block, spent, &sums)
+}
+
 // connect checks the block against the coins in the view and updates the view
 // as if the block was connected.
 func (c *BlockContext) connect(block *btcutil.Block, view *UtxoViewpoint,
 	stxos *[]SpentTxOut) error {
 
-	node, scriptFlags := c.node, c.scriptFlags
-	enforceBIP0016 := scriptFlags&txscript.ScriptBip16 != 0
-	enforceSegWit := scriptFlags&txscript.ScriptVerifyWitness != 0
+	// Check inputs in block order. This makes outputs available only after
+	// their creating transaction is checked.
+	var sums blockSums
+	spent := make([]SpentTxOut, 0, countSpentOutputs(block))
+	for i, tx := range block.Transactions() {
+		start := len(spent)
 
-	// Count signature operations and check inputs in block order. This makes
-	// outputs available only after their creating transaction is checked.
-	// The preliminary block sanity checks count signature operations without
-	// the input scripts; the check here includes pay-to-script-hash inputs.
-	transactions := block.Transactions()
-	totalSigOpCost := 0
-	var totalFees int64
-	for i, tx := range transactions {
-		// Since the first (and only the first) transaction has
-		// already been verified to be a coinbase transaction,
-		// use i == 0 as an optimization for the flag to
-		// countP2SHSigOps for whether or not the transaction is
-		// a coinbase transaction rather than having to do a
-		// full coinbase check again.
-		sigOpCost, err := GetSigOpCost(tx, i == 0, view, enforceBIP0016,
-			enforceSegWit)
-		if err != nil {
+		// Since the first (and only the first) transaction has already
+		// been verified to be a coinbase transaction, it is the only one
+		// that spends nothing.
+		if i > 0 {
+			var err error
+			spent, err = view.spendInputs(spent, tx)
+			if err != nil {
+				return err
+			}
+		}
+		if err := c.checkTx(tx, spent[start:], &sums); err != nil {
 			return err
-		}
-
-		// Check for overflow or going over the limits.  We have to do
-		// this on every loop iteration to avoid overflow.
-		lastSigOpCost := totalSigOpCost
-		totalSigOpCost += sigOpCost
-		if totalSigOpCost < lastSigOpCost || totalSigOpCost > MaxBlockSigOpsCost {
-			str := fmt.Sprintf("block contains too many "+
-				"signature operations - got %v, max %v",
-				totalSigOpCost, MaxBlockSigOpsCost)
-			return ruleError(ErrTooManySigOps, str)
-		}
-
-		// Check the transaction inputs and accumulate the total fees.
-		txFee, err := CheckTransactionInputs(tx, node.height, view,
-			c.params)
-		if err != nil {
-			return err
-		}
-
-		// Sum the total fees and ensure we don't overflow the
-		// accumulator.
-		lastTotalFees := totalFees
-		totalFees += txFee
-		if totalFees < lastTotalFees {
-			return ruleError(ErrBadFees, "total fees for block "+
-				"overflows accumulator")
 		}
 
 		// Add all of the outputs for this transaction which are not
-		// provably unspendable as available utxos.  Also, the passed
-		// spent txos slice is updated to contain an entry for each
-		// spent txout in the order each transaction spends them.
-		err = view.connectTransaction(tx, node.height, stxos)
-		if err != nil {
-			return err
-		}
+		// provably unspendable as available utxos.
+		view.AddTxOuts(tx, c.node.height)
 	}
+	if err := c.checkSpent(block, spent, &sums); err != nil {
+		return err
+	}
+	if stxos != nil {
+		*stxos = append(*stxos, spent...)
+	}
+
+	// Update the best hash for view to include this block since all of its
+	// transactions have been connected.
+	view.SetBestHash(&c.node.hash)
+
+	return nil
+}
+
+// blockSums has what the transactions of a block add up to.
+type blockSums struct {
+	sigOpCost int
+	fees      int64
+}
+
+// checkTx checks the amounts and the signature operations of a transaction with the
+// coins of its inputs, and adds to the sums of the block. A coinbase has no coins.
+func (c *BlockContext) checkTx(tx *btcutil.Tx, coins []SpentTxOut,
+	sums *blockSums) error {
+
+	// The preliminary block sanity checks count signature operations without
+	// the input scripts; the check here includes pay-to-script-hash inputs.
+	enforceBIP0016 := c.scriptFlags&txscript.ScriptBip16 != 0
+	enforceSegWit := c.scriptFlags&txscript.ScriptVerifyWitness != 0
+	sigOpCost := sigOpCost(tx, coins, enforceBIP0016, enforceSegWit)
+
+	// Check for overflow or going over the limits.  We have to do
+	// this on every loop iteration to avoid overflow.
+	lastSigOpCost := sums.sigOpCost
+	sums.sigOpCost += sigOpCost
+	if sums.sigOpCost < lastSigOpCost || sums.sigOpCost > MaxBlockSigOpsCost {
+		str := fmt.Sprintf("block contains too many "+
+			"signature operations - got %v, max %v",
+			sums.sigOpCost, MaxBlockSigOpsCost)
+		return ruleError(ErrTooManySigOps, str)
+	}
+
+	// Only the coinbase has no inputs with coins.
+	if len(coins) == 0 {
+		return nil
+	}
+
+	// Check the transaction inputs and accumulate the total fees.
+	txFee, err := checkInputCoins(tx, c.node.height, coins, c.params)
+	if err != nil {
+		return err
+	}
+
+	// Sum the total fees and ensure we don't overflow the
+	// accumulator.
+	lastTotalFees := sums.fees
+	sums.fees += txFee
+	if sums.fees < lastTotalFees {
+		return ruleError(ErrBadFees, "total fees for block "+
+			"overflows accumulator")
+	}
+
+	return nil
+}
+
+// checkSpent does the checks that come after those of checkTx for all transactions. The
+// coins are those of all inputs in the block.
+func (c *BlockContext) checkSpent(block *btcutil.Block, spent []SpentTxOut,
+	sums *blockSums) error {
+
+	node, transactions := c.node, block.Transactions()
 
 	// The total output values of the coinbase transaction must not exceed
 	// the expected subsidy value plus total transaction fees gained from
@@ -267,7 +336,7 @@ func (c *BlockContext) connect(block *btcutil.Block, view *UtxoViewpoint,
 		totalSatoshiOut += txOut.Value
 	}
 	expectedSatoshiOut := CalcBlockSubsidy(node.height, c.params) +
-		totalFees
+		sums.fees
 	if totalSatoshiOut > expectedSatoshiOut {
 		str := fmt.Sprintf("coinbase transaction for block pays %v "+
 			"which is more than expected value of %v",
@@ -276,7 +345,7 @@ func (c *BlockContext) connect(block *btcutil.Block, view *UtxoViewpoint,
 	}
 
 	// Enforce sequence locks once CSV is active.
-	if scriptFlags&txscript.ScriptVerifyCheckSequenceVerify != 0 {
+	if c.scriptFlags&txscript.ScriptVerifyCheckSequenceVerify != 0 {
 		// We obtain the MTP of the *previous* block in order to
 		// determine if transactions in the current block are final.
 		medianTime := CalcPastMedianTime(node.parent)
@@ -285,15 +354,15 @@ func (c *BlockContext) connect(block *btcutil.Block, view *UtxoViewpoint,
 		// then we also enforce the relative sequence number based
 		// lock-times within the inputs of all transactions in this
 		// candidate block.
-		for _, tx := range block.Transactions() {
+		rest := spent
+		for _, tx := range transactions[1:] {
 			// A transaction can only be included within a block
 			// once the sequence locks of *all* its inputs are
 			// active.
-			sequenceLock, err := sequenceLockAt(node, tx, view, true)
-			if err != nil {
-				return err
-			}
-			if !SequenceLockActive(sequenceLock, node.height,
+			n := len(tx.MsgTx().TxIn)
+			sequenceLock := sequenceLockAt(node, tx, rest[:n])
+			rest = rest[n:]
+			if !SequenceLockActive(&sequenceLock, node.height,
 				medianTime) {
 				str := fmt.Sprintf("block contains " +
 					"transaction whose input sequence " +
@@ -307,17 +376,10 @@ func (c *BlockContext) connect(block *btcutil.Block, view *UtxoViewpoint,
 	// transactions are actually allowed to spend the coins by running the
 	// expensive ECDSA signature check scripts.  Doing this last helps
 	// prevent CPU exhaustion attacks.
-	if c.runScripts {
-		err := checkBlockScripts(block, view, scriptFlags, c.sigCache,
-			c.hashCache, c.scripts)
-		if err != nil {
-			return err
-		}
+	if !c.runScripts {
+		return nil
 	}
 
-	// Update the best hash for view to include this block since all of its
-	// transactions have been connected.
-	view.SetBestHash(&node.hash)
-
-	return nil
+	return checkBlockScripts(block, spent, c.scriptFlags, c.sigCache,
+		c.hashCache, c.scripts)
 }

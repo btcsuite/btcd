@@ -5,8 +5,6 @@
 package blockchain
 
 import (
-	"fmt"
-
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -81,37 +79,38 @@ func GetTransactionWeight(tx *btcutil.Tx) int64 {
 // count for all p2sh inputs scaled by the WitnessScaleFactor, and finally the
 // unscaled sig op count for any inputs spending witness programs.
 func GetSigOpCost(tx *btcutil.Tx, isCoinBaseTx bool, utxoView *UtxoViewpoint, bip16, segWit bool) (int, error) {
+	if isCoinBaseTx || !bip16 && !segWit {
+		return sigOpCost(tx, nil, bip16, segWit), nil
+	}
+	coins, err := utxoView.inputCoins(tx)
+	switch {
+	case err != nil && bip16:
+		return 0, nil
+	case err != nil:
+		return 0, err
+	}
+
+	return sigOpCost(tx, coins, bip16, segWit), nil
+}
+
+// sigOpCost does the work of GetSigOpCost, given the coins of the inputs. A coinbase has
+// none.
+func sigOpCost(tx *btcutil.Tx, coins []SpentTxOut, bip16, segWit bool) int {
 	numSigOps := CountSigOps(tx) * WitnessScaleFactor
-	if bip16 {
-		numP2SHSigOps, err := CountP2SHSigOps(tx, isCoinBaseTx, utxoView)
-		if err != nil {
-			return 0, nil
+	for i := range coins {
+		txIn, pkScript := tx.MsgTx().TxIn[i], coins[i].PkScript
+		if bip16 && txscript.IsPayToScriptHash(pkScript) {
+			numSigOps += WitnessScaleFactor *
+				txscript.GetPreciseSigOpCount(
+					txIn.SignatureScript, pkScript, true,
+				)
 		}
-		numSigOps += (numP2SHSigOps * WitnessScaleFactor)
+		if segWit {
+			numSigOps += txscript.GetWitnessSigOpCount(
+				txIn.SignatureScript, pkScript, txIn.Witness,
+			)
+		}
 	}
 
-	if segWit && !isCoinBaseTx {
-		msgTx := tx.MsgTx()
-		for txInIndex, txIn := range msgTx.TxIn {
-			// Ensure the referenced output is available and hasn't
-			// already been spent.
-			utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
-			if utxo == nil || utxo.IsSpent() {
-				str := fmt.Sprintf("output %v referenced from "+
-					"transaction %s:%d either does not "+
-					"exist or has already been spent",
-					txIn.PreviousOutPoint, tx.Hash(),
-					txInIndex)
-				return 0, ruleError(ErrMissingTxOut, str)
-			}
-
-			witness := txIn.Witness
-			sigScript := txIn.SignatureScript
-			pkScript := utxo.PkScript()
-			numSigOps += txscript.GetWitnessSigOpCount(sigScript, pkScript, witness)
-		}
-
-	}
-
-	return numSigOps, nil
+	return numSigOps
 }

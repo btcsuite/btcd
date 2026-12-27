@@ -396,21 +396,34 @@ func (b *BlockChain) calcSequenceLock(node *blockNode, tx *btcutil.Tx, utxoView 
 		csvSoftforkActive = csvState == ThresholdActive
 	}
 
-	return sequenceLockAt(node, tx, utxoView, csvSoftforkActive)
+	// The view may already have the inputs of the transaction as spent.
+	var coins []SpentTxOut
+	if csvSoftforkActive && !IsCoinBase(tx) {
+		coins = make([]SpentTxOut, len(tx.MsgTx().TxIn))
+		for i, txIn := range tx.MsgTx().TxIn {
+			utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
+			if utxo == nil {
+				return nil, missingInput(tx, i)
+			}
+			coins[i] = utxo.spentTxOut()
+		}
+	}
+	lock := sequenceLockAt(node, tx, coins)
+
+	return &lock, nil
 }
 
 // sequenceLockAt computes the relative lock-times for the passed transaction as
-// seen from node. It reads only the immutable ancestry of node, so it needs no
-// lock.
-func sequenceLockAt(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint,
-	csvSoftforkActive bool) (*SequenceLock, error) {
-
+// seen from node, given the coins of its inputs. There are none if sequence locks
+// are not active, or if it is a coinbase. It reads only the immutable ancestry of
+// node, so it needs no lock.
+func sequenceLockAt(node *blockNode, tx *btcutil.Tx, coins []SpentTxOut) SequenceLock {
 	// A value of -1 for each relative lock type represents a relative time
 	// lock value that will allow a transaction to be included in a block
 	// at any given height or time. This value is returned as the relative
 	// lock time in the case that BIP 68 is disabled, or has not yet been
 	// activated.
-	sequenceLock := &SequenceLock{Seconds: -1, BlockHeight: -1}
+	sequenceLock := SequenceLock{Seconds: -1, BlockHeight: -1}
 
 	// If the transaction's version is less than 2, and BIP 68 has not yet
 	// been activated then sequence locks are disabled. Additionally,
@@ -418,29 +431,19 @@ func sequenceLockAt(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint,
 	// return sequence lock values of -1 indicating that this transaction
 	// can be included within a block at any given height or time.
 	mTx := tx.MsgTx()
-	sequenceLockActive := uint32(mTx.Version) >= 2 && csvSoftforkActive
-	if !sequenceLockActive || IsCoinBase(tx) {
-		return sequenceLock, nil
+	if uint32(mTx.Version) < 2 {
+		return sequenceLock
 	}
 
 	// Grab the next height from the PoV of the passed blockNode to use for
 	// inputs present in the mempool.
 	nextHeight := node.height + 1
 
-	for txInIndex, txIn := range mTx.TxIn {
-		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
-		if utxo == nil {
-			str := fmt.Sprintf("output %v referenced from "+
-				"transaction %s:%d either does not exist or "+
-				"has already been spent", txIn.PreviousOutPoint,
-				tx.Hash(), txInIndex)
-			return sequenceLock, ruleError(ErrMissingTxOut, str)
-		}
-
+	for i := range coins {
 		// If the input height is set to the mempool height, then we
 		// assume the transaction makes it into the next block when
 		// evaluating its sequence blocks.
-		inputHeight := utxo.BlockHeight()
+		inputHeight := coins[i].Height
 		if inputHeight == 0x7fffffff {
 			inputHeight = nextHeight
 		}
@@ -448,7 +451,7 @@ func sequenceLockAt(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint,
 		// Given a sequence number, we apply the relative time lock
 		// mask in order to obtain the time lock delta required before
 		// this input can be spent.
-		sequenceNum := txIn.Sequence
+		sequenceNum := mTx.TxIn[i].Sequence
 		relativeLock := int64(sequenceNum & wire.SequenceLockTimeMask)
 
 		switch {
@@ -494,7 +497,7 @@ func sequenceLockAt(node *blockNode, tx *btcutil.Tx, utxoView *UtxoViewpoint,
 		}
 	}
 
-	return sequenceLock, nil
+	return sequenceLock
 }
 
 // LockTimeToSequence converts the passed relative locktime to a sequence

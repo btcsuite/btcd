@@ -6,7 +6,6 @@ package blockchain
 
 import (
 	"fmt"
-	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -24,6 +23,11 @@ type txValidateItem struct {
 	tx        *btcutil.Tx
 	sigHashes *txscript.TxSigHashes
 
+	// coin is what the input spends, and prevOuts has the coins of all inputs
+	// of the transaction.
+	coin     *SpentTxOut
+	prevOuts *prevOuts
+
 	// index is the position among the inputs that are validated together.
 	// Only validateShared sets it.
 	index int
@@ -36,7 +40,6 @@ type txValidator struct {
 	validateChan chan *txValidateItem
 	quitChan     chan struct{}
 	resultChan   chan error
-	utxoView     *UtxoViewpoint
 	flags        txscript.ScriptFlags
 	sigCache     *txscript.SigCache
 	hashCache    *txscript.HashCache
@@ -65,24 +68,15 @@ func (v *txValidator) validateItem(txVI *txValidateItem) error {
 func (v *txValidator) validateItemBatch(txVI *txValidateItem,
 	batch *txscript.SchnorrBatch) error {
 
-	// Ensure the referenced input utxo is available.
-	txIn := txVI.txIn
-	utxo := v.utxoView.LookupEntry(txIn.PreviousOutPoint)
-	if utxo == nil {
-		str := fmt.Sprintf("unable to find unspent output %v "+
-			"referenced from transaction %s:%d",
-			txIn.PreviousOutPoint, txVI.tx.Hash(), txVI.txInIndex)
-		return ruleError(ErrMissingTxOut, str)
-	}
-
 	// Create a new script engine for the script pair.
+	txIn := txVI.txIn
 	sigScript := txIn.SignatureScript
 	witness := txIn.Witness
-	pkScript := utxo.PkScript()
-	inputAmount := utxo.Amount()
+	pkScript := txVI.coin.PkScript
+	inputAmount := txVI.coin.Amount
 	vm, err := txscript.NewEngine(
 		pkScript, txVI.tx.MsgTx(), txVI.txInIndex, v.flags,
-		v.sigCache, txVI.sigHashes, inputAmount, v.utxoView,
+		v.sigCache, txVI.sigHashes, inputAmount, txVI.prevOuts,
 	)
 	if err != nil {
 		str := fmt.Sprintf("failed to parse input %s:%d which "+
@@ -424,13 +418,13 @@ func (v *txValidator) Validate(items []*txValidateItem) error {
 
 // newTxValidator returns a new instance of txValidator to be used for
 // validating transaction scripts asynchronously.
-func newTxValidator(utxoView *UtxoViewpoint, flags txscript.ScriptFlags,
-	sigCache *txscript.SigCache, hashCache *txscript.HashCache) *txValidator {
+func newTxValidator(flags txscript.ScriptFlags, sigCache *txscript.SigCache,
+	hashCache *txscript.HashCache) *txValidator {
+
 	return &txValidator{
 		validateChan: make(chan *txValidateItem),
 		quitChan:     make(chan struct{}),
 		resultChan:   make(chan error),
-		utxoView:     utxoView,
 		sigCache:     sigCache,
 		hashCache:    hashCache,
 		flags:        flags,
@@ -443,6 +437,20 @@ func ValidateTransactionScripts(tx *btcutil.Tx, utxoView *UtxoViewpoint,
 	flags txscript.ScriptFlags, sigCache *txscript.SigCache,
 	hashCache *txscript.HashCache) error {
 
+	// The view may already have the inputs as spent.
+	if IsCoinBase(tx) {
+		return nil
+	}
+	coins := make([]SpentTxOut, len(tx.MsgTx().TxIn))
+	for i, txIn := range tx.MsgTx().TxIn {
+		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
+		if utxo == nil {
+			return missingInput(tx, i)
+		}
+		coins[i] = utxo.spentTxOut()
+	}
+	prevOuts := newPrevOuts(tx.MsgTx(), coins)
+
 	// First determine if segwit is active according to the scriptFlags. If
 	// it isn't then we don't need to interact with the HashCache.
 	segwitActive := flags&txscript.ScriptVerifyWitness == txscript.ScriptVerifyWitness
@@ -452,7 +460,7 @@ func ValidateTransactionScripts(tx *btcutil.Tx, utxoView *UtxoViewpoint,
 	// amongst all worker validation goroutines.
 	if segwitActive && tx.MsgTx().HasWitness() &&
 		!hashCache.ContainsHashes(tx.Hash()) {
-		hashCache.AddSigHashes(tx.MsgTx(), utxoView)
+		hashCache.AddSigHashes(tx.MsgTx(), prevOuts)
 	}
 
 	var cachedHashes *txscript.TxSigHashes
@@ -470,23 +478,64 @@ func ValidateTransactionScripts(tx *btcutil.Tx, utxoView *UtxoViewpoint,
 	txIns := tx.MsgTx().TxIn
 	txValItems := make([]*txValidateItem, 0, len(txIns))
 	for txInIdx, txIn := range txIns {
-		// Skip coinbases.
-		if txIn.PreviousOutPoint.Index == math.MaxUint32 {
-			continue
-		}
-
 		txVI := &txValidateItem{
 			txInIndex: txInIdx,
 			txIn:      txIn,
 			tx:        tx,
 			sigHashes: cachedHashes,
+			coin:      &coins[txInIdx],
+			prevOuts:  prevOuts,
 		}
 		txValItems = append(txValItems, txVI)
 	}
 
 	// Validate all of the inputs.
-	validator := newTxValidator(utxoView, flags, sigCache, hashCache)
+	validator := newTxValidator(flags, sigCache, hashCache)
 	return validator.Validate(txValItems)
+}
+
+// prevOuts finds the coins of a transaction by outpoint. It is the PrevOutputFetcher for
+// the scripts of the transaction, and safe for concurrent access.
+type prevOuts struct {
+	ins   []*wire.TxIn
+	coins []wire.TxOut
+
+	// next is the index after the one that was found last. Whoever wants all coins
+	// asks for them in order.
+	next atomic.Uint32
+}
+
+func newPrevOuts(tx *wire.MsgTx, spent []SpentTxOut) *prevOuts {
+	coins := make([]wire.TxOut, len(spent))
+	for i := range spent {
+		coins[i] = wire.TxOut{
+			Value: spent[i].Amount, PkScript: spent[i].PkScript,
+		}
+	}
+
+	return &prevOuts{ins: tx.TxIn, coins: coins}
+}
+
+// FetchPrevOutput returns the coin of the input that spends an outpoint, or nil.
+//
+// NOTE: This is an implementation of the txscript.PrevOutputFetcher interface.
+func (p *prevOuts) FetchPrevOutput(op wire.OutPoint) *wire.TxOut {
+	next := int(p.next.Load())
+	for i := range p.ins {
+		i += next
+		if i >= len(p.ins) {
+			i -= len(p.ins)
+		}
+		if p.ins[i].PreviousOutPoint == op {
+			if i+1 != next {
+				p.next.Store(uint32(i+1) % uint32(len(p.ins)))
+			}
+
+			return &p.coins[i]
+		}
+	}
+
+	return nil
 }
 
 // scriptMode says on which goroutines the scripts of a block run. The zero value
@@ -502,16 +551,16 @@ type scriptMode struct {
 }
 
 // checkBlockScripts executes and validates the scripts for all transactions in
-// the passed block.
-func checkBlockScripts(block *btcutil.Block, utxoView *UtxoViewpoint,
+// the passed block. The coins that it spends are in the order of its inputs.
+func checkBlockScripts(block *btcutil.Block, spent []SpentTxOut,
 	scriptFlags txscript.ScriptFlags, sigCache *txscript.SigCache,
 	hashCache *txscript.HashCache, mode scriptMode) error {
 
 	segwitActive := scriptFlags&txscript.ScriptVerifyWitness == txscript.ScriptVerifyWitness
-	txValItems := blockValidateItems(block, utxoView, scriptFlags, hashCache)
+	txValItems := blockValidateItems(block, spent, scriptFlags, hashCache)
 
 	// Validate all of the inputs.
-	validator := newTxValidator(utxoView, scriptFlags, sigCache, hashCache)
+	validator := newTxValidator(scriptFlags, sigCache, hashCache)
 	validate := validator.validateParallel
 	switch {
 	case mode.serial && mode.offer != nil:
@@ -547,7 +596,7 @@ func checkBlockScripts(block *btcutil.Block, utxoView *UtxoViewpoint,
 // blockValidateItems collects the inputs of every transaction in the block,
 // other than the coinbase, for script validation, adding their sighash
 // midstates to hashCache when segwit is active.
-func blockValidateItems(block *btcutil.Block, utxoView *UtxoViewpoint,
+func blockValidateItems(block *btcutil.Block, spent []SpentTxOut,
 	scriptFlags txscript.ScriptFlags,
 	hashCache *txscript.HashCache) []*txValidateItem {
 
@@ -557,50 +606,49 @@ func blockValidateItems(block *btcutil.Block, utxoView *UtxoViewpoint,
 
 	// Collect all of the transaction inputs and required information for
 	// validation for all transactions in the block into a single slice.
-	numInputs := 0
-	for _, tx := range block.Transactions() {
-		numInputs += len(tx.MsgTx().TxIn)
-	}
-	txValItems := make([]*txValidateItem, 0, numInputs)
-	for _, tx := range block.Transactions() {
-		hash := tx.Hash()
+	txValItems := make([]*txValidateItem, 0, len(spent))
+	items := make([]txValidateItem, len(spent))
+	for _, tx := range block.Transactions()[1:] {
+		txIns := tx.MsgTx().TxIn
+		coins := spent[:len(txIns)]
+		spent = spent[len(txIns):]
+		prevOuts := newPrevOuts(tx.MsgTx(), coins)
 
 		// If the HashCache is present, and it doesn't yet contain the
 		// partial sighashes for this transaction, then we add the
 		// sighashes for the transaction. This allows us to take
 		// advantage of the potential speed savings due to the new
 		// digest algorithm (BIP0143).
-		if segwitActive && tx.HasWitness() && hashCache != nil &&
-			!hashCache.ContainsHashes(hash) {
-
-			hashCache.AddSigHashes(tx.MsgTx(), utxoView)
-		}
-
 		var cachedHashes *txscript.TxSigHashes
 		if segwitActive && tx.HasWitness() {
 			if hashCache != nil {
+				hash := tx.Hash()
+				if !hashCache.ContainsHashes(hash) {
+					hashCache.AddSigHashes(
+						tx.MsgTx(), prevOuts,
+					)
+				}
 				cachedHashes, _ = hashCache.GetSigHashes(hash)
 			} else {
 				cachedHashes = txscript.NewTxSigHashes(
-					tx.MsgTx(), utxoView,
+					tx.MsgTx(), prevOuts,
 				)
 			}
 		}
 
-		for txInIdx, txIn := range tx.MsgTx().TxIn {
-			// Skip coinbases.
-			if txIn.PreviousOutPoint.Index == math.MaxUint32 {
-				continue
-			}
-
-			txVI := &txValidateItem{
+		for txInIdx, txIn := range txIns {
+			item := &items[txInIdx]
+			*item = txValidateItem{
 				txInIndex: txInIdx,
 				txIn:      txIn,
 				tx:        tx,
 				sigHashes: cachedHashes,
+				coin:      &coins[txInIdx],
+				prevOuts:  prevOuts,
 			}
-			txValItems = append(txValItems, txVI)
+			txValItems = append(txValItems, item)
 		}
+		items = items[len(txIns):]
 	}
 
 	return txValItems
