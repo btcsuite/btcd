@@ -64,14 +64,18 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 		node := b.bestChain.NodeByHeight(height)
 		var block *btcutil.Block
 		var stxos []SpentTxOut
-		var missing bool
+		var missing, lost bool
 		err := b.db.View(func(tx database.Tx) error {
 			haveBlock, err := tx.HasBlock(&node.hash)
 			if err != nil {
 				return err
 			}
 			if !haveBlock && pruned {
+				// Pruning leaves gaps if a Handoff has stored the
+				// blocks in another order.
 				missing = true
+				lost = sawRetainedBlock &&
+					dbHasSpendJournalEntry(tx, &node.hash)
 				return nil
 			}
 			block, err = dbFetchBlockByNode(tx, node)
@@ -87,7 +91,7 @@ func (b *BlockChain) verifyUnreachedCheckpointScripts(
 				node.hash, height, b.nextCheckpoint.Height, err)
 		}
 		if missing {
-			if sawRetainedBlock {
+			if lost {
 				return fmt.Errorf("missing retained block %s at height %d "+
 					"below unreached checkpoint %d; resync from genesis",
 					node.hash, height, b.nextCheckpoint.Height)

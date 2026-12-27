@@ -1,0 +1,8 @@
+Main pass
+Canary_NoMark Sound
+Canary_IndexEarly liveness
+Canary_NotAtomic Sound
+Canary_Unready Sound
+Canary_NoFlush Sound
+Canary_RecordEarly Sound
+Canary_StaleRecord Sound
