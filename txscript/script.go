@@ -339,17 +339,26 @@ func AsSmallInt(op byte) int {
 // script versions before counting their signature operations which means nodes
 // on existing rules will count new version scripts as if they were version 0.
 func countSigOpsV0(script []byte, precise bool) int {
-	const scriptVersion = 0
-
+	// This is what a ScriptTokenizer does, for every script of a block and
+	// without its overhead.
 	numSigOps := 0
-	tokenizer := MakeScriptTokenizer(scriptVersion, script)
 	prevOp := byte(OP_INVALIDOPCODE)
-	for tokenizer.Next() {
-		switch tokenizer.Opcode() {
-		case OP_CHECKSIG, OP_CHECKSIGVERIFY:
+	for i := 0; i < len(script); {
+		op := script[i]
+		i++
+		switch {
+		// A push of up to 75 bytes, which is also the opcode. If there are
+		// fewer, this is the end in any case.
+		case op <= OP_DATA_75:
+			i += int(op)
+
+		case op > OP_PUSHDATA4 && op < OP_CHECKSIG:
+			// Not a sigop.
+
+		case op == OP_CHECKSIG || op == OP_CHECKSIGVERIFY:
 			numSigOps++
 
-		case OP_CHECKMULTISIG, OP_CHECKMULTISIGVERIFY:
+		case op == OP_CHECKMULTISIG || op == OP_CHECKMULTISIGVERIFY:
 			// Note that OP_0 is treated as the max number of sigops here in
 			// precise mode despite it being a valid small integer in order to
 			// highly discourage multisigs with zero pubkeys.
@@ -370,11 +379,26 @@ func countSigOpsV0(script []byte, precise bool) int {
 				numSigOps += MaxPubKeysPerMultiSig
 			}
 
+		case op <= OP_PUSHDATA4:
+			// The length has one, two or four bytes.
+			size := 1 << (op - OP_PUSHDATA1)
+			if len(script)-i < size {
+				return numSigOps
+			}
+			length := uint64(0)
+			for j := range size {
+				length |= uint64(script[i+j]) << (8 * j)
+			}
+			if uint64(len(script)-i-size) < length {
+				return numSigOps
+			}
+			i += size + int(length)
+
 		default:
 			// Not a sigop.
 		}
 
-		prevOp = tokenizer.Opcode()
+		prevOp = op
 	}
 
 	return numSigOps

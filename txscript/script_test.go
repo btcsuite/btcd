@@ -6,6 +6,7 @@ package txscript
 
 import (
 	"bytes"
+	"math/rand"
 	"reflect"
 	"testing"
 
@@ -670,4 +671,73 @@ func TestIsUnspendable(t *testing.T) {
 			continue
 		}
 	}
+}
+
+// tokenizedSigOps counts signature operations like countSigOpsV0 with a tokenizer.
+func tokenizedSigOps(script []byte, precise bool) int {
+	count, prevOp := 0, byte(OP_INVALIDOPCODE)
+	tokenizer := MakeScriptTokenizer(0, script)
+	for tokenizer.Next() {
+		switch op := tokenizer.Opcode(); op {
+		case OP_CHECKSIG, OP_CHECKSIGVERIFY:
+			count++
+		case OP_CHECKMULTISIG, OP_CHECKMULTISIGVERIFY:
+			if precise && prevOp >= OP_1 && prevOp <= OP_16 {
+				count += AsSmallInt(prevOp)
+			} else {
+				count += MaxPubKeysPerMultiSig
+			}
+		}
+		prevOp = tokenizer.Opcode()
+	}
+
+	return count
+}
+
+// TestCountSigOps compares countSigOpsV0 with a tokenizer, for random scripts of the
+// opcodes that matter and of lengths that are often too large.
+func TestCountSigOps(t *testing.T) {
+	t.Parallel()
+
+	ops := []byte{
+		OP_0, OP_DATA_1, OP_DATA_2, OP_DATA_75, OP_PUSHDATA1,
+		OP_PUSHDATA2, OP_PUSHDATA4, OP_1NEGATE, OP_RESERVED, OP_1, OP_16,
+		OP_NOP, OP_CODESEPARATOR, OP_CHECKSIG, OP_CHECKSIGVERIFY,
+		OP_CHECKMULTISIG, OP_CHECKMULTISIGVERIFY, OP_NOP1, OP_CHECKSIGADD,
+		OP_INVALIDOPCODE,
+	}
+	rng := rand.New(rand.NewSource(1))
+	counted := 0
+	for range 200_000 {
+		script := make([]byte, rng.Intn(24))
+		for i := range script {
+			script[i] = ops[rng.Intn(len(ops))]
+			if rng.Intn(8) == 0 {
+				script[i] = byte(rng.Intn(256))
+			}
+		}
+		for _, precise := range []bool{false, true} {
+			want := tokenizedSigOps(script, precise)
+			got := countSigOpsV0(script, precise)
+			if got != want {
+				t.Fatalf("%x (precise: %v): got %d, want %d",
+					script, precise, got, want)
+			}
+			counted += want
+		}
+	}
+	if counted == 0 {
+		t.Fatal("no script has a signature operation")
+	}
+}
+
+// FuzzCountSigOps does the same for scripts of the fuzzer.
+func FuzzCountSigOps(f *testing.F) {
+	f.Add([]byte{OP_PUSHDATA2, 1, 0, 7, OP_16, OP_CHECKMULTISIG}, true)
+	f.Fuzz(func(t *testing.T, script []byte, precise bool) {
+		want := tokenizedSigOps(script, precise)
+		if got := countSigOpsV0(script, precise); got != want {
+			t.Fatalf("got %d, want %d", got, want)
+		}
+	})
 }
