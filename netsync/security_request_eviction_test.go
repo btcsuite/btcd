@@ -87,8 +87,23 @@ func TestPeerRequestCapKeepsGlobalCleanupComplete(t *testing.T) {
 			require.NotContains(t, otherState.requestedTxns, otherHash)
 
 			sm.handleDonePeerMsg(peer)
-			require.Zero(t, len(globalRequests),
-				"disconnected peer left requests pinned globally")
+			require.Len(t, globalRequests, 1,
+				"only the deferred honest request should remain")
+			require.Contains(t, globalRequests, otherHash)
+			require.Same(t, otherPeer, globalRequests[otherHash].peer)
+			require.Empty(t, peerRequests)
+			for _, request := range globalRequests {
+				require.NotSame(t, peer, request.peer)
+			}
+			if tc.invType == wire.InvTypeWitnessBlock {
+				require.Equal(t, map[chainhash.Hash]struct{}{otherHash: {}},
+					otherState.requestedBlocks)
+				require.Empty(t, otherState.requestedTxns)
+			} else {
+				require.Equal(t, map[chainhash.Hash]struct{}{otherHash: {}},
+					otherState.requestedTxns)
+				require.Empty(t, otherState.requestedBlocks)
+			}
 		})
 	}
 }
