@@ -1099,7 +1099,13 @@ func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
 		filterMsg := wire.NewMsgCFilter(
 			msg.FilterType, &hashes[i], filterBytes,
 		)
-		sp.QueueMessage(filterMsg, nil)
+		done := make(chan struct{}, 1)
+		sp.QueueMessage(filterMsg, done)
+		select {
+		case <-done:
+		case <-sp.Done():
+			return
+		}
 	}
 }
 
