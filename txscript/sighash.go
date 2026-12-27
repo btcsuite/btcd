@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"math"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -191,6 +190,21 @@ func appendVarInt(buf []byte, n uint64) []byte {
 	}
 }
 
+// appendTxOut appends an output in its wire encoding.
+func appendTxOut(buf []byte, txOut *wire.TxOut) []byte {
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(txOut.Value))
+	buf = appendVarInt(buf, uint64(len(txOut.PkScript)))
+
+	return append(buf, txOut.PkScript...)
+}
+
+// hashTxOut returns the sha256 of the wire encoding of an output.
+func hashTxOut(txOut *wire.TxOut) chainhash.Hash {
+	var array [256]byte
+
+	return chainhash.HashH(appendTxOut(array[:0], txOut))
+}
+
 // calcWitnessSignatureHashRaw computes the sighash digest of a transaction's
 // segwit input using the new, optimized digest calculation algorithm defined
 // in BIP0143: https://github.com/bitcoin/bips/blob/master/bip-0143.mediawiki.
@@ -213,107 +227,74 @@ func calcWitnessSignatureHashRaw(subScript []byte, sigHashes *TxSigHashes,
 		return nil, fmt.Errorf("idx %d but %d txins", idx, len(tx.TxIn))
 	}
 
-	sigHashBytes := chainhash.DoubleHashRaw(func(w io.Writer) error {
-		var scratch [8]byte
+	// Everything but the script has a fixed size, less than 200 bytes.
+	var array [512]byte
+	msg := binary.LittleEndian.AppendUint32(array[:0], uint32(tx.Version))
 
-		// First write out, then encode the transaction's version
-		// number.
-		binary.LittleEndian.PutUint32(scratch[:], uint32(tx.Version))
-		w.Write(scratch[:4])
+	// Next write out the possibly pre-calculated hashes for the sequence
+	// numbers of all inputs, and the hashes of the previous outs for all
+	// outputs. Each of them is zero if the hash type leaves out what it
+	// covers.
+	var zeroHash chainhash.Hash
+	hashPrevOuts, hashSequence, hashOutputs := &zeroHash, &zeroHash, &zeroHash
+	anyOneCanPay := hashType&SigHashAnyOneCanPay != 0
+	if !anyOneCanPay {
+		hashPrevOuts = &sigHashes.HashPrevOutsV0
+	}
+	switch hashType & sigHashMask {
+	case SigHashNone:
 
-		// Next write out the possibly pre-calculated hashes for the
-		// sequence numbers of all inputs, and the hashes of the
-		// previous outs for all outputs.
-		var zeroHash chainhash.Hash
-
-		// If anyone can pay isn't active, then we can use the cached
-		// hashPrevOuts, otherwise we just write zeroes for the prev
-		// outs.
-		if hashType&SigHashAnyOneCanPay == 0 {
-			w.Write(sigHashes.HashPrevOutsV0[:])
-		} else {
-			w.Write(zeroHash[:])
+	case SigHashSingle:
+		// Only the output at the index of the input is signed.
+		if idx < len(tx.TxOut) {
+			hash := hashTxOut(tx.TxOut[idx])
+			hash = chainhash.HashH(hash[:])
+			hashOutputs = &hash
 		}
 
-		// If the sighash isn't anyone can pay, single, or none, the
-		// use the cached hash sequences, otherwise write all zeroes
-		// for the hashSequence.
-		if hashType&SigHashAnyOneCanPay == 0 &&
-			hashType&sigHashMask != SigHashSingle &&
-			hashType&sigHashMask != SigHashNone {
-
-			w.Write(sigHashes.HashSequenceV0[:])
-		} else {
-			w.Write(zeroHash[:])
+	default:
+		if !anyOneCanPay {
+			hashSequence = &sigHashes.HashSequenceV0
 		}
+		hashOutputs = &sigHashes.HashOutputsV0
+	}
+	msg = append(msg, hashPrevOuts[:]...)
+	msg = append(msg, hashSequence[:]...)
 
-		txIn := tx.TxIn[idx]
+	// Next, write the outpoint being spent.
+	txIn := tx.TxIn[idx]
+	msg = append(msg, txIn.PreviousOutPoint.Hash[:]...)
+	msg = binary.LittleEndian.AppendUint32(msg, txIn.PreviousOutPoint.Index)
 
-		// Next, write the outpoint being spent.
-		w.Write(txIn.PreviousOutPoint.Hash[:])
-		var bIndex [4]byte
-		binary.LittleEndian.PutUint32(
-			bIndex[:], txIn.PreviousOutPoint.Index,
-		)
-		w.Write(bIndex[:])
+	if isWitnessPubKeyHashScript(subScript) {
+		// The script code for a p2wkh is a length prefix varint for the
+		// next 25 bytes, followed by a re-creation of the original
+		// p2pkh pk script.
+		msg = append(msg, 25, OP_DUP, OP_HASH160, OP_DATA_20)
+		msg = append(msg, extractWitnessPubKeyHash(subScript)...)
+		msg = append(msg, OP_EQUALVERIFY, OP_CHECKSIG)
+	} else {
+		// For p2wsh outputs, and future outputs, the script code is the
+		// original script, with all code separators removed, serialized
+		// with a var int length prefix.
+		msg = appendVarInt(msg, uint64(len(subScript)))
+		msg = append(msg, subScript...)
+	}
 
-		if isWitnessPubKeyHashScript(subScript) {
-			// The script code for a p2wkh is a length prefix
-			// varint for the next 25 bytes, followed by a
-			// re-creation of the original p2pkh pk script.
-			w.Write([]byte{0x19})
-			w.Write([]byte{OP_DUP})
-			w.Write([]byte{OP_HASH160})
-			w.Write([]byte{OP_DATA_20})
-			w.Write(extractWitnessPubKeyHash(subScript))
-			w.Write([]byte{OP_EQUALVERIFY})
-			w.Write([]byte{OP_CHECKSIG})
-		} else {
-			// For p2wsh outputs, and future outputs, the script
-			// code is the original script, with all code
-			// separators removed, serialized with a var int length
-			// prefix.
-			wire.WriteVarBytes(w, 0, subScript)
-		}
+	// Next, add the input amount, and sequence number of the input being
+	// signed.
+	msg = binary.LittleEndian.AppendUint64(msg, uint64(amt))
+	msg = binary.LittleEndian.AppendUint32(msg, txIn.Sequence)
+	msg = append(msg, hashOutputs[:]...)
 
-		// Next, add the input amount, and sequence number of the input
-		// being signed.
-		binary.LittleEndian.PutUint64(scratch[:], uint64(amt))
-		w.Write(scratch[:])
-		binary.LittleEndian.PutUint32(scratch[:], txIn.Sequence)
-		w.Write(scratch[:4])
+	// Finally, write out the transaction's locktime, and the sig hash type.
+	msg = binary.LittleEndian.AppendUint32(msg, tx.LockTime)
+	msg = binary.LittleEndian.AppendUint32(msg, uint32(hashType))
 
-		// If the current signature mode isn't single, or none, then we
-		// can re-use the pre-generated hashoutputs sighash fragment.
-		// Otherwise, we'll serialize and add only the target output
-		// index to the signature pre-image.
-		if hashType&sigHashMask != SigHashSingle &&
-			hashType&sigHashMask != SigHashNone {
+	sigHash := sha256.Sum256(msg)
+	sigHash = sha256.Sum256(sigHash[:])
 
-			w.Write(sigHashes.HashOutputsV0[:])
-		} else if hashType&sigHashMask == SigHashSingle &&
-			idx < len(tx.TxOut) {
-
-			h := chainhash.DoubleHashRaw(func(tw io.Writer) error {
-				wire.WriteTxOut(tw, 0, 0, tx.TxOut[idx])
-				return nil
-			})
-			w.Write(h[:])
-		} else {
-			w.Write(zeroHash[:])
-		}
-
-		// Finally, write out the transaction's locktime, and the sig
-		// hash type.
-		binary.LittleEndian.PutUint32(scratch[:], tx.LockTime)
-		w.Write(scratch[:4])
-		binary.LittleEndian.PutUint32(scratch[:], uint32(hashType))
-		w.Write(scratch[:4])
-
-		return nil
-	})
-
-	return sigHashBytes[:], nil
+	return sigHash[:], nil
 }
 
 // CalcWitnessSigHash computes the sighash digest for the specified input of
@@ -372,31 +353,19 @@ type taprootSigHashOptions struct {
 	codeSepPos uint32
 }
 
-// writeDigestExtensions writes out the sighash message extension defined by the
+// appendDigestExtensions appends the sighash message extension defined by the
 // current active sigHashExtFlags.
-func (t *taprootSigHashOptions) writeDigestExtensions(w io.Writer) error {
-	switch t.extFlag {
+func (t *taprootSigHashOptions) appendDigestExtensions(msg []byte) []byte {
 	// The base extension, used for tapscript keypath spends doesn't modify
-	// the digest at all.
-	case baseSigHashExtFlag:
-		return nil
-
-	// The tapscript base leaf version extension adds the leaf hash, key
-	// version, and code separator position to the final digest.
-	case tapscriptSighashExtFlag:
-		if _, err := w.Write(t.tapLeafHash); err != nil {
-			return err
-		}
-		if _, err := w.Write([]byte{t.keyVersion}); err != nil {
-			return err
-		}
-		err := binary.Write(w, binary.LittleEndian, t.codeSepPos)
-		if err != nil {
-			return err
-		}
+	// the digest at all. The tapscript base leaf version extension adds the
+	// leaf hash, key version, and code separator position to it.
+	if t.extFlag == tapscriptSighashExtFlag {
+		msg = append(msg, t.tapLeafHash...)
+		msg = append(msg, t.keyVersion)
+		msg = binary.LittleEndian.AppendUint32(msg, t.codeSepPos)
 	}
 
-	return nil
+	return msg
 }
 
 // defaultTaprootSighashOptions returns the set of default sighash options for
@@ -475,37 +444,28 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 		return nil, fmt.Errorf("idx %d but %d txins", idx, len(tx.TxIn))
 	}
 
-	// We'll utilize this buffer throughout to incrementally calculate
-	// the signature hash for this transaction.
-	var sigMsg bytes.Buffer
-
+	// We'll utilize this buffer throughout to incrementally calculate the
+	// signature hash for this transaction. Everything but the script of an
+	// input with SigHashAnyOneCanPay has a fixed size, less than 300 bytes.
+	//
 	// The final sighash always has a value of 0x00 prepended to it, which
-	// is called the sighash epoch.
-	sigMsg.WriteByte(0x00)
-
-	// First, we write the hash type encoded as a single byte.
-	if err := sigMsg.WriteByte(byte(hType)); err != nil {
-		return nil, err
-	}
+	// is called the sighash epoch. The hash type follows, encoded as a
+	// single byte.
+	var array [512]byte
+	msg := append(array[:0], 0x00, byte(hType))
 
 	// Next we'll write out the transaction specific data which binds the
 	// outer context of the sighash.
-	err := binary.Write(&sigMsg, binary.LittleEndian, tx.Version)
-	if err != nil {
-		return nil, err
-	}
-	err = binary.Write(&sigMsg, binary.LittleEndian, tx.LockTime)
-	if err != nil {
-		return nil, err
-	}
+	msg = binary.LittleEndian.AppendUint32(msg, uint32(tx.Version))
+	msg = binary.LittleEndian.AppendUint32(msg, tx.LockTime)
 
 	// If sighash isn't anyone can pay, then we'll include all the
 	// pre-computed midstate digests in the sighash.
 	if hType&SigHashAnyOneCanPay != SigHashAnyOneCanPay {
-		sigMsg.Write(sigHashes.HashPrevOutsV1[:])
-		sigMsg.Write(sigHashes.HashInputAmountsV1[:])
-		sigMsg.Write(sigHashes.HashInputScriptsV1[:])
-		sigMsg.Write(sigHashes.HashSequenceV1[:])
+		msg = append(msg, sigHashes.HashPrevOutsV1[:]...)
+		msg = append(msg, sigHashes.HashInputAmountsV1[:]...)
+		msg = append(msg, sigHashes.HashInputScriptsV1[:]...)
+		msg = append(msg, sigHashes.HashSequenceV1[:]...)
 	}
 
 	// If this is sighash all, or its taproot alias (sighash default),
@@ -514,7 +474,7 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	if hType&SigHashSingle != SigHashSingle &&
 		hType&SigHashSingle != SigHashNone {
 
-		sigMsg.Write(sigHashes.HashOutputsV1[:])
+		msg = append(msg, sigHashes.HashOutputsV1[:]...)
 	}
 
 	// Next, we'll write out the relevant information for this specific
@@ -529,45 +489,32 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	if witnessHasAnnex {
 		spendType += 1
 	}
-
-	if err := sigMsg.WriteByte(spendType); err != nil {
-		return nil, err
-	}
+	msg = append(msg, spendType)
 
 	// If anyone can pay is active, then we'll write out just the specific
 	// information about this input, given we skipped writing all the
 	// information of all the inputs above.
 	if hType&SigHashAnyOneCanPay == SigHashAnyOneCanPay {
 		// We'll start out with writing this input specific information by
-		// first writing the entire previous output.
-		err = wire.WriteOutPoint(&sigMsg, 0, 0, &input.PreviousOutPoint)
-		if err != nil {
-			return nil, err
-		}
-
-		// Next, we'll write out the previous output (amt+script) being
-		// spent itself.
+		// first writing the entire previous output: its outpoint, and
+		// then its amount and script.
 		prevOut := prevOutFetcher.FetchPrevOutput(input.PreviousOutPoint)
-		if err := wire.WriteTxOut(&sigMsg, 0, 0, prevOut); err != nil {
-			return nil, err
-		}
+		msg = append(msg, input.PreviousOutPoint.Hash[:]...)
+		msg = binary.LittleEndian.AppendUint32(
+			msg, input.PreviousOutPoint.Index,
+		)
+		msg = appendTxOut(msg, prevOut)
 
 		// Finally, we'll write out the input sequence itself.
-		err = binary.Write(&sigMsg, binary.LittleEndian, input.Sequence)
-		if err != nil {
-			return nil, err
-		}
+		msg = binary.LittleEndian.AppendUint32(msg, input.Sequence)
 	} else {
-		err := binary.Write(&sigMsg, binary.LittleEndian, uint32(idx))
-		if err != nil {
-			return nil, err
-		}
+		msg = binary.LittleEndian.AppendUint32(msg, uint32(idx))
 	}
 
 	// Now that we have the input specific information written, we'll
 	// include the anex, if we have it.
 	if witnessHasAnnex {
-		sigMsg.Write(opts.annexHash)
+		msg = append(msg, opts.annexHash...)
 	}
 
 	// Finally, if this is sighash single, then we'll write out the
@@ -581,32 +528,20 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 		}
 
 		// Now that we know this is a valid sighash input combination,
-		// we'll write out the information specific to this input.
-		// We'll write the wire serialization of the output and compute
-		// the sha256 in a single step.
-		shaWriter := sha256.New()
-		txOut := tx.TxOut[idx]
-		if err := wire.WriteTxOut(shaWriter, 0, 0, txOut); err != nil {
-			return nil, err
-		}
-
-		// With the digest obtained, we'll write this out into our
-		// signature message.
-		if _, err := sigMsg.Write(shaWriter.Sum(nil)); err != nil {
-			return nil, err
-		}
+		// we'll write out the information specific to this input, the
+		// sha256 of the wire serialization of the output.
+		hash := hashTxOut(tx.TxOut[idx])
+		msg = append(msg, hash[:]...)
 	}
 
 	// Now that we've written out all the base information, we'll write any
 	// message extensions (if they exist).
-	if err := opts.writeDigestExtensions(&sigMsg); err != nil {
-		return nil, err
-	}
+	msg = opts.appendDigestExtensions(msg)
 
 	// The final sighash is computed as: hash_TagSigHash(0x00 || sigMsg).
 	// We wrote the 0x00 above so we don't need to append here and incur
 	// extra allocations.
-	sigHash := chainhash.TaggedHash(chainhash.TagTapSighash, sigMsg.Bytes())
+	sigHash := chainhash.TaggedHash(chainhash.TagTapSighash, msg)
 	return sigHash[:], nil
 }
 

@@ -5,7 +5,6 @@
 package txscript
 
 import (
-	"bytes"
 	"encoding/binary"
 	"maps"
 	"math"
@@ -15,6 +14,19 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// hashBufSize is enough for what is hashed for most transactions.
+const hashBufSize = 512
+
+// hashBuf returns an empty buffer with room for size bytes. It is array if that is
+// large enough, so that the caller needs no allocation.
+func hashBuf(array *[hashBufSize]byte, size int) []byte {
+	if size > len(array) {
+		return make([]byte, 0, size)
+	}
+
+	return array[:0]
+}
+
 // calcHashPrevOuts calculates a single hash of all the previous outputs
 // (txid:index) referenced within the passed transaction. This calculated hash
 // can be re-used when validating all inputs spending segwit outputs, with a
@@ -22,20 +34,19 @@ import (
 // hashing computation, reducing the complexity of validating SigHashAll inputs
 // from  O(N^2) to O(N).
 func calcHashPrevOuts(tx *wire.MsgTx) chainhash.Hash {
-	var b bytes.Buffer
+	var array [hashBufSize]byte
+	buf := hashBuf(&array, len(tx.TxIn)*(chainhash.HashSize+4))
 	for _, in := range tx.TxIn {
 		// First write out the 32-byte transaction ID one of whose
-		// outputs are being referenced by this input.
-		b.Write(in.PreviousOutPoint.Hash[:])
-
-		// Next, we'll encode the index of the referenced output as a
-		// little endian integer.
-		var buf [4]byte
-		binary.LittleEndian.PutUint32(buf[:], in.PreviousOutPoint.Index)
-		b.Write(buf[:])
+		// outputs are being referenced by this input. Next, we'll encode
+		// the index of the referenced output as a little endian integer.
+		buf = append(buf, in.PreviousOutPoint.Hash[:]...)
+		buf = binary.LittleEndian.AppendUint32(
+			buf, in.PreviousOutPoint.Index,
+		)
 	}
 
-	return chainhash.HashH(b.Bytes())
+	return chainhash.HashH(buf)
 }
 
 // calcHashSequence computes an aggregated hash of each of the sequence numbers
@@ -45,14 +56,13 @@ func calcHashPrevOuts(tx *wire.MsgTx) chainhash.Hash {
 // hashing computation, reducing the complexity of validating SigHashAll inputs
 // from O(N^2) to O(N).
 func calcHashSequence(tx *wire.MsgTx) chainhash.Hash {
-	var b bytes.Buffer
+	var array [hashBufSize]byte
+	buf := hashBuf(&array, len(tx.TxIn)*4)
 	for _, in := range tx.TxIn {
-		var buf [4]byte
-		binary.LittleEndian.PutUint32(buf[:], in.Sequence)
-		b.Write(buf[:])
+		buf = binary.LittleEndian.AppendUint32(buf, in.Sequence)
 	}
 
-	return chainhash.HashH(b.Bytes())
+	return chainhash.HashH(buf)
 }
 
 // calcHashOutputs computes a hash digest of all outputs created by the
@@ -61,12 +71,17 @@ func calcHashSequence(tx *wire.MsgTx) chainhash.Hash {
 // signatures using the SigHashAll sighash type. This allows computation to be
 // cached, reducing the total hashing complexity from O(N^2) to O(N).
 func calcHashOutputs(tx *wire.MsgTx) chainhash.Hash {
-	var b bytes.Buffer
+	size := 0
 	for _, out := range tx.TxOut {
-		wire.WriteTxOut(&b, 0, 0, out)
+		size += out.SerializeSize()
+	}
+	var array [hashBufSize]byte
+	buf := hashBuf(&array, size)
+	for _, out := range tx.TxOut {
+		buf = appendTxOut(buf, out)
 	}
 
-	return chainhash.HashH(b.Bytes())
+	return chainhash.HashH(buf)
 }
 
 // PrevOutputFetcher is an interface used to supply the sighash cache with the
@@ -154,28 +169,30 @@ var _ PrevOutputFetcher = (*MultiPrevOutFetcher)(nil)
 // inputs referenced in the passed transaction. This hash pre computation is only
 // used for validating taproot inputs.
 func calcHashInputAmounts(tx *wire.MsgTx, inputFetcher PrevOutputFetcher) chainhash.Hash {
-	var b bytes.Buffer
+	var array [hashBufSize]byte
+	buf := hashBuf(&array, len(tx.TxIn)*8)
 	for _, txIn := range tx.TxIn {
 		prevOut := inputFetcher.FetchPrevOutput(txIn.PreviousOutPoint)
-
-		_ = binary.Write(&b, binary.LittleEndian, prevOut.Value)
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(prevOut.Value))
 	}
 
-	return chainhash.HashH(b.Bytes())
+	return chainhash.HashH(buf)
 }
 
 // calcHashInputAmts computes the hash digest of all the previous input scripts
 // referenced by the passed transaction. This hash pre computation is only used
 // for validating taproot inputs.
 func calcHashInputScripts(tx *wire.MsgTx, inputFetcher PrevOutputFetcher) chainhash.Hash {
-	var b bytes.Buffer
+	// The scripts of taproot outputs have 35 bytes with their size.
+	var array [hashBufSize]byte
+	buf := hashBuf(&array, len(tx.TxIn)*35)
 	for _, txIn := range tx.TxIn {
 		prevOut := inputFetcher.FetchPrevOutput(txIn.PreviousOutPoint)
-
-		_ = wire.WriteVarBytes(&b, 0, prevOut.PkScript)
+		buf = appendVarInt(buf, uint64(len(prevOut.PkScript)))
+		buf = append(buf, prevOut.PkScript...)
 	}
 
-	return chainhash.HashH(b.Bytes())
+	return chainhash.HashH(buf)
 }
 
 // SegwitSigHashMidstate is the sighash midstate used in the base segwit
