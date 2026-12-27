@@ -90,86 +90,9 @@ type Filter struct {
 
 // BuildGCSFilter builds a new GCS filter with the collision probability of
 // `1/(2**P)`, key `key`, and including every `[]byte` in `data` as a member of
-// the set.
+// the set. The items must be different. See BuildUniqueGCSFilter for others.
 func BuildGCSFilter(P uint8, M uint64, key [KeySize]byte, data [][]byte) (*Filter, error) { // nolint:gocritic
-	// Some initial parameter checks: make sure we have data from which to
-	// build the filter, and make sure our parameters will fit the hash
-	// function we're using.
-	if uint64(len(data)) >= (1 << 32) {
-		return nil, ErrNTooBig
-	}
-	if P > 32 {
-		return nil, ErrPTooBig
-	}
-
-	// Create the filter object and insert metadata.
-	f := Filter{
-		n: uint32(len(data)),
-		p: P,
-	}
-
-	// First we'll compute the value of m, which is the modulus we use
-	// within our finite field. We want to compute: mScalar * 2^P. We use
-	// math.Round in order to round the value up, rather than down.
-	f.modulusNP = uint64(f.n) * M
-
-	// Shortcut if the filter is empty.
-	if f.n == 0 {
-		return &f, nil
-	}
-
-	// Build the filter.
-	values := make([]uint64, 0, len(data))
-	b := bstream.NewBStreamWriter(0)
-
-	// Insert the hash (fast-ranged over a space of N*P) of each data
-	// element into a slice and sort the slice. This can be greatly
-	// optimized with native 128-bit multiplication, but we're going to be
-	// fully portable for now.
-	//
-	// First, we cache the high and low bits of modulusNP for the
-	// multiplication of 2 64-bit integers into a 128-bit integer.
-	nphi := f.modulusNP >> 32
-	nplo := uint64(uint32(f.modulusNP))
-	for _, d := range data {
-		// For each datum, we assign the initial hash to a uint64.
-		v := siphash.Sum64(d, &key)
-
-		v = fastReduction(v, nphi, nplo)
-		values = append(values, v)
-	}
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
-
-	// Write the sorted list of values into the filter bitstream,
-	// compressing it using Golomb coding.
-	var value, lastValue, remainder uint64
-	for _, v := range values {
-		// Calculate the difference between this value and the last,
-		// modulo P.
-		remainder = (v - lastValue) & ((uint64(1) << f.p) - 1)
-
-		// Calculate the difference between this value and the last,
-		// divided by P.
-		value = (v - lastValue - remainder) >> f.p
-		lastValue = v
-
-		// Write the P multiple into the bitstream in unary; the
-		// average should be around 1 (2 bits - 0b10).
-		for value > 0 {
-			b.WriteBit(true)
-			value--
-		}
-		b.WriteBit(false)
-
-		// Write the remainder as a big-endian integer with enough bits
-		// to represent the appropriate collision probability.
-		b.WriteBits(remainder, int(f.p))
-	}
-
-	// Copy the bitstream into the filter object and return the object.
-	f.filterData = b.Bytes()
-
-	return &f, nil
+	return buildFilter(P, M, &key, data, false)
 }
 
 // FromBytes deserializes a GCS filter from a known N, P, and serialized filter
