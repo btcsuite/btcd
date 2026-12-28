@@ -15,6 +15,23 @@ func requestKind(iv *wire.InvVect) int {
 	return 1
 }
 
+// hasRoom reports whether a peer may be asked for another item of a kind. A
+// peer that reached its limit waits until a fifth of it is free. Otherwise
+// each arrival would send a getdata of one item, and a peer that is busy
+// sending does not read them, so they pile up until the send limit
+// disconnects it.
+func (sm *SyncManager) hasRoom(state *peerSyncState, kind, inFlight int) bool {
+	switch {
+	case inFlight >= sm.peerRequestLimit:
+		state.full[kind] = true
+
+	case inFlight <= sm.peerRequestLimit-sm.peerRequestLimit/5:
+		state.full[kind] = false
+	}
+
+	return !state.full[kind]
+}
+
 // claimRequest returns whether a request was newly admitted or already owned.
 // Both header and inventory admission use the same resource bounds.
 func (sm *SyncManager) claimRequest(p *peerpkg.Peer, iv *wire.InvVect) (bool, bool) {
@@ -31,11 +48,13 @@ func (sm *SyncManager) claimRequest(p *peerpkg.Peer, iv *wire.InvVect) (bool, bo
 		}
 		return false, true
 	}
-	if len(global) >= limit || len(local) >= sm.peerRequestLimit {
+	if len(global) >= limit || !sm.hasRoom(state, requestKind(iv), len(local)) {
 		return false, false
 	}
 	global[iv.Hash] = inFlightRequest{peer: p, requestedAt: time.Now()}
 	local[iv.Hash] = struct{}{}
+	sm.hasRoom(state, requestKind(iv), len(local))
+
 	return true, true
 }
 
@@ -87,7 +106,7 @@ func (sm *SyncManager) drainRequests() {
 		for turn := 0; turn < 3; turn++ {
 			kind := (state.requestKindCursor + turn) % 3
 			if kind == 2 {
-				if !state.headerPending || len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= sm.peerRequestLimit {
+				if !state.headerPending || len(sm.requestedBlocks) >= maxRequestedBlocks || !sm.hasRoom(state, 0, len(state.requestedBlocks)) {
 					continue
 				}
 				iv, advanced := sm.nextHeaderRequest(p)
