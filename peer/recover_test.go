@@ -155,16 +155,20 @@ func TestQueueHandlerMessageBudget(t *testing.T) {
 	p := newQueueBudgetTestPeer()
 	go p.queueHandler()
 
-	for i := 0; i < maxPendingMessages; i++ {
-		p.QueueMessage(wire.NewMsgPing(uint64(i)), nil)
+	headers := &wire.MsgHeaders{
+		Headers: make([]*wire.BlockHeader, wire.MaxBlockHeadersPerMsg),
 	}
-	if got := atomic.LoadInt64(&p.pendingOutput); got != maxPendingMessages {
-		t.Fatalf("pending output slots: got %d, want %d", got,
-			maxPendingMessages)
+	fits := int64(maxPendingBytes) / pendingSize(headers)
+
+	for i := int64(0); i < fits; i++ {
+		p.QueueMessage(headers, nil)
+	}
+	if got := atomic.LoadInt64(&p.pendingOutput); got != fits {
+		t.Fatalf("pending messages: got %d, want %d", got, fits)
 	}
 
-	p.QueueMessage(wire.NewMsgPing(maxPendingMessages), nil)
-	p.QueueMessage(wire.NewMsgPing(maxPendingMessages+1), nil)
+	p.QueueMessage(headers, nil)
+	p.QueueMessage(headers, nil)
 
 	requireQueueDisconnect(t, p)
 	select {
@@ -173,7 +177,45 @@ func TestQueueHandlerMessageBudget(t *testing.T) {
 	default:
 	}
 	if got := atomic.LoadInt64(&p.pendingOutput); got != 0 {
-		t.Fatalf("pending output slots after cleanup: got %d, want 0", got)
+		t.Fatalf("pending messages after cleanup: got %d, want 0", got)
+	}
+	if got := atomic.LoadInt64(&p.pendingBytes); got != 0 {
+		t.Fatalf("pending bytes after cleanup: got %d, want 0", got)
+	}
+}
+
+// TestSmallMessageBurst verifies that a peer which sends many small requests
+// back to back is not disconnected while the replies wait to be written.
+func TestSmallMessageBurst(t *testing.T) {
+	p := newQueueBudgetTestPeer()
+	go p.queueHandler()
+	defer func() {
+		p.Disconnect()
+		<-p.queueQuit
+	}()
+
+	const burst = 20000
+	for i := 0; i < burst; i++ {
+		p.QueueMessage(wire.NewMsgPong(uint64(i)), nil)
+	}
+	if !p.Connected() {
+		t.Fatalf("disconnected by %d queued pongs", burst)
+	}
+}
+
+// TestOversizedMessage verifies that a message larger than the whole budget
+// is still accepted when nothing else is waiting.
+func TestOversizedMessage(t *testing.T) {
+	p := newPeerBase(&Config{}, true)
+	big := &wire.MsgCFilter{Data: make([]byte, maxPendingBytes+1)}
+
+	first := outMsg{msg: big}
+	if !p.reserveOutput(&first) {
+		t.Fatal("lone oversized message refused")
+	}
+	second := outMsg{msg: wire.NewMsgPong(0)}
+	if p.reserveOutput(&second) {
+		t.Fatal("accepted a message past the budget")
 	}
 }
 

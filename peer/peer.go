@@ -44,17 +44,24 @@ const (
 	// outputBufferSize is the number of elements the output channels use.
 	outputBufferSize = 50
 
-	// maxPendingMessages bounds complete messages from enqueue through
-	// completion, including the message currently being written.
-	maxPendingMessages = outputBufferSize
+	// maxPendingBytes bounds the estimated size of the messages a peer holds
+	// from enqueue through completion, including the one being written.  It
+	// is a budget of bytes rather than of messages so that a peer may send
+	// many small requests back to back and be answered, while large replies
+	// cannot pile up.  It leaves room for the five blocks that btcd queues
+	// at a time in answer to getdata.
+	maxPendingBytes = 32 << 20
+
+	// pendingMessageOverhead is what every queued message is charged on top
+	// of its payload, which bounds how many small messages can be queued.
+	pendingMessageOverhead = 256
 
 	// invTrickleSize is the maximum amount of inventory to send in a single
 	// message when trickling inventory to remote peers.
 	maxInvTrickleSize = 1000
 
-	// maxPendingInventory keeps the inventory queue within the same number
-	// of full trickle batches as the complete-message queue.
-	maxPendingInventory = maxPendingMessages * maxInvTrickleSize
+	// maxPendingInventory bounds the inventory waiting to be trickled.
+	maxPendingInventory = 50 * maxInvTrickleSize
 
 	// maxKnownInventory is the maximum number of items to keep in the known
 	// inventory cache.
@@ -548,6 +555,7 @@ type Peer struct {
 	stallControl  chan stallControlMsg
 	outputQueue   chan outMsg
 	pendingOutput int64
+	pendingBytes  int64
 	sendQueue     chan outMsg
 	sendDoneQueue chan struct{}
 	outputInvChan chan *wire.InvVect
@@ -2033,15 +2041,56 @@ func (p *Peer) QueueMessage(msg wire.Message, doneChan chan<- struct{}) {
 	p.QueueMessageWithEncoding(msg, doneChan, wire.BaseEncoding)
 }
 
-// reserveOutput assigns one complete-message slot to msg.
+// pendingSize estimates what a queued message keeps in memory.  Only the
+// messages whose size grows with their contents are measured.
+func pendingSize(msg wire.Message) int64 {
+	var size int
+	switch m := msg.(type) {
+	case *wire.MsgBlock:
+		size = m.SerializeSize()
+	case *wire.MsgTx:
+		size = m.SerializeSize()
+	case *wire.MsgHeaders:
+		size = len(m.Headers) * (wire.MaxBlockHeaderPayload + 1)
+	case *wire.MsgInv:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgGetData:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgNotFound:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgGetBlocks:
+		size = len(m.BlockLocatorHashes) * chainhash.HashSize
+	case *wire.MsgGetHeaders:
+		size = len(m.BlockLocatorHashes) * chainhash.HashSize
+	case *wire.MsgAddr:
+		size = len(m.AddrList) * 30
+	case *wire.MsgAddrV2:
+		size = len(m.AddrList) * 64
+	case *wire.MsgCFilter:
+		size = len(m.Data)
+	case *wire.MsgCFHeaders:
+		size = len(m.FilterHashes) * chainhash.HashSize
+	case *wire.MsgCFCheckpt:
+		size = len(m.FilterHeaders) * chainhash.HashSize
+	case *wire.MsgMerkleBlock:
+		size = len(m.Hashes)*chainhash.HashSize + len(m.Flags)
+	}
+
+	return int64(size) + pendingMessageOverhead
+}
+
+// reserveOutput charges msg against the peer's budget of queued bytes.  The
+// message that crosses the budget is still accepted when nothing else is
+// queued, so that no single message is too large to send.
 func (p *Peer) reserveOutput(msg *outMsg) bool {
+	size := pendingSize(msg.msg)
 	for {
-		pending := atomic.LoadInt64(&p.pendingOutput)
-		if pending >= maxPendingMessages {
+		pending := atomic.LoadInt64(&p.pendingBytes)
+		if pending > 0 && pending+size > maxPendingBytes {
 			return false
 		}
 		if !atomic.CompareAndSwapInt64(
-			&p.pendingOutput, pending, pending+1,
+			&p.pendingBytes, pending, pending+size,
 		) {
 
 			continue
@@ -2050,8 +2099,10 @@ func (p *Peer) reserveOutput(msg *outMsg) bool {
 		if msg.doneFlag == nil {
 			msg.doneFlag = new(uint32)
 		}
+		atomic.AddInt64(&p.pendingOutput, 1)
 		msg.releaseSlot = func() {
 			atomic.AddInt64(&p.pendingOutput, -1)
+			atomic.AddInt64(&p.pendingBytes, -size)
 		}
 		return true
 	}
