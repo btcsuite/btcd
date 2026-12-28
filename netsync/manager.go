@@ -789,7 +789,8 @@ func (sm *SyncManager) handleTxMsg(tmsg *txMsg) {
 }
 
 // completeTransactionRequest releases an owner response or a request whose
-// transaction is now present in the main or orphan pool.
+// transaction is now present in the main or orphan pool. When the response did
+// not get us the transaction, another peer that announced it is asked.
 func (sm *SyncManager) completeTransactionRequest(hash *chainhash.Hash,
 	respondingPeer *peerpkg.Peer, known bool) {
 
@@ -804,6 +805,13 @@ func (sm *SyncManager) completeTransactionRequest(hash *chainhash.Hash,
 	if state := sm.peerStates[request.peer]; state != nil {
 		delete(state.requestedTxns, *hash)
 	}
+
+	if known {
+		return
+	}
+	retries := make(map[*peerpkg.Peer][]*wire.InvVect)
+	addRequestRetry(retries, *hash, request)
+	sm.retryRequests(retries)
 }
 
 // current returns true when the validated chain is recent and the best header
