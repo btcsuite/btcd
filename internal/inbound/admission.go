@@ -331,6 +331,18 @@ func (a *Admission) AcquirePeer(
 		return func() {}, nil
 	}
 
+	ip, err := inboundSourceAddr(addr)
+	if err != nil {
+		return nil, err
+	}
+
+	// Loopback is not limited. Every peer of an onion service arrives from
+	// it, as does every wallet and light client on the same machine, and
+	// -maxpeers still bounds them.
+	if ip.IsLoopback() {
+		return func() {}, nil
+	}
+
 	prefix, err := inboundSourcePrefix(addr)
 	if err != nil {
 		return nil, err
