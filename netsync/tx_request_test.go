@@ -57,3 +57,30 @@ func TestUnsolicitedAcceptedTransactionCompletesOriginalOwner(t *testing.T) {
 	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(valid.Copy()), peer: other})
 	require.True(t, pool.HaveTransaction(&hash))
 }
+
+// TestRejectedTransactionAsksNextAnnouncer checks that another peer that
+// announced a transaction is asked for it when the first one's answer is
+// rejected.
+func TestRejectedTransactionAsksNextAnnouncer(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, pool, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
+	defer cleanup()
+	_, valid := setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
+	first := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	second := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	hash := valid.TxHash()
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessTx, &hash)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: first})
+	sm.handleInvMsg(&invMsg{inv: inv, peer: second})
+
+	bad := valid.Copy()
+	bad.TxIn[0].Witness = wire.TxWitness{[]byte{1}}
+	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(bad), peer: first})
+	require.Same(t, second, sm.requestedTxns[hash].peer)
+
+	sm.handleTxMsg(&txMsg{tx: btcutil.NewTx(valid), peer: second})
+	require.True(t, pool.HaveTransaction(&hash))
+	require.NotContains(t, sm.requestedTxns, hash)
+}
