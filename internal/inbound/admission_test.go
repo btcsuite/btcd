@@ -220,6 +220,22 @@ func TestInboundPeerAdmission(t *testing.T) {
 	require.Empty(t, admission.peersBySource)
 }
 
+// TestLoopbackPeersNotLimited verifies that negotiated peers from loopback,
+// which include every onion peer, are not held to the per source limit.
+func TestLoopbackPeersNotLimited(t *testing.T) {
+	t.Parallel()
+
+	admission := New()
+	for _, ip := range []string{"127.0.0.1", "127.0.0.2", "::1"} {
+		addr := &net.TCPAddr{IP: net.ParseIP(ip), Port: 1}
+		for i := 0; i < 2*defaultMaxEstablishedInboundPeers; i++ {
+			_, err := admission.AcquirePeer(addr, false)
+			require.NoError(t, err)
+		}
+	}
+	require.Empty(t, admission.peersBySource)
+}
+
 // TestInboundSourceAdmissionMalformedAddress verifies malformed addresses fail
 // closed without allocating map entries.
 func TestInboundSourceAdmissionMalformedAddress(t *testing.T) {
