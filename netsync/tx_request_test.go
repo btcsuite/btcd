@@ -110,3 +110,38 @@ func TestRequestLimitPerPeer(t *testing.T) {
 	sm.handleInvMsg(&invMsg{inv: inv, peer: other})
 	require.Same(t, other, sm.requestedBlocks[next].peer)
 }
+
+// TestRejectedBlockAsksNextAnnouncer checks that another peer that announced a
+// block is asked for it when the first one's answer is rejected.
+func TestRejectedBlockAsksNextAnnouncer(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, _, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
+	defer cleanup()
+	setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
+	first := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	second := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+
+	// A block that lists one transaction, sent with it twice. The header,
+	// and so the hash, is that of the good block.
+	best := chain.BestSnapshot()
+	tip, err := chain.BlockByHash(&best.Hash)
+	require.NoError(t, err)
+	coinbase := tip.MsgBlock().Transactions[0].Copy()
+	block := &wire.MsgBlock{Header: tip.MsgBlock().Header}
+	block.Header.PrevBlock = best.Hash
+	block.Header.Timestamp = block.Header.Timestamp.Add(time.Second)
+	block.Header.MerkleRoot = coinbase.TxHash()
+	require.True(t, solveTestBlock(&block.Header, &params))
+	block.Transactions = []*wire.MsgTx{coinbase, coinbase.Copy()}
+	hash := block.BlockHash()
+
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessBlock, &hash)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: first})
+	sm.handleInvMsg(&invMsg{inv: inv, peer: second})
+	require.Same(t, first, sm.requestedBlocks[hash].peer)
+
+	sm.handleBlockMsg(&blockMsg{block: btcutil.NewBlock(block), peer: first})
+	require.Same(t, second, sm.requestedBlocks[hash].peer)
+}

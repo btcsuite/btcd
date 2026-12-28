@@ -941,6 +941,7 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 	// Remove block from request maps. Either chain will know about it and
 	// so we shouldn't have any more instances of trying to fetch it, or we
 	// will fail the insert and thus we'll retry next time we get an inv.
+	request, requested := sm.requestedBlocks[*blockHash]
 	delete(state.requestedBlocks, *blockHash)
 	delete(sm.requestedBlocks, *blockHash)
 
@@ -969,6 +970,14 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 		// send it.
 		code, reason := mempool.ErrToRejectErr(err)
 		peer.PushRejectMsg(wire.CmdBlock, code, reason, blockHash, false)
+
+		// The same hash can have a good body, so ask another peer
+		// that announced it.
+		if requested && request.peer == peer {
+			retries := make(map[*peerpkg.Peer][]*wire.InvVect)
+			addRequestRetry(retries, *blockHash, request)
+			sm.retryRequests(retries)
+		}
 		return
 	}
 	headerHash, headerHeight := sm.chain.BestHeader()
