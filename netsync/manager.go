@@ -332,10 +332,36 @@ func (sm *SyncManager) fetchHeaders() {
 		"%d from peer %s", height+1,
 		bestPeer.LastBlock(), bestPeer.Addr())
 
-	bestPeer.PushGetHeadersMsg(locator, &zeroHash)
+	askHeaders(bestPeer, locator)
 
 	sm.ibdMode = true
 	sm.syncPeer = bestPeer
+}
+
+// askHeaders and askBlocks open a sync with a peer. PushGetHeadersMsg and
+// PushGetBlocksMsg leave out a request that repeats the last one, but a peer
+// picked for a second time has to be asked again, or it says nothing and is
+// taken to have stalled.
+func askHeaders(peer *peerpkg.Peer, locator blockchain.BlockLocator) {
+	msg := wire.NewMsgGetHeaders()
+	for _, hash := range locator {
+		if err := msg.AddBlockLocatorHash(hash); err != nil {
+			log.Errorf("Failed to build getheaders: %v", err)
+			return
+		}
+	}
+	peer.QueueMessage(msg, nil)
+}
+
+func askBlocks(peer *peerpkg.Peer, locator blockchain.BlockLocator) {
+	msg := wire.NewMsgGetBlocks(&zeroHash)
+	for _, hash := range locator {
+		if err := msg.AddBlockLocatorHash(hash); err != nil {
+			log.Errorf("Failed to build getblocks: %v", err)
+			return
+		}
+	}
+	peer.QueueMessage(msg, nil)
 }
 
 // startSync will choose the best peer among the available candidate peers to
@@ -433,7 +459,7 @@ func (sm *SyncManager) startInvDrivenSync(peer *peerpkg.Peer) {
 	state.invDrivenSync = true
 	state.lastInvBlock = nil
 	state.lastInvFull = false
-	peer.PushGetBlocksMsg(locator, &zeroHash)
+	askBlocks(peer, locator)
 }
 
 // isSyncCandidate returns whether or not the peer is a candidate to consider
@@ -1439,6 +1465,22 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 		peer.UpdateLastAnnouncedBlock(&invVects[lastBlock].Hash)
 	}
 
+	// Blocks announced by the peer that headers come from are left alone
+	// below, so ask it for their headers. Without this, a peer that has
+	// nothing left to send stays the sync peer, and is dropped as stalled
+	// once it finds a block.
+	if sm.ibdMode && peer == sm.syncPeer && !state.invDrivenSync &&
+		lastBlock != -1 {
+
+		have, err := sm.haveInventory(invVects[lastBlock])
+		if err == nil && !have {
+			locator, err := sm.chain.LatestBlockLocatorByHeader()
+			if err == nil {
+				askHeaders(peer, locator)
+			}
+		}
+	}
+
 	// Ignore invs from peers that aren't the sync peer if we are not
 	// current. Helps prevent fetching a mass of orphans. When syncPeer
 	// is nil, accept invs from any peer.
@@ -1477,6 +1519,10 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 	// Finally, attempt to detect potential stalls due to long side chains
 	// we already have and request more blocks to prevent them.
 	seen := make(map[wire.InvVect]struct{})
+
+	// One request for the parents of an orphan is enough for a message,
+	// whatever number of orphans it names.
+	askedOrphan := false
 	for i, iv := range invVects {
 		// Ignore unsupported inventory types.
 		switch iv.Type {
@@ -1551,6 +1597,10 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 				// Request blocks starting at the latest known
 				// up to the root of the orphan that just came
 				// in.
+				if askedOrphan {
+					continue
+				}
+				askedOrphan = true
 				orphanRoot := sm.chain.GetOrphanRoot(&iv.Hash)
 				locator, err := sm.chain.LatestBlockLocator()
 				if err != nil {
