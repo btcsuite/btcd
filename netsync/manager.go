@@ -38,6 +38,11 @@ const (
 	// hashes to store in memory.
 	maxRequestedTxns = wire.MaxInvPerMsg
 
+	// maxRequestedPerPeer is the maximum number of blocks, and of
+	// transactions, asked of one peer at a time. What a peer announces
+	// beyond it waits its turn.
+	maxRequestedPerPeer = 5000
+
 	// maxStallDuration is the time after which we will disconnect our
 	// current sync peer if we haven't made progress.
 	maxStallDuration = 3 * time.Minute
@@ -220,6 +225,9 @@ type SyncManager struct {
 	headerSource     *peerpkg.Peer
 	peerStates       map[*peerpkg.Peer]*peerSyncState
 	lastProgressTime time.Time
+
+	// peerRequestLimit is maxRequestedPerPeer, which tests may raise.
+	peerRequestLimit int
 
 	// The following fields are used for the initial block download mode.
 	ibdMode bool
@@ -1127,7 +1135,7 @@ func (sm *SyncManager) buildBlockRequest(peer *peerpkg.Peer) *wire.MsgGetData {
 	state := sm.peerStates[peer]
 	state.headerPending = true
 	for len(result.InvList) < wire.MaxInvPerMsg {
-		if len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= maxRequestedBlocks {
+		if len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= sm.peerRequestLimit {
 			break
 		}
 		iv, advanced := sm.nextHeaderRequest(peer)
@@ -1908,18 +1916,19 @@ func (sm *SyncManager) Pause() chan<- struct{} {
 // block, tx, and inv updates.
 func New(config *Config) (*SyncManager, error) {
 	sm := SyncManager{
-		peerNotifier:    config.PeerNotifier,
-		chain:           config.Chain,
-		txMemPool:       config.TxMemPool,
-		chainParams:     config.ChainParams,
-		rejectedTxns:    make(map[chainhash.Hash]struct{}),
-		requestedTxns:   make(map[chainhash.Hash]inFlightRequest),
-		requestedBlocks: make(map[chainhash.Hash]inFlightRequest),
-		peerStates:      make(map[*peerpkg.Peer]*peerSyncState),
-		progressLogger:  newBlockProgressLogger("Processed", log),
-		msgChan:         make(chan interface{}, config.MaxPeers*3),
-		quit:            make(chan struct{}),
-		feeEstimator:    config.FeeEstimator,
+		peerNotifier:     config.PeerNotifier,
+		chain:            config.Chain,
+		txMemPool:        config.TxMemPool,
+		chainParams:      config.ChainParams,
+		rejectedTxns:     make(map[chainhash.Hash]struct{}),
+		requestedTxns:    make(map[chainhash.Hash]inFlightRequest),
+		requestedBlocks:  make(map[chainhash.Hash]inFlightRequest),
+		peerStates:       make(map[*peerpkg.Peer]*peerSyncState),
+		peerRequestLimit: maxRequestedPerPeer,
+		progressLogger:   newBlockProgressLogger("Processed", log),
+		msgChan:          make(chan interface{}, config.MaxPeers*3),
+		quit:             make(chan struct{}),
+		feeEstimator:     config.FeeEstimator,
 	}
 
 	if config.DisableCheckpoints {

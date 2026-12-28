@@ -84,3 +84,29 @@ func TestRejectedTransactionAsksNextAnnouncer(t *testing.T) {
 	require.True(t, pool.HaveTransaction(&hash))
 	require.NotContains(t, sm.requestedTxns, hash)
 }
+
+// TestRequestLimitPerPeer checks that one peer's announcements leave room for
+// the requests of other peers.
+func TestRequestLimitPerPeer(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	params.Checkpoints = nil
+	sm, chain, _, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
+	defer cleanup()
+	setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
+	busy := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+	other := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
+
+	many := wire.NewMsgInv()
+	for i := range wire.MaxInvPerMsg {
+		hash := schedulerHash(uint32(i + 1))
+		require.NoError(t, many.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessBlock, &hash)))
+	}
+	sm.handleInvMsg(&invMsg{inv: many, peer: busy})
+	require.Len(t, sm.requestedBlocks, maxRequestedPerPeer)
+
+	next := schedulerHash(wire.MaxInvPerMsg + 1)
+	inv := wire.NewMsgInv()
+	require.NoError(t, inv.AddInvVect(wire.NewInvVect(wire.InvTypeWitnessBlock, &next)))
+	sm.handleInvMsg(&invMsg{inv: inv, peer: other})
+	require.Same(t, other, sm.requestedBlocks[next].peer)
+}

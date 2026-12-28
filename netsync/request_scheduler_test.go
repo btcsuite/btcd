@@ -27,6 +27,8 @@ func TestRequestSchedulerRotatesOnPartialRelease(t *testing.T) {
 	for run := 0; run < 2; run++ {
 		params := chaincfg.RegressionNetParams
 		sm, cleanup := makeMockSyncManager(t, &params)
+		// One peer fills every slot in this test.
+		sm.peerRequestLimit = wire.MaxInvPerMsg
 		owner := newSyncCandidate(t, sm, 0)
 		a := newSyncCandidate(t, sm, 0)
 		b := newSyncCandidate(t, sm, 0)
@@ -76,6 +78,8 @@ func TestRequestSchedulerSeparatesResourceKinds(t *testing.T) {
 	params := chaincfg.RegressionNetParams
 	sm, cleanup := makeMockSyncManager(t, &params)
 	defer cleanup()
+	// One peer fills every slot in this test.
+	sm.peerRequestLimit = wire.MaxInvPerMsg
 	owner := newSyncCandidate(t, sm, 0)
 	honest := newSyncCandidate(t, sm, 0)
 	for i := uint32(1); i <= maxRequestedBlocks; i++ {
@@ -121,6 +125,8 @@ func TestRequestSchedulerRetiresConnectedBlock(t *testing.T) {
 	params := chaincfg.RegressionNetParams
 	sm, cleanup := makeMockSyncManager(t, &params)
 	defer cleanup()
+	// One peer fills every slot in this test.
+	sm.peerRequestLimit = wire.MaxInvPerMsg
 	tip := addCurrentRegtestTip(t, sm, &params)
 	owner := newSyncCandidate(t, sm, 1)
 	waiting := newSyncCandidate(t, sm, 1)
@@ -172,6 +178,8 @@ func TestRequestSchedulerRetiresAcceptedTransaction(t *testing.T) {
 	params := chaincfg.RegressionNetParams
 	sm, chain, pool, _, cleanup := setupMempoolSyncManager(t, &params, noopPeerNotifier{})
 	defer cleanup()
+	// One peer fills every slot in this test.
+	sm.peerRequestLimit = wire.MaxInvPerMsg
 	_, tx := setupMaturedSpendChain(t, chain, &params, time.Now().Add(-time.Hour).Truncate(time.Second))
 	owner := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
 	waiting := newSyncCandidate(t, sm, chain.BestSnapshot().Height)
@@ -199,6 +207,8 @@ func TestHeaderRequestCapacityStopsAndReconstructs(t *testing.T) {
 	params := chaincfg.RegressionNetParams
 	sm, cleanup := makeMockSyncManager(t, &params)
 	defer cleanup()
+	// One peer fills every slot in this test.
+	sm.peerRequestLimit = wire.MaxInvPerMsg
 	tip := addCurrentRegtestTip(t, sm, &params)
 	owner := newSyncCandidate(t, sm, 1)
 	headersPeer := newSyncCandidate(t, sm, 129)
@@ -244,6 +254,8 @@ func TestHeaderJobProgressAtCapacityReturn(t *testing.T) {
 				params := chaincfg.RegressionNetParams
 				sm, cleanup := makeMockSyncManager(t, &params)
 				defer cleanup()
+				// One peer fills every slot in this test.
+				sm.peerRequestLimit = wire.MaxInvPerMsg
 				tip := addCurrentRegtestTip(t, sm, &params)
 				owner := newSyncCandidate(t, sm, 1)
 				headersPeer := newSyncCandidate(t, sm, 17)
