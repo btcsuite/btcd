@@ -168,6 +168,74 @@ func TestInboundSourceAdmission(t *testing.T) {
 	require.Empty(t, admission.pendingBySource)
 }
 
+// TestInboundPeerAdmission verifies that negotiated peer accounting remains
+// continuous while handshake reservations are still held.
+func TestInboundPeerAdmission(t *testing.T) {
+	t.Parallel()
+
+	admission := newAdmission(admissionConfig{
+		maxPendingPerSource: 3,
+		maxPeersPerSource:   2,
+		v2Rate:              rate.Inf,
+		v2SourceRate:        rate.Inf,
+		v2SourceCacheSize:   16,
+		v2Concurrency:       1,
+	})
+
+	sourceA := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 1}
+	sourceB := &net.TCPAddr{IP: net.ParseIP("192.0.2.200"), Port: 2}
+	sourceC := &net.TCPAddr{IP: net.ParseIP("192.0.2.99"), Port: 3}
+	other := &net.TCPAddr{IP: net.ParseIP("192.0.3.1"), Port: 4}
+
+	releaseHandshakeA, err := admission.AcquireSource(sourceA, false)
+	require.NoError(t, err)
+	releaseHandshakeB, err := admission.AcquireSource(sourceB, false)
+	require.NoError(t, err)
+	releaseHandshakeC, err := admission.AcquireSource(sourceC, false)
+	require.NoError(t, err)
+
+	releasePeerA, err := admission.AcquirePeer(sourceA, false)
+	require.NoError(t, err)
+	releasePeerB, err := admission.AcquirePeer(sourceB, false)
+	require.NoError(t, err)
+	_, err = admission.AcquirePeer(sourceC, false)
+	require.ErrorIs(t, err, errInboundPeerLimit)
+
+	releaseOther, err := admission.AcquirePeer(other, false)
+	require.NoError(t, err)
+
+	releaseHandshakeA()
+	releaseHandshakeB()
+	releaseHandshakeC()
+	releasePeerA()
+	releasePeerA()
+
+	replacement, err := admission.AcquirePeer(sourceC, false)
+	require.NoError(t, err)
+
+	releasePeerB()
+	replacement()
+	releaseOther()
+	require.Empty(t, admission.pendingBySource)
+	require.Empty(t, admission.peersBySource)
+}
+
+// TestLoopbackPeersNotLimited verifies that negotiated peers from loopback,
+// which include every onion peer, are not held to the per source limit.
+func TestLoopbackPeersNotLimited(t *testing.T) {
+	t.Parallel()
+
+	admission := New()
+	for _, ip := range []string{"127.0.0.1", "127.0.0.2", "::1"} {
+		addr := &net.TCPAddr{IP: net.ParseIP(ip), Port: 1}
+		for i := 0; i < 2*defaultMaxEstablishedInboundPeers; i++ {
+			_, err := admission.AcquirePeer(addr, false)
+			require.NoError(t, err)
+		}
+	}
+	require.Empty(t, admission.peersBySource)
+}
+
 // TestInboundSourceAdmissionMalformedAddress verifies malformed addresses fail
 // closed without allocating map entries.
 func TestInboundSourceAdmissionMalformedAddress(t *testing.T) {
@@ -214,6 +282,15 @@ func TestBypassSourceLimits(t *testing.T) {
 	releaseSource1()
 	releaseSource2()
 	require.Empty(t, admission.pendingBySource)
+
+	releasePeer1, err := admission.AcquirePeer(trusted, true)
+	require.NoError(t, err)
+	releasePeer2, err := admission.AcquirePeer(trusted, true)
+	require.NoError(t, err)
+	releasePeer1()
+	releasePeer1()
+	releasePeer2()
+	require.Empty(t, admission.peersBySource)
 
 	releaseV2First, err := admission.BindV2(trusted, true).Acquire()
 	require.NoError(t, err)

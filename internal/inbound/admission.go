@@ -24,6 +24,10 @@ const (
 	// single normalized source prefix.
 	defaultMaxPendingInboundHandshakes = 8
 
+	// defaultMaxEstablishedInboundPeers limits negotiated peers from a single
+	// normalized source prefix.
+	defaultMaxEstablishedInboundPeers = 8
+
 	// defaultV2HandshakeRate limits sustained inbound responder handshakes.
 	defaultV2HandshakeRate = 20
 
@@ -51,6 +55,10 @@ var (
 	// maximum number of incomplete handshakes.
 	errInboundSourceLimit = errors.New("inbound source handshake limit reached")
 
+	// errInboundPeerLimit is returned when a source prefix already has the
+	// maximum number of negotiated peers.
+	errInboundPeerLimit = errors.New("inbound source peer limit reached")
+
 	// errV2HandshakeRateLimit is returned when the responder handshake rate
 	// budget is exhausted.
 	errV2HandshakeRateLimit = errors.New("v2 handshake rate limit reached")
@@ -68,6 +76,7 @@ var (
 // negotiating inbound connections.
 type admissionConfig struct {
 	maxPendingPerSource int
+	maxPeersPerSource   int
 	v2Rate              rate.Limit
 	v2Burst             int
 	v2SourceRate        rate.Limit
@@ -83,6 +92,8 @@ type Admission struct {
 	mu               sync.Mutex
 	pendingBySource  map[netip.Prefix]int
 	maxPendingSource int
+	peersBySource    map[netip.Prefix]int
+	maxPeerSource    int
 
 	v2Limiter *rate.Limiter
 	v2Slots   chan struct{}
@@ -94,6 +105,7 @@ type Admission struct {
 	v2SourceBurst    int
 
 	sourceRejected atomic.Uint64
+	peerRejected   atomic.Uint64
 	v2Rejected     atomic.Uint64
 	sourceLog      rate.Sometimes
 	v2Log          rate.Sometimes
@@ -151,10 +163,15 @@ func newAdmission(cfg admissionConfig) *Admission {
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
+	if cfg.maxPeersPerSource == 0 {
+		cfg.maxPeersPerSource = defaultMaxEstablishedInboundPeers
+	}
 
 	return &Admission{
 		pendingBySource:  make(map[netip.Prefix]int),
 		maxPendingSource: cfg.maxPendingPerSource,
+		peersBySource:    make(map[netip.Prefix]int),
+		maxPeerSource:    cfg.maxPeersPerSource,
 		v2Limiter:        rate.NewLimiter(cfg.v2Rate, cfg.v2Burst),
 		v2Slots:          make(chan struct{}, cfg.v2Concurrency),
 		now:              cfg.now,
@@ -178,6 +195,7 @@ func newAdmission(cfg admissionConfig) *Admission {
 func New() *Admission {
 	return newAdmission(admissionConfig{
 		maxPendingPerSource: defaultMaxPendingInboundHandshakes,
+		maxPeersPerSource:   defaultMaxEstablishedInboundPeers,
 		v2Rate:              rate.Limit(defaultV2HandshakeRate),
 		v2Burst:             defaultV2HandshakeBurst,
 		v2SourceRate:        rate.Limit(defaultV2SourceHandshakeRate),
@@ -295,6 +313,69 @@ func (a *Admission) AcquireSource(
 			}
 
 			a.pendingBySource[prefix] = pending
+		})
+	}
+
+	return release, nil
+}
+
+// AcquirePeer reserves one negotiated-peer slot for addr. Callers acquire it
+// before releasing the matching handshake slot so the source budget remains
+// continuous across the lifecycle transition. The returned release function
+// is safe to call more than once.
+func (a *Admission) AcquirePeer(
+	addr net.Addr, bypassSourceLimits bool,
+) (func(), error) {
+
+	if bypassSourceLimits {
+		return func() {}, nil
+	}
+
+	ip, err := inboundSourceAddr(addr)
+	if err != nil {
+		return nil, err
+	}
+
+	// Loopback is not limited. Every peer of an onion service arrives from
+	// it, as does every wallet and light client on the same machine, and
+	// -maxpeers still bounds them.
+	if ip.IsLoopback() {
+		return func() {}, nil
+	}
+
+	prefix, err := inboundSourcePrefix(addr)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	if a.peersBySource[prefix] >= a.maxPeerSource {
+		a.mu.Unlock()
+
+		rejected := a.peerRejected.Add(1)
+		a.sourceLog.Do(func() {
+			log.Warnf("Inbound peer source limit reached: "+
+				"rejected=%d source=%s", rejected, prefix)
+		})
+
+		return nil, errInboundPeerLimit
+	}
+	a.peersBySource[prefix]++
+	a.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+
+			peers := a.peersBySource[prefix] - 1
+			if peers == 0 {
+				delete(a.peersBySource, prefix)
+				return
+			}
+
+			a.peersBySource[prefix] = peers
 		})
 	}
 

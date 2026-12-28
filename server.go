@@ -357,6 +357,10 @@ type serverPeer struct {
 	// inbound handshake is incomplete.
 	releaseInboundHandshake     func()
 	releaseInboundHandshakeOnce sync.Once
+	inboundRemoteAddr           net.Addr
+	inboundPeerMtx              sync.Mutex
+	releaseInboundPeer          func()
+	inboundPeerReleased         bool
 
 	// peerAdded is set by peerLifecycleHandler after a peerAdd event
 	// has been enqueued on s.peerLifecycle. handleDonePeerMsg reads
@@ -394,6 +398,38 @@ func (sp *serverPeer) releaseHandshake() {
 			sp.releaseInboundHandshake()
 		}
 	})
+}
+
+// holdPeer stores the negotiated inbound slot until peer teardown. If teardown
+// already won the lifecycle race, the slot is returned immediately.
+func (sp *serverPeer) holdPeer(release func()) {
+	sp.inboundPeerMtx.Lock()
+	if sp.inboundPeerReleased {
+		sp.inboundPeerMtx.Unlock()
+		release()
+		return
+	}
+
+	sp.releaseInboundPeer = release
+	sp.inboundPeerMtx.Unlock()
+}
+
+// releasePeer returns the negotiated inbound slot held by the peer.
+func (sp *serverPeer) releasePeer() {
+	sp.inboundPeerMtx.Lock()
+	if sp.inboundPeerReleased {
+		sp.inboundPeerMtx.Unlock()
+		return
+	}
+
+	sp.inboundPeerReleased = true
+	release := sp.releaseInboundPeer
+	sp.releaseInboundPeer = nil
+	sp.inboundPeerMtx.Unlock()
+
+	if release != nil {
+		release()
+	}
 }
 
 // newestBlock returns the current best block hash and height using the format
@@ -640,6 +676,19 @@ func (sp *serverPeer) OnVersion(_ *peer.Peer, msg *wire.MsgVersion) *wire.MsgRej
 // OnVerAck is ever invoked more than once for a given peer.
 func (sp *serverPeer) OnVerAck(_ *peer.Peer, _ *wire.MsgVerAck) {
 	sp.verAckOnce.Do(func() {
+		if sp.Inbound() && sp.server.inboundAdmission != nil {
+			release, err := sp.server.inboundAdmission.AcquirePeer(
+				sp.inboundRemoteAddr, sp.isWhitelisted,
+			)
+			if err != nil {
+				sp.releaseHandshake()
+				sp.Disconnect()
+				return
+			}
+
+			sp.holdPeer(release)
+		}
+
 		sp.releaseHandshake()
 		close(sp.verAckCh)
 	})
@@ -1050,7 +1099,13 @@ func (sp *serverPeer) OnGetCFilters(_ *peer.Peer, msg *wire.MsgGetCFilters) {
 		filterMsg := wire.NewMsgCFilter(
 			msg.FilterType, &hashes[i], filterBytes,
 		)
-		sp.QueueMessage(filterMsg, nil)
+		done := make(chan struct{}, 1)
+		sp.QueueMessage(filterMsg, done)
+		select {
+		case <-done:
+		case <-sp.Done():
+			return
+		}
 	}
 }
 
@@ -1811,25 +1866,34 @@ func (s *server) pushMerkleBlockMsg(sp *serverPeer, hash *chainhash.Hash,
 	// to the filter for the peer.
 	merkle, matchedTxIndices := bloom.NewMerkleBlock(blk, sp.filter)
 
-	// Send the merkleblock.  Only send the done channel with this message
-	// if no transactions will be sent afterwards.
-	var dc chan<- struct{}
-	if len(matchedTxIndices) == 0 {
-		dc = doneChan
+	// The reply is one message per matched transaction, which can be far
+	// more than a peer's send queue holds.  Send them one at a time.
+	send := func(msg wire.Message, encoding wire.MessageEncoding) bool {
+		done := make(chan struct{}, 1)
+		sp.QueueMessageWithEncoding(msg, done, encoding)
+		select {
+		case <-done:
+			return sp.Connected()
+		case <-sp.Done():
+			return false
+		}
 	}
-	sp.QueueMessage(merkle, dc)
+	if doneChan != nil {
+		defer func() { doneChan <- struct{}{} }()
+	}
+
+	// Send the merkleblock.
+	if !send(merkle, wire.BaseEncoding) {
+		return nil
+	}
 
 	// Finally, send any matched transactions.
 	blkTransactions := blk.MsgBlock().Transactions
-	for i, txIndex := range matchedTxIndices {
-		// Only send the done channel on the final transaction.
-		var dc chan<- struct{}
-		if i == len(matchedTxIndices)-1 {
-			dc = doneChan
-		}
-		if txIndex < uint32(len(blkTransactions)) {
-			sp.QueueMessageWithEncoding(blkTransactions[txIndex], dc,
-				encoding)
+	for _, txIndex := range matchedTxIndices {
+		if txIndex < uint32(len(blkTransactions)) &&
+			!send(blkTransactions[txIndex], encoding) {
+
+			return nil
 		}
 	}
 
@@ -1902,8 +1966,6 @@ func (s *server) handleAddPeerMsg(state *peerState, sp *serverPeer) bool {
 		srvrLog.Infof("Peer %s is no longer banned", host)
 		delete(state.banned, host)
 	}
-
-	// TODO: Check for max peers from a single IP.
 
 	// Limit max number of total peers.
 	if state.Count() >= cfg.MaxPeers {
@@ -2383,6 +2445,7 @@ func (s *server) inboundPeerConnected(conn net.Conn) {
 	sp := newServerPeer(s, false)
 	sp.isWhitelisted = whitelisted
 	sp.releaseInboundHandshake = releaseHandshake
+	sp.inboundRemoteAddr = remoteAddr
 
 	peerCfg := newPeerConfig(sp)
 	peerCfg.V2HandshakeAdmission = v2Admission
@@ -2457,6 +2520,7 @@ func (s *server) peerLifecycleHandler(sp *serverPeer) {
 
 	// Wait for full disconnect (may already be done).
 	sp.WaitForDisconnect()
+	sp.releasePeer()
 
 	// If this is an outbound peer and the shouldDowngradeToV1
 	// bool is set on the underlying Peer, trigger a reconnect

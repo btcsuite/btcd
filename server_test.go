@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,6 +100,106 @@ func TestOnVerAckDoubleCall(t *testing.T) {
 	}
 	require.Equal(t, uint32(1), releases.Load(),
 		"the source-prefix slot must be released exactly once")
+}
+
+// TestOnVerAckPeerAdmission verifies that verack transitions an inbound peer
+// between the handshake and negotiated source budgets.
+func TestOnVerAckPeerAdmission(t *testing.T) {
+	t.Parallel()
+
+	s := &server{
+		inboundAdmission: inbound.New(),
+		peerLifecycle:    make(chan peerLifecycleEvent, 20),
+	}
+	newPeer := func(port int) *serverPeer {
+		addr := &net.TCPAddr{
+			IP: net.ParseIP("192.0.2.1"), Port: port,
+		}
+		releaseHandshake, err := s.inboundAdmission.AcquireSource(
+			addr, false,
+		)
+		require.NoError(t, err)
+
+		sp := newServerPeer(s, false)
+		sp.Peer = peer.NewInboundPeer(&peer.Config{
+			ChainParams: &chaincfg.SimNetParams,
+		})
+		sp.inboundRemoteAddr = addr
+		sp.releaseInboundHandshake = releaseHandshake
+		return sp
+	}
+
+	peers := make([]*serverPeer, 0, 8)
+	for i := 0; i < cap(peers); i++ {
+		sp := newPeer(1000 + i)
+		sp.OnVerAck(nil, nil)
+		select {
+		case <-sp.verAckCh:
+		default:
+			t.Fatalf("peer %d did not complete admission", i)
+		}
+		peers = append(peers, sp)
+	}
+
+	rejected := newPeer(2000)
+	rejected.OnVerAck(nil, nil)
+	select {
+	case <-rejected.verAckCh:
+		t.Fatal("peer completed admission beyond the source budget")
+	default:
+	}
+	select {
+	case <-rejected.Done():
+	default:
+		t.Fatal("peer was not disconnected after admission was declined")
+	}
+
+	peers[0].releasePeer()
+	replacement := newPeer(3000)
+	replacement.OnVerAck(nil, nil)
+	select {
+	case <-replacement.verAckCh:
+	default:
+		t.Fatal("released source capacity was not reusable")
+	}
+
+	for _, sp := range peers {
+		sp.releasePeer()
+	}
+	replacement.releasePeer()
+}
+
+// TestInboundPeerReleaseOrdering verifies that slot acquisition and teardown
+// converge on one release regardless of which side reaches the peer first.
+func TestInboundPeerReleaseOrdering(t *testing.T) {
+	t.Parallel()
+
+	const iterations = 1000
+	for i := 0; i < iterations; i++ {
+		_, sp := newTestServerPeer(t)
+		var releases atomic.Uint32
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+			<-start
+			sp.holdPeer(func() {
+				releases.Add(1)
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			sp.releasePeer()
+		}()
+
+		close(start)
+		wg.Wait()
+		sp.releasePeer()
+		require.Equal(t, uint32(1), releases.Load())
+	}
 }
 
 // TestHandshakeReleaseOnDisconnect verifies that a connection which
@@ -372,4 +473,43 @@ func TestPeerLifecycleSimultaneousReady(t *testing.T) {
 	t.Logf("peerAdd emitted in %d/%d iterations "+
 		"(both outcomes are valid per documented behavior)",
 		addEmitted, iterations)
+}
+
+// TestOnVerAckWhitelistBypassesPeerLimit checks that whitelisted peers are not
+// held to the limit of negotiated peers per source, and take no slot from it.
+func TestOnVerAckWhitelistBypassesPeerLimit(t *testing.T) {
+	t.Parallel()
+
+	s := &server{
+		inboundAdmission: inbound.New(),
+		peerLifecycle:    make(chan peerLifecycleEvent, 20),
+	}
+	admit := func(port int, whitelisted bool) bool {
+		sp := newServerPeer(s, false)
+		sp.Peer = peer.NewInboundPeer(&peer.Config{
+			ChainParams: &chaincfg.SimNetParams,
+		})
+		sp.inboundRemoteAddr = &net.TCPAddr{
+			IP: net.ParseIP("192.0.2.1"), Port: port,
+		}
+		sp.isWhitelisted = whitelisted
+
+		sp.OnVerAck(nil, nil)
+		select {
+		case <-sp.verAckCh:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// More whitelisted peers than the limit leave all of it to others.
+	for i := 0; i < 9; i++ {
+		require.True(t, admit(1000+i, true))
+	}
+	for i := 0; i < 8; i++ {
+		require.True(t, admit(2000+i, false))
+	}
+	require.False(t, admit(3000, false))
+	require.True(t, admit(3001, true))
 }

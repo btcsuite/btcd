@@ -44,9 +44,24 @@ const (
 	// outputBufferSize is the number of elements the output channels use.
 	outputBufferSize = 50
 
+	// maxPendingBytes bounds the estimated size of the messages a peer holds
+	// from enqueue through completion, including the one being written.  It
+	// is a budget of bytes rather than of messages so that a peer may send
+	// many small requests back to back and be answered, while large replies
+	// cannot pile up.  It leaves room for the five blocks that btcd queues
+	// at a time in answer to getdata.
+	maxPendingBytes = 32 << 20
+
+	// pendingMessageOverhead is what every queued message is charged on top
+	// of its payload, which bounds how many small messages can be queued.
+	pendingMessageOverhead = 256
+
 	// invTrickleSize is the maximum amount of inventory to send in a single
 	// message when trickling inventory to remote peers.
 	maxInvTrickleSize = 1000
+
+	// maxPendingInventory bounds the inventory waiting to be trickled.
+	maxPendingInventory = 50 * maxInvTrickleSize
 
 	// maxKnownInventory is the maximum number of items to keep in the known
 	// inventory cache.
@@ -351,9 +366,48 @@ func newNetAddress(addr net.Addr, services wire.ServiceFlag) (*wire.NetAddress, 
 // when the message has been sent (or won't be sent due to things such as
 // shutdown)
 type outMsg struct {
-	msg      wire.Message
-	doneChan chan<- struct{}
-	encoding wire.MessageEncoding
+	msg         wire.Message
+	doneChan    chan<- struct{}
+	encoding    wire.MessageEncoding
+	doneFlag    *uint32
+	releaseSlot func()
+}
+
+// signalDone notifies the caller exactly once that the message is no longer
+// pending, whether it was sent or discarded during disconnect.
+func (m *outMsg) signalDone() {
+	if m.doneFlag == nil ||
+		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
+
+		return
+	}
+
+	if m.releaseSlot != nil {
+		m.releaseSlot()
+	}
+	if m.doneChan != nil {
+		m.doneChan <- struct{}{}
+	}
+}
+
+// signalDoneAsync releases a waiter without blocking the queueing caller.
+func (m *outMsg) signalDoneAsync() {
+	if m.doneFlag == nil ||
+		!atomic.CompareAndSwapUint32(m.doneFlag, 0, 1) {
+
+		return
+	}
+
+	if m.releaseSlot != nil {
+		m.releaseSlot()
+	}
+	if m.doneChan == nil {
+		return
+	}
+
+	go func() {
+		m.doneChan <- struct{}{}
+	}()
 }
 
 // stallControlCmd represents the command of a stall control message.
@@ -500,6 +554,8 @@ type Peer struct {
 
 	stallControl  chan stallControlMsg
 	outputQueue   chan outMsg
+	pendingOutput int64
+	pendingBytes  int64
 	sendQueue     chan outMsg
 	sendDoneQueue chan struct{}
 	outputInvChan chan *wire.InvVect
@@ -1322,6 +1378,7 @@ func (p *Peer) stallHandler() {
 	// ioStopped is used to detect when both the input and output handler
 	// goroutines are done.
 	var ioStopped bool
+	inQuit, outQuit := p.inQuit, p.outQuit
 out:
 	for {
 		select {
@@ -1422,7 +1479,8 @@ out:
 			// Reset the deadline offset for the next tick.
 			deadlineOffset = 0
 
-		case <-p.inQuit:
+		case <-inQuit:
+			inQuit = nil
 			// The stall handler can exit once both the input and
 			// output handler goroutines are done.
 			if ioStopped {
@@ -1430,7 +1488,8 @@ out:
 			}
 			ioStopped = true
 
-		case <-p.outQuit:
+		case <-outQuit:
+			outQuit = nil
 			// The stall handler can exit once both the input and
 			// output handler goroutines are done.
 			if ioStopped {
@@ -1714,20 +1773,36 @@ func (p *Peer) queueHandler() {
 	waiting := false
 
 	// To avoid duplication below.
-	queuePacket := func(msg outMsg, list *list.List, waiting bool) bool {
+	queuePacket := func(
+		msg outMsg, list *list.List, waiting bool,
+	) (bool, bool) {
+		if msg.releaseSlot == nil && !p.reserveOutput(&msg) {
+			msg.signalDoneAsync()
+			return waiting, false
+		}
+
 		if !waiting {
 			p.sendQueue <- msg
-		} else {
-			list.PushBack(msg)
+			return true, true
 		}
-		// we are always waiting now.
-		return true
+
+		list.PushBack(msg)
+		return true, true
+	}
+	disconnectForQueueLimit := func(kind string) {
+		log.Debugf("Pending %s limit reached for %s", kind, p)
+		p.Disconnect()
 	}
 out:
 	for {
 		select {
 		case msg := <-p.outputQueue:
-			waiting = queuePacket(msg, pendingMsgs, waiting)
+			var queued bool
+			waiting, queued = queuePacket(msg, pendingMsgs, waiting)
+			if !queued {
+				disconnectForQueueLimit("message")
+				break out
+			}
 
 		// This channel is notified when a message has been sent across
 		// the network socket.
@@ -1756,9 +1831,20 @@ out:
 
 					invMsg := wire.NewMsgInvSizeHint(1)
 					invMsg.AddInvVect(iv)
-					waiting = queuePacket(outMsg{msg: invMsg},
-						pendingMsgs, waiting)
+					var queued bool
+					waiting, queued = queuePacket(
+						outMsg{msg: invMsg}, pendingMsgs, waiting,
+					)
+					if !queued {
+						disconnectForQueueLimit("message")
+						break out
+					}
 				} else {
+					if invSendQueue.Len() >= maxPendingInventory {
+						disconnectForQueueLimit("inventory")
+						break out
+					}
+
 					invSendQueue.PushBack(iv)
 				}
 			}
@@ -1786,9 +1872,14 @@ out:
 
 				invMsg.AddInvVect(iv)
 				if len(invMsg.InvList) >= maxInvTrickleSize {
-					waiting = queuePacket(
+					var queued bool
+					waiting, queued = queuePacket(
 						outMsg{msg: invMsg},
 						pendingMsgs, waiting)
+					if !queued {
+						disconnectForQueueLimit("message")
+						break out
+					}
 					invMsg = wire.NewMsgInvSizeHint(uint(invSendQueue.Len()))
 				}
 
@@ -1797,8 +1888,14 @@ out:
 				p.AddKnownInventory(iv)
 			}
 			if len(invMsg.InvList) > 0 {
-				waiting = queuePacket(outMsg{msg: invMsg},
-					pendingMsgs, waiting)
+				var queued bool
+				waiting, queued = queuePacket(
+					outMsg{msg: invMsg}, pendingMsgs, waiting,
+				)
+				if !queued {
+					disconnectForQueueLimit("message")
+					break out
+				}
 			}
 
 		case <-p.quit:
@@ -1811,17 +1908,13 @@ out:
 	for e := pendingMsgs.Front(); e != nil; e = pendingMsgs.Front() {
 		val := pendingMsgs.Remove(e)
 		msg := val.(outMsg)
-		if msg.doneChan != nil {
-			msg.doneChan <- struct{}{}
-		}
+		msg.signalDone()
 	}
 cleanup:
 	for {
 		select {
 		case msg := <-p.outputQueue:
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 		case <-p.outputInvChan:
 			// Just drain channel
 		// sendDoneQueue is buffered so doesn't need draining.
@@ -1882,9 +1975,7 @@ out:
 					log.Errorf("Failed to send message to "+
 						"%s: %v", p, err)
 				}
-				if msg.doneChan != nil {
-					msg.doneChan <- struct{}{}
-				}
+				msg.signalDone()
 				continue
 			}
 
@@ -1894,9 +1985,7 @@ out:
 			// signal the send queue to the deliver the next queued
 			// message.
 			atomic.StoreInt64(&p.lastSend, time.Now().Unix())
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 			p.sendDoneQueue <- struct{}{}
 
 		case <-p.quit:
@@ -1913,9 +2002,7 @@ cleanup:
 	for {
 		select {
 		case msg := <-p.sendQueue:
-			if msg.doneChan != nil {
-				msg.doneChan <- struct{}{}
-			}
+			msg.signalDone()
 			// no need to send on sendDoneQueue since queueHandler
 			// has been waited on and already exited.
 		default:
@@ -1955,6 +2042,73 @@ func (p *Peer) QueueMessage(msg wire.Message, doneChan chan<- struct{}) {
 	p.QueueMessageWithEncoding(msg, doneChan, wire.BaseEncoding)
 }
 
+// pendingSize estimates what a queued message keeps in memory.  Only the
+// messages whose size grows with their contents are measured.
+func pendingSize(msg wire.Message) int64 {
+	var size int
+	switch m := msg.(type) {
+	case *wire.MsgBlock:
+		size = m.SerializeSize()
+	case *wire.MsgTx:
+		size = m.SerializeSize()
+	case *wire.MsgHeaders:
+		size = len(m.Headers) * (wire.MaxBlockHeaderPayload + 1)
+	case *wire.MsgInv:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgGetData:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgNotFound:
+		size = len(m.InvList) * (chainhash.HashSize + 4)
+	case *wire.MsgGetBlocks:
+		size = len(m.BlockLocatorHashes) * chainhash.HashSize
+	case *wire.MsgGetHeaders:
+		size = len(m.BlockLocatorHashes) * chainhash.HashSize
+	case *wire.MsgAddr:
+		size = len(m.AddrList) * 30
+	case *wire.MsgAddrV2:
+		size = len(m.AddrList) * 64
+	case *wire.MsgCFilter:
+		size = len(m.Data)
+	case *wire.MsgCFHeaders:
+		size = len(m.FilterHashes) * chainhash.HashSize
+	case *wire.MsgCFCheckpt:
+		size = len(m.FilterHeaders) * chainhash.HashSize
+	case *wire.MsgMerkleBlock:
+		size = len(m.Hashes)*chainhash.HashSize + len(m.Flags)
+	}
+
+	return int64(size) + pendingMessageOverhead
+}
+
+// reserveOutput charges msg against the peer's budget of queued bytes.  The
+// message that crosses the budget is still accepted when nothing else is
+// queued, so that no single message is too large to send.
+func (p *Peer) reserveOutput(msg *outMsg) bool {
+	size := pendingSize(msg.msg)
+	for {
+		pending := atomic.LoadInt64(&p.pendingBytes)
+		if pending > 0 && pending+size > maxPendingBytes {
+			return false
+		}
+		if !atomic.CompareAndSwapInt64(
+			&p.pendingBytes, pending, pending+size,
+		) {
+
+			continue
+		}
+
+		if msg.doneFlag == nil {
+			msg.doneFlag = new(uint32)
+		}
+		atomic.AddInt64(&p.pendingOutput, 1)
+		msg.releaseSlot = func() {
+			atomic.AddInt64(&p.pendingOutput, -1)
+			atomic.AddInt64(&p.pendingBytes, -size)
+		}
+		return true
+	}
+}
+
 // QueueMessageWithEncoding adds the passed bitcoin message to the peer send
 // queue. This function is identical to QueueMessage, however it allows the
 // caller to specify the wire encoding type that should be used when
@@ -1967,15 +2121,34 @@ func (p *Peer) QueueMessageWithEncoding(msg wire.Message, doneChan chan<- struct
 	// Avoid risk of deadlock if goroutine already exited.  The goroutine
 	// we will be sending to hangs around until it knows for a fact that
 	// it is marked as disconnected and *then* it drains the channels.
+	queuedMsg := outMsg{msg: msg, encoding: encoding, doneChan: doneChan}
+	if doneChan != nil {
+		queuedMsg.doneFlag = new(uint32)
+	}
 	if !p.Connected() {
-		if doneChan != nil {
-			go func() {
-				doneChan <- struct{}{}
-			}()
-		}
+		queuedMsg.signalDoneAsync()
 		return
 	}
-	p.outputQueue <- outMsg{msg: msg, encoding: encoding, doneChan: doneChan}
+	if !p.reserveOutput(&queuedMsg) {
+		p.Disconnect()
+		queuedMsg.signalDoneAsync()
+		return
+	}
+
+	select {
+	case p.outputQueue <- queuedMsg:
+		// Disconnect may race the send after queueHandler has drained the
+		// channel. Ensure waiters are released even if the message is left
+		// behind in that window.
+		select {
+		case <-p.quit:
+			queuedMsg.signalDoneAsync()
+		default:
+		}
+
+	case <-p.quit:
+		queuedMsg.signalDoneAsync()
+	}
 }
 
 // QueueInventory adds the passed inventory to the inventory send queue which
@@ -1997,7 +2170,10 @@ func (p *Peer) QueueInventory(invVect *wire.InvVect) {
 		return
 	}
 
-	p.outputInvChan <- invVect
+	select {
+	case p.outputInvChan <- invVect:
+	case <-p.quit:
+	}
 }
 
 // Connected returns whether or not the peer is currently connected.
@@ -2424,7 +2600,13 @@ func (p *Peer) negotiateOutboundProtocol() error {
 }
 
 // start begins processing input and output messages.
-func (p *Peer) start() error {
+func (p *Peer) start() (err error) {
+	defer func() {
+		if err != nil {
+			p.Disconnect()
+			p.drainNegotiationOutput()
+		}
+	}()
 	log.Tracef("Starting peer %s", p)
 
 	negotiateErr := make(chan error, 1)
@@ -2464,6 +2646,22 @@ func (p *Peer) start() error {
 	return nil
 }
 
+// drainNegotiationOutput completes queued messages when no queue or output
+// handler was started. Disconnect must precede this drain so late producers
+// use their existing quit-aware completion claim.
+func (p *Peer) drainNegotiationOutput() {
+	// A concurrent Disconnect may still be closing the connection.
+	<-p.quit
+	for {
+		select {
+		case msg := <-p.outputQueue:
+			msg.signalDoneAsync()
+		default:
+			return
+		}
+	}
+}
+
 // AssociateConnection associates the given conn to the peer. Calling this
 // function when the peer is already connected will have no effect. When the
 // peer is already disconnecting, the connection is closed instead.
@@ -2500,6 +2698,7 @@ func (p *Peer) AssociateConnection(conn net.Conn) {
 		if err != nil {
 			log.Errorf("Cannot create remote net address: %v", err)
 			p.Disconnect()
+			p.drainNegotiationOutput()
 			return
 		}
 
