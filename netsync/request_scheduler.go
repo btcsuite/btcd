@@ -31,7 +31,7 @@ func (sm *SyncManager) claimRequest(p *peerpkg.Peer, iv *wire.InvVect) (bool, bo
 		}
 		return false, true
 	}
-	if len(global) >= limit || len(local) >= limit {
+	if len(global) >= limit || len(local) >= sm.peerRequestLimit {
 		return false, false
 	}
 	global[iv.Hash] = inFlightRequest{peer: p, requestedAt: time.Now()}
@@ -87,7 +87,7 @@ func (sm *SyncManager) drainRequests() {
 		for turn := 0; turn < 3; turn++ {
 			kind := (state.requestKindCursor + turn) % 3
 			if kind == 2 {
-				if !state.headerPending || len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= maxRequestedBlocks {
+				if !state.headerPending || len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= sm.peerRequestLimit {
 					continue
 				}
 				iv, advanced := sm.nextHeaderRequest(p)
