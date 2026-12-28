@@ -170,6 +170,10 @@ type peerSyncState struct {
 	headerPreviousHash chainhash.Hash
 	requestedTxns      map[chainhash.Hash]struct{}
 	requestedBlocks    map[chainhash.Hash]struct{}
+
+	// full is set for a kind of request that reached the limit per peer,
+	// until there is room for a batch again.
+	full [2]bool
 }
 
 // inFlightRequest records who owns a request and a peer that can retry it.
@@ -1170,7 +1174,7 @@ func (sm *SyncManager) buildBlockRequest(peer *peerpkg.Peer) *wire.MsgGetData {
 	state := sm.peerStates[peer]
 	state.headerPending = true
 	for len(result.InvList) < wire.MaxInvPerMsg {
-		if len(sm.requestedBlocks) >= maxRequestedBlocks || len(state.requestedBlocks) >= sm.peerRequestLimit {
+		if len(sm.requestedBlocks) >= maxRequestedBlocks || !sm.hasRoom(state, 0, len(state.requestedBlocks)) {
 			break
 		}
 		iv, advanced := sm.nextHeaderRequest(peer)

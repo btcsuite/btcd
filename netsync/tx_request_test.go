@@ -145,3 +145,32 @@ func TestRejectedBlockAsksNextAnnouncer(t *testing.T) {
 	sm.handleBlockMsg(&blockMsg{block: btcutil.NewBlock(block), peer: first})
 	require.Same(t, second, sm.requestedBlocks[hash].peer)
 }
+
+// TestRequestRefillInBatches checks that a peer at its limit is asked for more
+// a batch at a time.
+func TestRequestRefillInBatches(t *testing.T) {
+	params := chaincfg.RegressionNetParams
+	sm, cleanup := makeMockSyncManager(t, &params)
+	defer cleanup()
+	p := newSyncCandidate(t, sm, 0)
+	sm.peerRequestLimit = 10
+
+	claim := func(n uint32) bool {
+		hash := schedulerHash(n)
+		claimed, _ := sm.claimRequest(p, wire.NewInvVect(wire.InvTypeWitnessBlock, &hash))
+		return claimed
+	}
+	release := func(n uint32) {
+		delete(sm.requestedBlocks, schedulerHash(n))
+		delete(sm.peerStates[p].requestedBlocks, schedulerHash(n))
+	}
+	for i := uint32(1); i <= 10; i++ {
+		require.True(t, claim(i))
+	}
+	release(1)
+	require.False(t, claim(11), "asked again for a single free slot")
+	release(2)
+	require.True(t, claim(11))
+	require.True(t, claim(12))
+	require.False(t, claim(13))
+}
