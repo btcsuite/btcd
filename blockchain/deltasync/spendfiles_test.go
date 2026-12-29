@@ -104,6 +104,7 @@ func requireSameState(t *testing.T, want, got *node) {
 // at random, while its chain is reorganized several times, with one that has everything
 // in the database.
 func TestSpendFiles(t *testing.T) {
+	t.Parallel()
 	for seed := range uint64(6) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			testSpendFiles(t, rand.New(rand.NewPCG(seed, 41)))
@@ -162,6 +163,7 @@ func testSpendFiles(t *testing.T, rng *rand.Rand) {
 // those of a node that has connected every block, also after a crash and if the option
 // was changed then.
 func TestHandoffSpendFiles(t *testing.T) {
+	t.Parallel()
 	const tip, many = 300, 1 << 30
 	main := (&branch{rng: rand.New(rand.NewPCG(42, 43))}).mine(tip)
 	fork := main.fork(tip - 40).mine(45)
