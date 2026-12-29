@@ -569,7 +569,9 @@ func (view *UtxoViewpoint) commit() {
 			continue
 		}
 
-		entry.packedFlags ^= tfModified
+		// The bit is cleared rather than flipped, since flipping it
+		// would mark the unmodified entries as modified.
+		entry.packedFlags &^= tfModified
 	}
 }
 
