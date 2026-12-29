@@ -104,6 +104,7 @@ func databaseFilters(t *testing.T, n *node) map[string]string {
 // filters as the index in the database, also after a crash, and that the store follows
 // the chain when either of them was used without the other.
 func TestHandoffFilterStore(t *testing.T) {
+	t.Parallel()
 	const tip, many = 300, 1 << 30
 	rng := rand.New(rand.NewPCG(15, 16))
 	main := (&branch{rng: rng}).mine(tip)
@@ -194,6 +195,7 @@ func TestHandoffFilterStore(t *testing.T) {
 // without a filter index in the database. That index is only read, and is used again
 // without the store.
 func TestFilterStoreMoves(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(17, 18))
 	main := (&branch{rng: rng}).mine(200)
 	fork := main.fork(190).mine(15)
@@ -256,6 +258,7 @@ func TestFilterStoreMoves(t *testing.T) {
 // TestCheckFilterStore checks that the tool finds a wrong filter in a store that is
 // otherwise in order.
 func TestCheckFilterStore(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(19, 20))
 	main := (&branch{rng: rng}).mine(120)
 	n, index := openFiltered(t, filepath.Join(t.TempDir(), "db"))
