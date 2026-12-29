@@ -1,6 +1,9 @@
 package netsync
 
 import (
+	"time"
+
+	"github.com/btcsuite/btcd/chainhash/v2"
 	peerpkg "github.com/btcsuite/btcd/peer"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -60,4 +63,36 @@ func (sm *SyncManager) nextHeaderRequest(p *peerpkg.Peer) (*wire.InvVect, bool) 
 func (sm *SyncManager) advanceHeaderRequest(state *peerSyncState, iv *wire.InvVect) {
 	state.headerPreviousHash = iv.Hash
 	state.headerCursor++
+}
+
+// rewindHeaderRequests is called when a block that a peer was asked for is
+// given up. The header download passes over blocks in flight, so without this a
+// block that another peer held would not be asked for again. The scan of every
+// other peer starts over, and the sync peer is scheduled to take the block.
+//
+// The sync peer is not scheduled for a block that it failed to deliver itself,
+// as it would be asked again at once. If it takes over the block that the chain
+// needs next, its stall timer starts over, as the wait so far was not its fault.
+func (sm *SyncManager) rewindHeaderRequests(owner *peerpkg.Peer,
+	hash chainhash.Hash) {
+
+	for peer, state := range sm.peerStates {
+		if peer != owner {
+			state.headerCursor = 0
+		}
+	}
+
+	if !sm.ibdMode || sm.syncPeer == nil || sm.syncPeer == owner {
+		return
+	}
+	state := sm.peerStates[sm.syncPeer]
+	if state != nil && !state.invDrivenSync {
+		fork := sm.chain.BestChainHeaderForkHeight()
+		next, err := sm.chain.HeaderHashByHeight(fork + 1)
+		if err == nil && *next == hash {
+			sm.lastProgressTime = time.Now()
+		}
+		state.headerPending = true
+		sm.schedulePeerRequests(sm.syncPeer)
+	}
 }
