@@ -6,6 +6,7 @@ package indexers
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -80,9 +81,11 @@ func NewStoreIndex(dir string, db database.DB, params *chaincfg.Params,
 func (idx *StoreIndex) open(opts indexstore.Options) error {
 	opts.Addrs = idx.addrs
 	store, err := indexstore.Open(idx.dir, opts)
-	if errors.Is(err, indexstore.ErrOptions) {
-		log.Infof("Building the index store again, since it has no " +
-			"addresses")
+	if errors.Is(err, indexstore.ErrOptions) ||
+		errors.Is(err, indexstore.ErrVersion) {
+
+		log.Infof("Building the index store in %s again: %v", idx.dir,
+			err)
 		if err := indexstore.Remove(idx.dir); err != nil {
 			return err
 		}
@@ -473,9 +476,9 @@ func StoreBlock(salt *indexstore.Salt, params *chaincfg.Params,
 
 	b.Addrs = make([]indexstore.AddrRef, 0, outputs)
 	for i, tx := range txs {
-		add := func(name []byte) {
+		add := func(key []byte) {
 			b.Addrs = append(b.Addrs, indexstore.AddrRef{
-				Addr: salt.AddrHash(name), Tx: uint32(i),
+				Addr: salt.AddrHash(key), Tx: uint32(i),
 			})
 		}
 		if i > 0 {
@@ -485,58 +488,38 @@ func StoreBlock(salt *indexstore.Salt, params *chaincfg.Params,
 					"outputs than were given")
 			}
 			for k := range spent[:inputs] {
-				addrNames(spent[k].PkScript, params, add)
+				scriptKeys(spent[k].PkScript, params, add)
 			}
 			spent = spent[inputs:]
 		}
 		for _, out := range tx.MsgTx().TxOut {
-			addrNames(out.PkScript, params, add)
+			scriptKeys(out.PkScript, params, add)
 		}
 	}
 
 	return b, nil
 }
 
-// addrNames calls f with the name of each address in a script. A name is the type of
-// an address key and the hash or public key in the script. So these are the same
-// addresses as those of an AddrIndex, but the long ones don't need to be hashed. The
-// name is only valid during the call.
-func addrNames(script []byte, params *chaincfg.Params, f func(name []byte)) {
-	var name [33]byte
-	put := func(kind byte, data []byte) {
-		name[0] = kind
-		f(name[:1+copy(name[1:], data)])
+// scriptKeys calls f with everything that the transactions of a script are listed
+// under. That is the SHA-256 of the script, which is how Electrum and Esplora name
+// it. A script that has addresses in it, but isn't the one that pays to them, is
+// also listed under their names, so that a public key or multisig script is found
+// by the address of each of its keys. OP_RETURN outputs can't be spent and are left
+// out. The key is only valid during the call.
+func scriptKeys(script []byte, params *chaincfg.Params, f func(key []byte)) {
+	if len(script) > 0 && script[0] == txscript.OP_RETURN {
+		return
 	}
+	hash := sha256.Sum256(script)
+	f(hash[:])
 
-	// These are nearly all scripts. Going the long way takes much more time.
-	switch n := len(script); {
-	case n == 0 || script[0] == txscript.OP_RETURN:
-		return
+	// These are nearly all scripts, and a lookup of the address derives them.
+	if txscript.IsPayToPubKeyHash(script) ||
+		txscript.IsPayToScriptHash(script) ||
+		txscript.IsPayToWitnessPubKeyHash(script) ||
+		txscript.IsPayToWitnessScriptHash(script) ||
+		txscript.IsPayToTaproot(script) {
 
-	case n == 25 && script[0] == txscript.OP_DUP &&
-		script[1] == txscript.OP_HASH160 && script[2] == 20 &&
-		script[23] == txscript.OP_EQUALVERIFY &&
-		script[24] == txscript.OP_CHECKSIG:
-
-		put(addrKeyTypePubKeyHash, script[3:23])
-		return
-
-	case n == 23 && script[0] == txscript.OP_HASH160 && script[1] == 20 &&
-		script[22] == txscript.OP_EQUAL:
-
-		put(addrKeyTypeScriptHash, script[2:22])
-		return
-
-	case n == 22 && script[0] == txscript.OP_0 && script[1] == 20:
-		put(addrKeyTypeWitnessPubKeyHash, script[2:])
-		return
-
-	case n == 34 && script[0] == txscript.OP_0 && script[1] == 32:
-		put(addrKeyTypeWitnessScriptHash, script[2:])
-		return
-
-	case n == 34 && script[0] == txscript.OP_1 && script[1] == 32:
-		put(addrKeyTypeTaprootPubKey, script[2:])
 		return
 	}
 
@@ -544,11 +527,40 @@ func addrNames(script []byte, params *chaincfg.Params, f func(name []byte)) {
 	if err != nil {
 		return
 	}
+	var name [33]byte
 	for _, addr := range addrs {
 		if kind, data := addrName(addr); data != nil {
-			put(kind, data)
+			name[0] = kind
+			f(name[:1+copy(name[1:], data)])
 		}
 	}
+}
+
+// addrKeys returns what the transactions of an address are listed under. These are
+// the same transactions as an AddrIndex has for it.
+func addrKeys(addr address.Address) ([][]byte, error) {
+	kind, data := addrName(addr)
+	if data == nil {
+		return nil, errUnsupportedAddressType
+	}
+
+	// A public key stands for its hash here.
+	if key, ok := addr.(*address.AddressPubKey); ok {
+		addr = key.AddressPubKeyHash()
+	}
+	script, err := txscript.PayToAddrScript(addr)
+	if err != nil {
+		return nil, err
+	}
+	hash := sha256.Sum256(script)
+	keys := [][]byte{hash[:]}
+
+	// Only public key hashes are also found in other scripts.
+	if kind == addrKeyTypePubKeyHash {
+		keys = append(keys, append([]byte{kind}, data...))
+	}
+
+	return keys, nil
 }
 
 // addrName returns the two parts of the name of an address, or no data if the type
@@ -612,9 +624,9 @@ func (idx *StoreIndex) addrRegions(dbTx database.Tx, addr address.Address,
 	skip, count uint32, reverse bool) ([]database.BlockRegion, uint32,
 	error) {
 
-	kind, data := addrName(addr)
-	if data == nil {
-		return nil, 0, errUnsupportedAddressType
+	keys, err := addrKeys(addr)
+	if err != nil {
+		return nil, 0, err
 	}
 	store, err := idx.current()
 	if err != nil {
@@ -626,8 +638,13 @@ func (idx *StoreIndex) addrRegions(dbTx database.Tx, addr address.Address,
 	}
 	defer snap.Release()
 
-	hash := store.Salt().AddrHash(append([]byte{kind}, data...))
-	txs, skipped, err := snap.AddrTxs(hash, int(skip), int(count), reverse)
+	hashes := make([]indexstore.AddrHash, len(keys))
+	for i, key := range keys {
+		hashes[i] = store.Salt().AddrHash(key)
+	}
+	txs, skipped, err := snap.AddrTxs(
+		hashes[0], int(skip), int(count), reverse, hashes[1:]...,
+	)
 	if err != nil {
 		return nil, 0, err
 	}

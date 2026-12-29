@@ -19,8 +19,9 @@
 //     implied by the place in the file. It leads to a group of up to 16
 //     transactions that are next to each other in a block. The reader computes
 //     their IDs, so a hash that matches by accident is noticed.
-//   - An address is stored as 80 bits of a salted hash, with a compressed list of
-//     the transactions that involve it.
+//   - A script is stored as 80 bits of a salted hash of its name, with a
+//     compressed list of the transactions that involve it. The caller says what
+//     the name is, which is the SHA-256 of the script for btcd.
 //   - A reorganization doesn't delete anything. It lowers the number of blocks of
 //     a run that count. What a run says about later ones is ignored, and gone
 //     with the next merge. That needs neither the blocks that were removed nor

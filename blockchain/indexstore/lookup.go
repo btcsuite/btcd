@@ -173,35 +173,71 @@ func (a *AddrTx) Resolve(fetch Fetch) (Region, []byte, error) {
 // the chain, or from the newest one on. It leaves out the first ones, and also
 // returns how many it has left out, which is fewer than asked for if there aren't
 // as many.
-func (s *Snapshot) AddrTxs(hash AddrHash, skip, count int, reverse bool) (
-	[]AddrTx, int, error) {
+//
+// What involves an address may be listed under several hashes, and then the others
+// are given too. A transaction that is under more than one of them counts once.
+func (s *Snapshot) AddrTxs(hash AddrHash, skip, count int, reverse bool,
+	more ...AddrHash) ([]AddrTx, int, error) {
 
 	type found struct {
 		view
 		list
+
+		// union has the slots if they are those of several lists.
+		union []uint32
 	}
 	var (
-		lists []found
-		total int
+		hashes = append([]AddrHash{hash}, more...)
+		lists  []found
+		total  int
 	)
 	buf := buffers.Get().(*[]byte)
 	defer buffers.Put(buf)
 	err := s.newest(func(v view) (bool, error) {
-		l, err := v.findAddr(hash, *buf)
-		if err != nil || l.count == 0 {
-			return true, err
-		}
-		n := l.count
-		if v.limit < v.groups {
-			n, err = v.countBelow(&l, v.limit*groupSize)
+		f := found{view: v}
+		for _, h := range hashes {
+			l, err := v.findAddr(h, *buf)
 			if err != nil {
 				return false, err
 			}
+			l.visible = l.count
+			if l.count > 0 && v.limit < v.groups {
+				l.visible, err = v.countBelow(
+					&l, v.limit*groupSize,
+				)
+				if err != nil {
+					return false, err
+				}
+			}
+			if l.visible == 0 {
+				continue
+			}
+			if f.visible == 0 {
+				f.list = l
+				continue
+			}
+
+			// More than one has entries here. That is rare, so it
+			// is fine to read all of them.
+			if f.union == nil {
+				slots, err := v.slots(&f.list, 0, f.visible)
+				if err != nil {
+					return false, err
+				}
+				f.union = slices.Clone(slots)
+			}
+			slots, err := v.slots(&l, 0, l.visible)
+			if err != nil {
+				return false, err
+			}
+			f.union = append(f.union, slots...)
+			slices.Sort(f.union)
+			f.union = slices.Compact(f.union)
+			f.visible = len(f.union)
 		}
-		if n > 0 {
-			l.visible = n
-			lists = append(lists, found{v, l})
-			total += n
+		if f.visible > 0 {
+			lists = append(lists, f)
+			total += f.visible
 		}
 
 		// Going backwards, the older ones may not be needed.
@@ -230,9 +266,15 @@ func (s *Snapshot) AddrTxs(hash AddrHash, skip, count int, reverse bool) (
 		if reverse {
 			from = l.visible - left - n
 		}
-		slots, err := l.run.slots(&l.list, from, from+n)
-		if err != nil {
-			return nil, 0, err
+		var slots []uint32
+		if l.union != nil {
+			slots = l.union[from : from+n]
+		} else {
+			var err error
+			slots, err = l.run.slots(&l.list, from, from+n)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		if reverse {
 			slots = slices.Clone(slots)

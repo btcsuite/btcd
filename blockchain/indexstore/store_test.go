@@ -143,7 +143,25 @@ func (m model) check(t *testing.T, rng *rand.Rand, snap *Snapshot) {
 			skip, count = 0, len(want)+1
 		}
 		reverse := rng.IntN(2) == 0
-		txs, skipped, err := snap.AddrTxs(key, skip, count, reverse)
+
+		// Ask for the transactions of another one as well, or of the
+		// same one again.
+		var more []AddrHash
+		if rng.IntN(3) == 0 {
+			other := testAddr(rng.Uint32N(1 << rng.UintN(12)))
+			if rng.IntN(5) == 0 {
+				other = key
+			}
+			more = []AddrHash{other}
+			want = union(want, lists[other])
+			if rng.IntN(2) == 0 {
+				skip = rng.IntN(len(want) + 2)
+				count = rng.IntN(len(want) + 2)
+			}
+		}
+		txs, skipped, err := snap.AddrTxs(
+			key, skip, count, reverse, more...,
+		)
 		if err != nil || skipped != min(skip, len(want)) {
 			t.Fatalf("address %d: skipped %d, want %d of %d: %v", n,
 				skipped, skip, len(want), err)
@@ -166,6 +184,16 @@ func (m model) check(t *testing.T, rng *rand.Rand, snap *Snapshot) {
 			}
 		}
 	}
+}
+
+// union returns the locations that are in either list, in the order of the chain.
+func union(a, b [][3]uint32) [][3]uint32 {
+	all := slices.Concat(a, b)
+	slices.SortFunc(all, func(x, y [3]uint32) int {
+		return slices.Compare(x[:], y[:])
+	})
+
+	return slices.Compact(all)
 }
 
 func testOptions(rng *rand.Rand) Options {

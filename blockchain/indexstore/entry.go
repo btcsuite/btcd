@@ -51,18 +51,19 @@ func compareTx(a, b txEntry) int {
 	return cmp.Compare(a.group, b.group)
 }
 
-// AddrHash is what is stored of an address. See Salt.AddrHash. The high part comes
-// first in the order.
+// AddrHash is what is stored of a script or an address. See Salt.AddrHash. The high
+// part comes first in the order.
 //
-// Nothing else is stored that could tell two addresses with the same hash apart.
-// Among 1.5 billion addresses, there is such a pair with a probability of about
-// one in a million.
+// Nothing else is stored that could tell two with the same hash apart. Among 1.5
+// billion of them, there is such a pair with a probability of about one in a
+// million.
 type AddrHash struct {
 	high uint64
 	low  uint16
 }
 
-// AddrHash returns the hash of an address, which may be named by any bytes.
+// AddrHash returns the hash under which transactions are listed. The name can be
+// any bytes that stand for what they have in common, like the hash of a script.
 func (s *Salt) AddrHash(name []byte) AddrHash {
 	sum := siphash.Sum128(name, (*[16]byte)(s))
 

@@ -230,8 +230,8 @@ func (c *checker) script(script []byte, height int32, off uint32,
 	fetch indexstore.Fetch) error {
 
 	var hashes []indexstore.AddrHash
-	addrNames(script, c.params, func(name []byte) {
-		hashes = append(hashes, c.store.Salt().AddrHash(name))
+	scriptKeys(script, c.params, func(key []byte) {
+		hashes = append(hashes, c.store.Salt().AddrHash(key))
 	})
 	for _, hash := range hashes {
 		start := time.Now()
