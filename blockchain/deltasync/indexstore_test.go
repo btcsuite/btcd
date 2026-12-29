@@ -21,8 +21,9 @@ import (
 
 // withIndexes opens the chain with an index manager.
 func (n *node) withIndexes(t *testing.T, manager blockchain.IndexManager) {
+	params := ownDeployments(chaincfg.RegressionNetParams)
 	chain, err := blockchain.New(&blockchain.Config{
-		DB: n.db, ChainParams: &chaincfg.RegressionNetParams,
+		DB: n.db, ChainParams: &params,
 		TimeSource:   blockchain.NewMedianTime(),
 		SigCache:     txscript.NewSigCache(1000),
 		IndexManager: manager,
@@ -101,6 +102,7 @@ func requireSameIndexes(t *testing.T, want, got *indexed, branches ...*branch) {
 // same as the indexes in the database, also after a crash, and that the store follows
 // the chain when either of them was used without the other.
 func TestHandoffIndexStore(t *testing.T) {
+	t.Parallel()
 	const tip, many = 300, 1 << 30
 	rng := rand.New(rand.NewPCG(11, 12))
 	main := (&branch{rng: rng, addrs: true}).mine(tip)
@@ -210,6 +212,7 @@ func TestHandoffIndexStore(t *testing.T) {
 // blocks of the right one. That is what is left if a sync to that chain was cut short,
 // and so was one to this chain, before the normal sync did the rest.
 func TestIndexStoreMixed(t *testing.T) {
+	t.Parallel()
 	const tip, wrong = 90, 50
 	rng := rand.New(rand.NewPCG(13, 14))
 	main := (&branch{rng: rng}).mine(tip)
