@@ -545,6 +545,11 @@ func (c *Config) share(size int64) int64 {
 // blocks of 1.6 MB, 24 peers could use it to download at 5 Gbit/s.
 const maxBlockBuffer = 2 << 30
 
+// maxArrivedBlocks bounds the part of the block buffer that blocks which wait
+// for their checks take up. The rest of the buffer is for blocks that were
+// requested, which take no memory yet.
+const maxArrivedBlocks = 1 << 30
+
 // blockBuffer returns the memory for blocks. Unlike the other buffers, it grows with
 // the memory of the machine, because it limits the speed of the download: every peer
 // needs some blocks in flight all the time.
@@ -740,6 +745,7 @@ func newDownload(opts *Config, chain *headerChain,
 
 	cfg := blockfetch.DefaultConfig()
 	cfg.MaxBytes = opts.blockBuffer()
+	cfg.MaxArrived = maxArrivedBlocks
 	if len(opts.Connect) == 0 {
 		cfg.Crowd, cfg.MaxCrowd = opts.Peers, opts.MaxPeers
 	}
