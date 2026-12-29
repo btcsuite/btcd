@@ -299,47 +299,43 @@ func WithRandomKey() *GCSBuilder {
 // as well as the data pushes within all the outputs created within a block.
 func BuildBasicFilter(block *wire.MsgBlock, prevOutScripts [][]byte) (*gcs.Filter, error) {
 	blockHash := block.BlockHash()
-	b := WithKeyHash(&blockHash)
-
-	// If the filter had an issue with the specified key, then we force it
-	// to bubble up here by calling the Key() function.
-	_, err := b.Key()
-	if err != nil {
-		return nil, err
-	}
-
-	// In order to build a basic filter, we'll range over the entire block,
-	// adding each whole script itself.
+	var outputs [][]byte
 	for _, tx := range block.Transactions {
-		// For each output in a transaction, we'll add each of the
-		// individual data pushes within the script.
 		for _, txOut := range tx.TxOut {
-			if len(txOut.PkScript) == 0 {
-				continue
-			}
-
-			// In order to allow the filters to later be committed
-			// to within an OP_RETURN output, we ignore all
-			// OP_RETURNs to avoid a circular dependency.
-			if txOut.PkScript[0] == txscript.OP_RETURN {
-				continue
-			}
-
-			b.AddEntry(txOut.PkScript)
+			outputs = append(outputs, txOut.PkScript)
 		}
 	}
 
-	// In the second pass, we'll also add all the prevOutScripts
-	// individually as elements.
-	for _, prevScript := range prevOutScripts {
-		if len(prevScript) == 0 {
+	return BuildBasicFilterFromScripts(&blockHash, outputs, prevOutScripts)
+}
+
+// BuildBasicFilterFromScripts is like BuildBasicFilter, for a block with the given
+// hash and output scripts.
+func BuildBasicFilterFromScripts(blockHash *chainhash.Hash, outputScripts,
+	prevOutScripts [][]byte) (*gcs.Filter, error) {
+
+	items := make([][]byte, 0, len(outputScripts)+len(prevOutScripts))
+	for _, script := range outputScripts {
+		// In order to allow the filters to later be committed to within
+		// an OP_RETURN output, we ignore all OP_RETURNs to avoid a
+		// circular dependency.
+		if len(script) == 0 || script[0] == txscript.OP_RETURN {
 			continue
 		}
 
-		b.AddEntry(prevScript)
+		items = append(items, script)
+	}
+	for _, script := range prevOutScripts {
+		if len(script) == 0 {
+			continue
+		}
+
+		items = append(items, script)
 	}
 
-	return b.Build()
+	return gcs.BuildUniqueGCSFilter(
+		DefaultP, DefaultM, DeriveKey(blockHash), items,
+	)
 }
 
 // GetFilterHash returns the double-SHA256 of the filter.
