@@ -1,0 +1,57 @@
+package ffldb
+
+import (
+ "bytes"
+ "testing"
+
+ "github.com/btcsuite/btcd/database"
+ "github.com/stretchr/testify/require"
+)
+
+// TestSnapshotFlushOverlap schedules the production disk/root capture against an actual flush.
+func TestSnapshotFlushOverlap(t *testing.T){
+ for _,test:=range []struct{name,before,after string}{{"addition","","new"},{"update","old","new"},{"deletion","old",""}}{
+  t.Run(test.name,func(t *testing.T){
+   d:=snapshotTestDB(t)
+   key:=[]byte("key")
+   if test.before!="" {require.NoError(t,d.Update(func(tx database.Tx)error{return tx.Metadata().Put(key,[]byte(test.before))}))}
+   flushSnapshotTestDB(t,d)
+   require.NoError(t,d.Update(func(tx database.Tx)error{
+    if test.after=="" {return tx.Metadata().Delete(key)}
+    return tx.Metadata().Put(key,[]byte(test.after))
+   }))
+   diskReady,resumeRead:=make(chan struct{}),make(chan struct{})
+   clearReady,resumeClear:=make(chan struct{}),make(chan struct{})
+   testAfterSnapshot=func(){close(diskReady);<-resumeRead}
+   testBeforeClear=func(){close(clearReady);<-resumeClear}
+   type result struct{value []byte;err error}
+   readDone:=make(chan result,1)
+   go func(){var found []byte;err:=d.View(func(tx database.Tx)error{found=append([]byte(nil),tx.Metadata().Get(key)...);return nil});readDone<-result{found,err}}()
+   <-diskReady
+   flushDone:=make(chan error,1)
+   go func(){d.writeLock.Lock();err:=d.cache.flush();d.writeLock.Unlock();flushDone<-err}()
+   <-clearReady
+   available:=d.cache.cacheLock.TryLock()
+   var got result
+   var flushErr error
+   if available {
+    d.cache.cacheLock.Unlock()
+    close(resumeClear)
+    flushErr=<-flushDone
+    close(resumeRead)
+    got=<-readDone
+   } else {
+    close(resumeRead)
+    got=<-readDone
+    close(resumeClear)
+    flushErr=<-flushDone
+   }
+   testAfterSnapshot=nil
+   testBeforeClear=nil
+   require.NoError(t,got.err)
+   require.NoError(t,flushErr)
+   t.Logf("clear_blocked_by_snapshot=%t before=%q committed=%q observed=%q",!available,test.before,test.after,got.value)
+   if !bytes.Equal(got.value,[]byte(test.after)) {t.Fatalf("snapshot contains wrong committed generation: got %q want %q",got.value,test.after)}
+  })
+ }
+}

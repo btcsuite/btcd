@@ -289,12 +289,9 @@ func runFakePeerBatch(
 	return nil
 }
 
-// TestSyncManagerRaceCorruption stresses a single simnet node
-// with many inbound connections that complete the version/verack
-// handshake then disconnect. It then proves corruption: connect a
-// fresh node that generates blocks; if the stressed node does not
-// sync, it was stuck with a dead sync peer (the sync manager still
-// has a dead peer as sync peer, so it ignores the new live one).
+// TestSyncManagerRaceCorruption stresses a single simnet node with many inbound
+// connections that complete the version/verack handshake then disconnect. It
+// verifies that the stressed node can receive blocks from a fresh live peer.
 func TestSyncManagerRaceCorruption(t *testing.T) {
 	// This test deliberately opens more concurrent peers than the default
 	// inbound limit. Raise the harness limit so admission does not dilute the
@@ -323,16 +320,43 @@ func TestSyncManagerRaceCorruption(t *testing.T) {
 		iter += syncRaceConcurrency
 	}
 
-	// Prove corruption: connect a live node and generate blocks. If
-	// the stressed node was corrupted (dead sync peer, 0 connected
-	// peers), it will not sync from the new one.
+	// Connect a live node and verify that the stressed node receives its blocks.
 	newHarness, err := rpctest.New(&chaincfg.SimNetParams, nil, nil, "")
 	require.NoError(t, err)
 	require.NoError(t, newHarness.SetUp(true, 0))
 	defer func() { _ = newHarness.TearDown() }()
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		for name, harness := range map[string]*rpctest.Harness{
+			"stressed":  stressedHarness,
+			"generator": newHarness,
+		} {
+			hash, height, blockErr := harness.Client.GetBestBlock()
+			peers, peerErr := harness.Client.GetPeerInfo()
+			chain, chainErr := harness.Client.GetBlockChainInfo()
+			t.Logf("%s: best=%v height=%d blockErr=%v "+
+				"peers=%+v peerErr=%v chain=%+v chainErr=%v",
+				name, hash, height, blockErr, peers, peerErr,
+				chain, chainErr)
+		}
+	}()
 
 	require.NoError(t, rpctest.ConnectNode(stressedHarness, newHarness),
 		"stressed node must connect to the new node")
+
+	// ConnectNode waits for registration only on the stressed node. Wait for
+	// the generator to register its inbound peer before mining, so its initial
+	// block announcements have a registered recipient.
+	require.NoError(t, waitForConnectionCount(
+		newHarness.Client.GetConnectionCountAsync, 1,
+	))
+	for _, harness := range []*rpctest.Harness{stressedHarness, newHarness} {
+		peers, err := harness.Client.GetPeerInfo()
+		require.NoError(t, err)
+		require.Len(t, peers, 1)
+	}
 
 	_, heightBefore, err := stressedHarness.Client.GetBestBlock()
 	require.NoError(t, err)
@@ -347,9 +371,8 @@ func TestSyncManagerRaceCorruption(t *testing.T) {
 
 	expected := heightBefore + int32(syncRaceProofBlocks)
 	require.GreaterOrEqualf(t, heightAfter, expected,
-		"sync manager corruption after %d fake "+
-			"peer cycles: node stuck with dead "+
-			"sync peer (height %d -> %d)",
+		"block propagation failed after %d fake "+
+			"peer cycles (height %d -> %d)",
 		done, heightBefore, heightAfter)
 
 	t.Logf("completed %d fake peer cycles; "+
@@ -469,6 +492,12 @@ func TestPreVerackDisconnect(t *testing.T) {
 	defer func() { _ = helper.TearDown() }()
 
 	require.NoError(t, rpctest.ConnectNode(harness, helper))
+
+	// ConnectNode waits for registration only on the dialing node. Wait for
+	// the helper too, so its block announcements have a recipient.
+	require.NoError(t, waitForConnectionCount(
+		helper.Client.GetConnectionCountAsync, 1,
+	))
 
 	_, heightBefore, err := harness.Client.GetBestBlock()
 	require.NoError(t, err)
