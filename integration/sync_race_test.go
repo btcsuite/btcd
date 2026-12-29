@@ -493,6 +493,12 @@ func TestPreVerackDisconnect(t *testing.T) {
 
 	require.NoError(t, rpctest.ConnectNode(harness, helper))
 
+	// ConnectNode waits for registration only on the dialing node. Wait for
+	// the helper too, so its block announcements have a recipient.
+	require.NoError(t, waitForConnectionCount(
+		helper.Client.GetConnectionCountAsync, 1,
+	))
+
 	_, heightBefore, err := harness.Client.GetBestBlock()
 	require.NoError(t, err)
 
