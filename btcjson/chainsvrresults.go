@@ -606,7 +606,7 @@ func (v *Vin) MarshalJSON() ([]byte, error) {
 		coinbaseStruct := struct {
 			Coinbase string   `json:"coinbase"`
 			Sequence uint32   `json:"sequence"`
-			Witness  []string `json:"witness,omitempty"`
+			Witness  []string `json:"txinwitness,omitempty"`
 		}{
 			Coinbase: v.Coinbase,
 			Sequence: v.Sequence,
