@@ -1,0 +1,14 @@
+Main pass
+Chained pass
+Ends pass
+Canary_LogsFirst Accepts
+Canary_StoreFirst Kept
+Canary_NoLogSync Kept
+Canary_NoStoreSync Kept
+Canary_NoManifestSync Kept
+Canary_DropDeltas Kept
+Canary_DropLogs Kept
+Canary_Partial Kept
+Prune pass
+Canary_PruneFirst Kept
+Canary_PruneUnjoined Kept
