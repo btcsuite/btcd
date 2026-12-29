@@ -54,7 +54,7 @@ func TestCommitFailure(t *testing.T) {
 	disk := &brokenStorage{Storage: files}
 	ldb, err := leveldb.Open(disk, nil)
 	require.NoError(t, err)
-	cache := newDbCache(ldb, nil, defaultCacheSize, defaultFlushSecs)
+	cache := newDbCache(ldb, nil, nil, defaultCacheSize, defaultFlushSecs)
 	put := func(key string) error {
 		return cache.updateDB(func(tx *leveldb.Transaction) error {
 			return tx.Put([]byte(key), []byte("value"), nil)

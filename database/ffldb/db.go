@@ -74,6 +74,10 @@ var (
 	// writeLocKeyName is the key used to store the current write file
 	// location.
 	writeLocKeyName = []byte("ffldb-writeloc")
+
+	// dataWriteLocKeyName is the key for the location in the files with the
+	// values of PutInFile. There is none before the first value.
+	dataWriteLocKeyName = []byte("ffldb-datawriteloc")
 )
 
 // Common error strings.
@@ -970,6 +974,14 @@ type transaction struct {
 	// are marked as files to be deleted during pruning.
 	pendingDelFileNums []uint32
 
+	// pendingData has the values of PutInFile by the full keys of their rows,
+	// which get the locations on commit. pendingDataKeys has these keys in the
+	// order in which the values came. pendingDelData has the numbers of the
+	// files with such values to delete.
+	pendingData     map[string][]byte
+	pendingDataKeys []string
+	pendingDelData  []uint32
+
 	// Keys that need to be stored or deleted on commit.
 	pendingKeys   *treap.Mutable
 	pendingRemove *treap.Mutable
@@ -1599,6 +1611,7 @@ func (tx *transaction) close() {
 
 	// Clear pending file deletions.
 	tx.pendingDelFileNums = nil
+	tx.pendingData, tx.pendingDataKeys, tx.pendingDelData = nil, nil, nil
 
 	// Clear pending keys that would have been written or deleted on commit.
 	tx.pendingKeys = nil
@@ -1635,12 +1648,14 @@ func (tx *transaction) writePendingAndCommit() error {
 	oldBlkFileNum := wc.curFileNum
 	oldBlkOffset := wc.curOffset
 	wc.RUnlock()
+	dataFileNum, dataOffset := tx.db.data.position()
 
 	// rollback is a closure that is used to rollback all writes to the
 	// block files.
 	rollback := func() {
 		// Rollback any modifications made to the block files if needed.
 		tx.db.store.handleRollback(oldBlkFileNum, oldBlkOffset)
+		tx.db.data.handleRollback(dataFileNum, dataOffset)
 	}
 
 	// Loop through all of the pending blocks to store and write them.
@@ -1670,13 +1685,17 @@ func (tx *transaction) writePendingAndCommit() error {
 		rollback()
 		return convertErr("failed to store write cursor", err)
 	}
+	if err := tx.writePendingData(); err != nil {
+		rollback()
+		return err
+	}
 
 	// Atomically update the database cache.  The cache automatically
 	// handles flushing to the underlying persistent storage database.
 	if err := tx.db.cache.commitTx(tx); err != nil {
 		return err
 	}
-	if len(tx.pendingDelFileNums) == 0 {
+	if len(tx.pendingDelFileNums) == 0 && len(tx.pendingDelData) == 0 {
 		return nil
 	}
 
@@ -1691,6 +1710,14 @@ func (tx *transaction) writePendingAndCommit() error {
 			// The transaction can't be undone any more. The next
 			// prune starts with this file again.
 			log.Errorf("Unable to delete pruned block file %d: %v",
+				fileNum, err)
+			break
+		}
+	}
+	for _, fileNum := range tx.pendingDelData {
+		err := tx.db.data.closeAndDeleteFile(fileNum)
+		if err != nil {
+			log.Errorf("Unable to delete pruned data file %d: %v",
 				fileNum, err)
 			break
 		}
@@ -1897,6 +1924,7 @@ type db struct {
 	closeLock sync.RWMutex // Make database close block while txns active.
 	closed    bool         // Is the database closed?
 	store     *blockStore  // Handles read/writing blocks to flat files.
+	data      *blockStore  // The same for the values of PutInFile.
 	cache     *dbCache     // Cache layer which wraps underlying leveldb DB.
 }
 
@@ -2092,17 +2120,19 @@ func (db *db) Close() error {
 	closeErr := db.cache.Close()
 
 	// Close any open flat files that house the blocks.
-	wc := db.store.writeCursor
-	if wc.curFile.file != nil {
-		_ = wc.curFile.file.Close()
-		wc.curFile.file = nil
+	for _, store := range []*blockStore{db.store, db.data} {
+		wc := store.writeCursor
+		if wc.curFile.file != nil {
+			_ = wc.curFile.file.Close()
+			wc.curFile.file = nil
+		}
+		for _, blockFile := range store.openBlockFiles {
+			_ = blockFile.file.Close()
+		}
+		store.openBlockFiles = nil
+		store.openBlocksLRU.Init()
+		store.fileNumToLRUElem = nil
 	}
-	for _, blockFile := range db.store.openBlockFiles {
-		_ = blockFile.file.Close()
-	}
-	db.store.openBlockFiles = nil
-	db.store.openBlocksLRU.Init()
-	db.store.fileNumToLRUElem = nil
 
 	return closeErr
 }
@@ -2239,8 +2269,13 @@ func openDB(dbPath string, network wire.BitcoinNet, create bool) (database.DB, e
 	if err != nil {
 		return nil, convertErr(err.Error(), err)
 	}
-	cache := newDbCache(ldb, store, defaultCacheSize, defaultFlushSecs)
-	pdb := &db{store: store, cache: cache}
+	data, err := newFlatStore(dbPath, network, dataFileExtension,
+		maxDataFileSize)
+	if err != nil {
+		return nil, convertErr(err.Error(), err)
+	}
+	cache := newDbCache(ldb, store, data, defaultCacheSize, defaultFlushSecs)
+	pdb := &db{store: store, data: data, cache: cache}
 
 	// Perform any reconciliation needed between the block and metadata as
 	// well as database initialization, if needed.

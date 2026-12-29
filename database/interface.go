@@ -506,6 +506,29 @@ type BulkLoader interface {
 	BulkLoad(path [][]byte, rows iter.Seq2[[]byte, []byte]) error
 }
 
+// FileValues is implemented by the transactions of databases that can keep large
+// values in flat files, which are only appended to. The bucket then only has their
+// locations. So each value is written about once, while a database that keeps its keys
+// in order may have to write it many times.
+//
+// A bucket with such values should have no others. Bucket.Delete deletes them, but their
+// space is only freed by PruneFiles. Everything is as durable as the rest of the
+// transaction.
+type FileValues interface {
+	// PutInFile stores a value like Bucket.Put. The bucket must be one of the
+	// transaction, and the value must not change until the transaction ends.
+	PutInFile(b Bucket, key, value []byte) error
+
+	// GetFromFile returns a value that PutInFile has stored, or nil if there is
+	// none.  A value that has changed on disk is an ErrCorruption.
+	GetFromFile(b Bucket, key []byte) ([]byte, error)
+
+	// PruneFiles deletes the oldest files, up to the first one with a value that
+	// is still there, when the transaction commits. All buckets with values from
+	// PutInFile must be given.
+	PruneFiles(buckets ...Bucket) error
+}
+
 // Flusher is implemented by databases that keep committed transactions in memory
 // for a while.
 type Flusher interface {

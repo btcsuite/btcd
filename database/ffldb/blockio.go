@@ -8,6 +8,7 @@
 package ffldb
 
 import (
+	"cmp"
 	"container/list"
 	"encoding/binary"
 	"errors"
@@ -22,7 +23,6 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -41,7 +41,15 @@ const (
 	// 512MiB each for a total of ~476.84PiB (roughly 7.4 times the current
 	// theoretical max), so there is room for the max block size to grow in
 	// the future.
-	blockFilenameTemplate = "%09d" + blockFileExtension
+	filenameTemplate = "%09d%s"
+
+	// dataFileExtension is the extension of the flat files with the values of
+	// PutInFile.
+	dataFileExtension = ".fdd"
+
+	// maxDataFileSize is the maximum size of these files. They are smaller than
+	// block files, so that pruning doesn't have to keep much more than needed.
+	maxDataFileSize uint32 = 128 * 1024 * 1024
 
 	// maxOpenFiles is the max number of open files to maintain in the
 	// open blocks cache.  Note that this does not include the current
@@ -65,6 +73,10 @@ const (
 	//  [4:8]  File offset (4 bytes)
 	//  [8:12] Block length (4 bytes)
 	blockLocSize = 12
+
+	// syncAheadSize is how many bytes are written to a flat file before a
+	// sync of it starts in the background.
+	syncAheadSize = 64 * 1024 * 1024 // 64 MiB
 )
 
 var (
@@ -119,6 +131,9 @@ type blockStore struct {
 
 	// basePath is the base path used for the flat block files and metadata.
 	basePath string
+
+	// extension is the one of the names of the files.
+	extension string
 
 	// maxBlockFileSize is the maximum size for each file used to store
 	// blocks.  It is defined on the store so the whitebox tests can
@@ -177,6 +192,23 @@ type blockStore struct {
 	// new blocks are written to.
 	writeCursor *writeCursor
 
+	// A sync has to wait until everything is on disk that was written since
+	// the last one.  With whole files of blocks that takes a large part of a
+	// second, in which nothing else can be written.  So another sync starts in
+	// the background after every syncAhead bytes, and leaves little to do for
+	// syncBlocks, which stays the only one that gives any guarantee.
+	//
+	// ahead receives the result of the one that is running for the current
+	// file, or is nil.  aheadErr is a failure that syncBlocks has not returned
+	// yet, since the system may report it only once.  unsynced is the number
+	// of bytes that were written since the last start.
+	//
+	// These fields are only used with the write lock of the database held.
+	syncAhead uint32
+	unsynced  uint32
+	ahead     chan error
+	aheadErr  error
+
 	// These functions are set to openFile, openWriteFile, and deleteFile by
 	// default, but are exposed here to allow the whitebox tests to replace
 	// them when working with mock files.
@@ -228,7 +260,12 @@ func serializeBlockLoc(loc blockLocation) []byte {
 
 // blockFilePath returns the file path for the provided block file number.
 func blockFilePath(dbPath string, fileNum uint32) string {
-	fileName := fmt.Sprintf(blockFilenameTemplate, fileNum)
+	return flatFilePath(dbPath, blockFileExtension, fileNum)
+}
+
+// flatFilePath returns the path of the flat file with a number.
+func flatFilePath(dbPath, extension string, fileNum uint32) string {
+	fileName := fmt.Sprintf(filenameTemplate, fileNum, extension)
 	return filepath.Join(dbPath, fileName)
 }
 
@@ -241,7 +278,7 @@ func (s *blockStore) openWriteFile(fileNum uint32) (filer, error) {
 	// The current block file needs to be read-write so it is possible to
 	// append to it.  Also, it shouldn't be part of the least recently used
 	// file.
-	filePath := blockFilePath(s.basePath, fileNum)
+	filePath := flatFilePath(s.basePath, s.extension, fileNum)
 	file, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE, 0666)
 	if err != nil {
 		str := fmt.Sprintf("failed to open file %q: %v", filePath, err)
@@ -260,7 +297,7 @@ func (s *blockStore) openWriteFile(fileNum uint32) (filer, error) {
 // for WRITES.
 func (s *blockStore) openFile(fileNum uint32) (*lockableFile, error) {
 	// Open the appropriate file as read-only.
-	filePath := blockFilePath(s.basePath, fileNum)
+	filePath := flatFilePath(s.basePath, s.extension, fileNum)
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, makeDbErr(database.ErrDriverSpecific, err.Error(),
@@ -335,7 +372,7 @@ func (s *blockStore) closeAndDeleteFile(fileNum uint32) error {
 // must already be closed and it is the responsibility of the caller to do any
 // other state cleanup necessary.
 func (s *blockStore) deleteFile(fileNum uint32) error {
-	filePath := blockFilePath(s.basePath, fileNum)
+	filePath := flatFilePath(s.basePath, s.extension, fileNum)
 	blockFile := s.openBlockFiles[fileNum]
 	if blockFile != nil {
 		err := fmt.Errorf("attempted to delete open file at %v", filePath)
@@ -545,10 +582,44 @@ func (s *blockStore) writeBlock(rawBlock []byte) (blockLocation, error) {
 		fileOffset:   origOffset,
 		blockLen:     fullLen,
 	}
+	s.unsynced += fullLen
+	s.startSyncAhead(wc.curFile.file)
+
 	return loc, nil
 }
 
+// startSyncAhead starts a sync of the current file in the background, if enough
+// was written and none is running.
+func (s *blockStore) startSyncAhead(file filer) {
+	if s.syncAhead == 0 || s.unsynced < s.syncAhead {
+		return
+	}
+	if s.ahead != nil {
+		select {
+		case err := <-s.ahead:
+			s.ahead = nil
+			s.aheadErr = cmp.Or(s.aheadErr, err)
+		default:
+			return
+		}
+	}
+	s.unsynced = 0
+	done := make(chan error, 1)
+	s.ahead = done
+	go func() { done <- file.Sync() }()
+}
+
+// waitSyncAhead waits for the sync in the background.  The current file must not be
+// closed, truncated or deleted before that.
+func (s *blockStore) waitSyncAhead() {
+	if s.ahead != nil {
+		s.aheadErr = cmp.Or(s.aheadErr, <-s.ahead)
+		s.ahead = nil
+	}
+}
+
 // readBlock reads the specified block record and returns the serialized block.
+// The hash, or the key of another value, is only for error messages.
 // It ensures the integrity of the block data by checking that the serialized
 // network matches the current network associated with the block store and
 // comparing the calculated checksum against the one stored in the flat file.
@@ -561,7 +632,7 @@ func (s *blockStore) writeBlock(rawBlock []byte) (blockLocation, error) {
 // read from the file.
 //
 // Format: <network><block length><serialized block><checksum>
-func (s *blockStore) readBlock(hash *chainhash.Hash, loc blockLocation) ([]byte, error) {
+func (s *blockStore) readBlock(hash fmt.Stringer, loc blockLocation) ([]byte, error) {
 	// Get the referenced block file handle opening the file as needed.  The
 	// function also handles closing files as needed to avoid going over the
 	// max allowed open files.
@@ -663,8 +734,12 @@ func (s *blockStore) syncBlocks() error {
 		return nil
 	}
 
-	// Sync the file to disk.
-	if err := wc.curFile.file.Sync(); err != nil {
+	// Sync the file to disk.  The one in the background may have started before
+	// the last writes, but it may also have been the one to see a failure.
+	s.waitSyncAhead()
+	err := cmp.Or(s.aheadErr, wc.curFile.file.Sync())
+	s.aheadErr, s.unsynced = nil, 0
+	if err != nil {
 		if errors.Is(err, syscall.ENOSPC) {
 			log.Errorf("%v. Cannot save any more blocks "+
 				"due to the disk being full "+
@@ -714,6 +789,8 @@ func (s *blockStore) handleRollback(oldBlockFileNum, oldBlockOffset uint32) {
 	if wc.curFileNum == oldBlockFileNum && wc.curOffset == oldBlockOffset {
 		return
 	}
+
+	s.waitSyncAhead()
 
 	// Regardless of any failures that happen below, reposition the write
 	// cursor to the old block file and offset.
@@ -780,9 +857,14 @@ func (s *blockStore) handleRollback(oldBlockFileNum, oldBlockOffset uint32) {
 // also stored in the metadata.  Thus, it is used to detect unexpected shutdowns
 // in the middle of writes so the block files can be reconciled.
 func scanBlockFiles(dbPath string) (int, int, uint32, error) {
+	return scanFlatFiles(dbPath, blockFileExtension)
+}
+
+// scanFlatFiles is scanBlockFiles for the files with an extension.
+func scanFlatFiles(dbPath, extension string) (int, int, uint32, error) {
 	firstFile, lastFile, lastFileLen, err := int(-1), int(-1), uint32(0), error(nil)
 
-	files, err := filepath.Glob(filepath.Join(dbPath, "*"+blockFileExtension))
+	files, err := filepath.Glob(filepath.Join(dbPath, "*"+extension))
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -794,17 +876,17 @@ func scanBlockFiles(dbPath string) (int, int, uint32, error) {
 	}
 
 	// Grab the first and last file's number.
-	firstFile, err = strconv.Atoi(strings.TrimSuffix(filepath.Base(files[0]), blockFileExtension))
+	firstFile, err = strconv.Atoi(strings.TrimSuffix(filepath.Base(files[0]), extension))
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("scanBlockFiles error: %v", err)
 	}
-	lastFile, err = strconv.Atoi(strings.TrimSuffix(filepath.Base(files[len(files)-1]), blockFileExtension))
+	lastFile, err = strconv.Atoi(strings.TrimSuffix(filepath.Base(files[len(files)-1]), extension))
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("scanBlockFiles error: %v", err)
 	}
 
 	// Get the last file's length.
-	filePath := blockFilePath(dbPath, uint32(lastFile))
+	filePath := flatFilePath(dbPath, extension, uint32(lastFile))
 	st, err := os.Stat(filePath)
 	if err != nil {
 		return 0, 0, 0, err
@@ -819,10 +901,19 @@ func scanBlockFiles(dbPath string) (int, int, uint32, error) {
 // newBlockStore returns a new block store with the current block file number
 // and offset set and all fields initialized.
 func newBlockStore(basePath string, network wire.BitcoinNet) (*blockStore, error) {
+	return newFlatStore(basePath, network, blockFileExtension,
+		maxBlockFileSize)
+}
+
+// newFlatStore returns a store like newBlockStore for files with another extension
+// and size.
+func newFlatStore(basePath string, network wire.BitcoinNet, extension string,
+	maxFileSize uint32) (*blockStore, error) {
+
 	// Look for the end of the latest block to file to determine what the
 	// write cursor position is from the viewpoint of the block files on
 	// disk.
-	_, fileNum, fileOff, err := scanBlockFiles(basePath)
+	_, fileNum, fileOff, err := scanFlatFiles(basePath, extension)
 	if err != nil {
 		return nil, err
 	}
@@ -834,7 +925,9 @@ func newBlockStore(basePath string, network wire.BitcoinNet) (*blockStore, error
 	store := &blockStore{
 		network:          network,
 		basePath:         basePath,
-		maxBlockFileSize: maxBlockFileSize,
+		extension:        extension,
+		maxBlockFileSize: maxFileSize,
+		syncAhead:        syncAheadSize,
 		openBlockFiles:   make(map[uint32]*lockableFile),
 		openBlocksLRU:    list.New(),
 		fileNumToLRUElem: make(map[uint32]*list.Element),

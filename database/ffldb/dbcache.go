@@ -367,6 +367,9 @@ type dbCache struct {
 	// store is used to sync blocks to flat files.
 	store *blockStore
 
+	// data is the same for the values of PutInFile.
+	data *blockStore
+
 	// The following fields are related to flushing the cache to persistent
 	// storage.  Note that all flushing is performed in an opportunistic
 	// fashion.  This means that it is only flushed during a transaction or
@@ -525,6 +528,9 @@ func (c *dbCache) flush() error {
 	// metadata contains information about a block which actually hasn't
 	// been written yet in unexpected shutdown scenarios.
 	if err := c.store.syncBlocks(); err != nil {
+		return err
+	}
+	if err := c.data.syncBlocks(); err != nil {
 		return err
 	}
 
@@ -701,10 +707,11 @@ func (c *dbCache) Close() error {
 // leveldb instance.  The cache will be flushed to leveldb when the max size
 // exceeds the provided value or it has been longer than the provided interval
 // since the last flush.
-func newDbCache(ldb *leveldb.DB, store *blockStore, maxSize uint64, flushIntervalSecs uint32) *dbCache {
+func newDbCache(ldb *leveldb.DB, store, data *blockStore, maxSize uint64, flushIntervalSecs uint32) *dbCache {
 	return &dbCache{
 		ldb:           ldb,
 		store:         store,
+		data:          data,
 		maxSize:       maxSize,
 		flushInterval: time.Second * time.Duration(flushIntervalSecs),
 		lastFlush:     time.Now(),
