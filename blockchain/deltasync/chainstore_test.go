@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -258,7 +259,8 @@ func openNode(t *testing.T, path string) *node {
 func openNodeWith(t *testing.T, path string, resume bool) *node {
 	params := chaincfg.RegressionNetParams
 	db, err := database.Open("ffldb", path, params.Net)
-	if err != nil {
+	var dbErr database.Error
+	if errors.As(err, &dbErr) && dbErr.ErrorCode == database.ErrDbDoesNotExist {
 		db, err = database.Create("ffldb", path, params.Net)
 	}
 	require.NoError(t, err)
@@ -267,6 +269,51 @@ func openNodeWith(t *testing.T, path string, resume bool) *node {
 	n.load(t, db)
 
 	return n
+}
+
+// copyDatabase copies the directory of a database that may be open. The database
+// writes and removes files in the background, and a copy made meanwhile can lack
+// a table that another of its files already lists, so it is copied again until
+// nothing changed under it.
+func copyDatabase(t *testing.T, to, from string) {
+	t.Helper()
+	list := func() (string, error) {
+		var b strings.Builder
+		err := filepath.WalkDir(from, func(path string, d fs.DirEntry,
+			err error) error {
+
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(&b, path, info.Size(), info.ModTime())
+
+			return nil
+		})
+
+		return b.String(), err
+	}
+	require.Eventually(t, func() bool {
+		require.NoError(t, os.RemoveAll(to))
+		before, err := list()
+		if err == nil {
+			err = os.CopyFS(to, os.DirFS(from))
+		}
+		var after string
+		if err == nil {
+			after, err = list()
+		}
+		if err != nil {
+			// A file was removed while it was looked at.
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			return false
+		}
+
+		return before == after
+	}, time.Minute, time.Millisecond)
 }
 
 // load opens the chain through a wrapper of the database.
@@ -1190,7 +1237,7 @@ func TestHandoffPruneCrash(t *testing.T) {
 	ffldb.TstRunWithMaxBlockFileSize(n.db, fileSize, func() {
 		require.NoError(t, n.loadPruned(n.db, 2*fileSize))
 		n.process(t, main.blocks[:440])
-		require.NoError(t, os.CopyFS(copied, os.DirFS(n.path)))
+		copyDatabase(t, copied, n.path)
 	})
 
 	crashed := openNode(t, copied)

@@ -7,11 +7,9 @@ package deltasync
 import (
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -33,11 +31,7 @@ func openSpending(t *testing.T, path string, files bool) *node {
 // in memory.
 func (n *node) kill(t *testing.T, files bool) *node {
 	path := filepath.Join(t.TempDir(), "db")
-	require.Eventually(t, func() bool {
-		// Leveldb may delete a table while it is copied.
-		require.NoError(t, os.RemoveAll(path))
-		return os.CopyFS(path, os.DirFS(n.path)) == nil
-	}, time.Minute, time.Millisecond)
+	copyDatabase(t, path, n.path)
 	require.NoError(t, n.db.Close())
 
 	return openSpending(t, path, files)
