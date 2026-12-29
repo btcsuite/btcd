@@ -6,6 +6,7 @@ package indexers
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -85,6 +86,9 @@ var _ Indexer = (*CfIndex)(nil)
 
 // Ensure the CfIndex type implements the NeedsInputser interface.
 var _ NeedsInputser = (*CfIndex)(nil)
+
+// Ensure the CfIndex type implements the blockchain.HandoffIndex interface.
+var _ blockchain.HandoffIndex = (*CfIndex)(nil)
 
 // NeedsInputs signals that the index requires the referenced inputs in order
 // to properly create the index.
@@ -212,17 +216,147 @@ func storeFilter(dbTx database.Tx, block *btcutil.Block, f *gcs.Filter,
 func (idx *CfIndex) ConnectBlock(dbTx database.Tx, block *btcutil.Block,
 	stxos []blockchain.SpentTxOut) error {
 
-	prevScripts := make([][]byte, len(stxos))
-	for i, stxo := range stxos {
-		prevScripts[i] = stxo.PkScript
-	}
-
-	f, err := builder.BuildBasicFilter(block.MsgBlock(), prevScripts)
+	f, err := buildFilter(block, stxos)
 	if err != nil {
 		return err
 	}
 
 	return storeFilter(dbTx, block, f, wire.GCSFilterRegular)
+}
+
+// buildFilter returns the basic filter of a block, given the outputs that it
+// spends.
+func buildFilter(block *btcutil.Block,
+	stxos []blockchain.SpentTxOut) (*gcs.Filter, error) {
+
+	prevScripts := make([][]byte, len(stxos))
+	for i, stxo := range stxos {
+		prevScripts[i] = stxo.PkScript
+	}
+
+	return builder.BuildBasicFilter(block.MsgBlock(), prevScripts)
+}
+
+// PrepareHandoff creates the index if it doesn't exist.  It has the genesis block
+// at most, since the chain has no others.
+//
+// This is part of the blockchain.HandoffIndex interface.
+func (idx *CfIndex) PrepareHandoff(dbTx database.Tx) error {
+	tips, err := dbTx.Metadata().CreateBucketIfNotExists(indexTipsBucketName)
+	if err != nil {
+		return err
+	}
+	if tips.Get(indexDropKey(cfIndexParentBucketKey)) != nil {
+		return fmt.Errorf("the %s is being dropped", cfIndexName)
+	}
+	if tips.Get(cfIndexParentBucketKey) == nil {
+		if err := idx.Create(dbTx); err != nil {
+			return err
+		}
+
+		return dbPutIndexerTip(
+			dbTx, cfIndexParentBucketKey, &chainhash.Hash{}, -1,
+		)
+	}
+	_, height, err := dbFetchIndexerTip(dbTx, cfIndexParentBucketKey)
+	if err == nil && height > 0 {
+		err = fmt.Errorf("the %s is at height %d already", cfIndexName,
+			height)
+	}
+
+	return err
+}
+
+// HandoffBlock returns a function that stores the filter of a block and its hash.
+// The headers need those of all blocks before, and are left to FinishHandoff.
+//
+// This is part of the blockchain.HandoffIndex interface.
+func (idx *CfIndex) HandoffBlock(block *btcutil.Block,
+	stxos []blockchain.SpentTxOut) (func(database.Tx) error, int, error) {
+
+	f, err := buildFilter(block, stxos)
+	if err != nil {
+		return nil, 0, err
+	}
+	filter, err := f.NBytes()
+	if err != nil {
+		return nil, 0, err
+	}
+	filterHash, err := builder.GetFilterHash(f)
+	if err != nil {
+		return nil, 0, err
+	}
+	hash := *block.Hash()
+	store := func(dbTx database.Tx) error {
+		err := dbStoreFilterIdxEntry(
+			dbTx, cfIndexKeys[wire.GCSFilterRegular], &hash, filter,
+		)
+		if err != nil {
+			return err
+		}
+
+		return dbStoreFilterIdxEntry(
+			dbTx, cfHashKeys[wire.GCSFilterRegular], &hash,
+			filterHash[:],
+		)
+	}
+
+	return store, len(filter) + len(filterHash), nil
+}
+
+// HasHandoffBlock returns whether the filter of a block is stored.
+//
+// This is part of the blockchain.HandoffIndex interface.
+func (idx *CfIndex) HasHandoffBlock(dbTx database.Tx, hash *chainhash.Hash) bool {
+	filterHash, err := dbFetchFilterIdxEntry(
+		dbTx, cfHashKeys[wire.GCSFilterRegular], hash,
+	)
+
+	return err == nil && filterHash != nil
+}
+
+// FinishHandoff stores the filter headers, and moves the index to the last block
+// before the first one without a filter, whose height it returns.
+//
+// This is part of the blockchain.HandoffIndex interface.
+func (idx *CfIndex) FinishHandoff(dbTx database.Tx,
+	blocks []chainhash.Hash) (int32, error) {
+
+	genesis := btcutil.NewBlock(idx.chainParams.GenesisBlock)
+	if err := idx.ConnectBlock(dbTx, genesis, nil); err != nil {
+		return 0, err
+	}
+	parent := dbTx.Metadata().Bucket(cfIndexParentBucketKey)
+	hashes := parent.Bucket(cfHashKeys[wire.GCSFilterRegular])
+	headers := parent.Bucket(cfHeaderKeys[wire.GCSFilterRegular])
+	header, err := chainhash.NewHash(headers.Get(genesis.Hash()[:]))
+	if err != nil {
+		return 0, err
+	}
+
+	last := 0
+	var both [2 * chainhash.HashSize]byte
+	for i := 1; i < len(blocks); i++ {
+		filterHash := hashes.Get(blocks[i][:])
+		if filterHash == nil {
+			break
+		}
+
+		// See builder.MakeHeaderForFilter.
+		copy(both[:], filterHash)
+		copy(both[chainhash.HashSize:], header[:])
+		next := chainhash.DoubleHashH(both[:])
+
+		// The transaction keeps the slice, so each header has its own.
+		if err := headers.Put(blocks[i][:], next[:]); err != nil {
+			return 0, err
+		}
+		header, last = &next, i
+	}
+
+	return int32(last), dbPutIndexerTip(
+		dbTx, cfIndexParentBucketKey, &blocks[last], int32(last),
+	)
 }
 
 // DisconnectBlock is invoked by the index manager when a block has been

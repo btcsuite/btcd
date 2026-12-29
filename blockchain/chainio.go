@@ -498,6 +498,15 @@ func dbRemoveSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash) erro
 	return spendBucket.Delete(blockHash[:])
 }
 
+// dbHasSpendJournalEntry returns whether there is a spend journal entry for a
+// block, even if it is empty. Every block of the best chain has one until it is
+// pruned.
+func dbHasSpendJournalEntry(dbTx database.Tx, blockHash *chainhash.Hash) bool {
+	cursor := dbTx.Metadata().Bucket(spendJournalBucketName).Cursor()
+	return cursor.Seek(blockHash[:]) &&
+		bytes.Equal(cursor.Key(), blockHash[:])
+}
+
 // dbPruneSpendJournalEntry uses an existing database transaction to remove all
 // the spend journal entries for the pruned blocks.
 func dbPruneSpendJournalEntry(dbTx database.Tx, blockHashes []chainhash.Hash) error {
@@ -991,6 +1000,24 @@ func serializeBestChainState(state bestChainState) []byte {
 	offset += 4
 	copy(serializedData[offset:], workSumBytes)
 	return serializedData
+}
+
+// FetchBestHeight returns the height of the best chain in a database, or -1 if it
+// has none yet.
+func FetchBestHeight(db database.DB) (int32, error) {
+	height := int32(-1)
+	err := db.View(func(dbTx database.Tx) error {
+		row := dbTx.Metadata().Get(chainStateKeyName)
+		if row == nil {
+			return nil
+		}
+		state, err := deserializeBestChainState(row)
+		height = int32(state.height)
+
+		return err
+	})
+
+	return height, err
 }
 
 // deserializeBestChainState deserializes the passed serialized best chain

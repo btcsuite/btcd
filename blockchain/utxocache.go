@@ -638,6 +638,11 @@ func (b *BlockChain) FlushUtxoCache(mode FlushMode) error {
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
+	// A flush would mark the coins of an unfinished handoff as usable.
+	if b.handoff {
+		return errHandoff
+	}
+
 	return b.updateWithUtxoFlush(func(dbTx database.Tx) error {
 		return b.utxoCache.flush(dbTx, mode, b.BestSnapshot())
 	})
@@ -657,13 +662,14 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 	interrupt <-chan struct{}) error {
 
 	tip := b.bestChain.Tip()
-	genesis := b.bestChain.Genesis()
 
 	// Read every required block before changing the existing UTXO set.
 	// A pruned or corrupt database cannot reconstruct its state from genesis.
 	err := b.db.View(func(dbTx database.Tx) error {
 		rebuild = rebuild || string(dbFetchUtxoStateConsistency(dbTx)) == utxoClearing
-		if !rebuild {
+		// The set of the genesis block is empty, so that nothing is
+		// replayed. An interrupted handoff may have pruned blocks.
+		if !rebuild || tip.height == 0 {
 			return nil
 		}
 
@@ -692,6 +698,20 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 		return err
 	}
 
+	if err := b.clearUtxoSet(interrupt); err != nil {
+		return err
+	}
+
+	log.Infof("Rebuilding UTXO set from genesis to height %d", tip.height)
+	b.utxoCache = newUtxoCache(b.db, b.utxoCache.maxTotalMemoryUsage)
+	return b.InitConsistentState(tip, interrupt)
+}
+
+// clearUtxoSet empties the persisted UTXO set, which is that of the genesis
+// block afterwards.
+func (b *BlockChain) clearUtxoSet(interrupt <-chan struct{}) error {
+	genesis := b.bestChain.Genesis()
+
 	// Each batch commits its deletions and marker together. Only an empty
 	// bucket can advance to the genesis hash and begin normal replay.
 	var cleared bool
@@ -704,6 +724,11 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 			bucket := meta.Bucket(utxoSetBucketName)
 			if bucket == nil {
 				return AssertError("UTXO set bucket is missing")
+			}
+
+			// A handoff must not go on with what is left.
+			if err := meta.Delete(handoffCoinsKeyName); err != nil {
+				return err
 			}
 			cursor := bucket.Cursor()
 			more := cursor.First()
@@ -724,9 +749,7 @@ func (b *BlockChain) maybeRebuildUtxoSet(rebuild bool,
 		}
 	}
 
-	log.Infof("Rebuilding UTXO set from genesis to height %d", tip.height)
-	b.utxoCache = newUtxoCache(b.db, b.utxoCache.maxTotalMemoryUsage)
-	return b.InitConsistentState(tip, interrupt)
+	return nil
 }
 
 // InitConsistentState checks the consistency status of the utxo state and

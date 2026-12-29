@@ -7,6 +7,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/database"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -275,4 +276,18 @@ func TestStoredUnreachedCheckpointPrunedHistory(t *testing.T) {
 		TimeSource: NewMedianTime(),
 	})
 	require.ErrorContains(t, err, "missing retained block")
+
+	// A gap is fine if the spend journal shows that the block was pruned.
+	require.NoError(t, db.Update(func(tx database.Tx) error {
+		return dbPruneSpendJournalEntry(
+			tx, []chainhash.Hash{*second.Hash()})
+	}))
+	_, err = New(&Config{
+		DB: &prunedSignetDB{
+			DB: db, missing: *second.Hash(), genesis: *params.GenesisHash,
+		},
+		ChainParams: params, Checkpoints: checkpoints,
+		TimeSource: NewMedianTime(),
+	})
+	require.NoError(t, err)
 }

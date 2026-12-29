@@ -51,7 +51,11 @@ func (b *BlockChain) verifyStoredSignetBlocks(interrupt <-chan struct{}) error {
 				return err
 			}
 			if !haveBlock && pruned {
-				if sawRetainedBlock {
+				// Pruning leaves gaps if a Handoff has stored the
+				// blocks in another order.
+				if sawRetainedBlock &&
+					dbHasSpendJournalEntry(dbTx, &node.hash) {
+
 					return fmt.Errorf("missing retained signet block %s "+
 						"at height %d", node.hash, height)
 				}
