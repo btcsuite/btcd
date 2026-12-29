@@ -9,6 +9,7 @@ import (
 	"container/list"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -154,6 +155,10 @@ type BlockChain struct {
 	// by the chain lock.
 	nextCheckpoint *chaincfg.Checkpoint
 	checkpointNode *blockNode
+
+	// prevDifficulty is the last search for the difficulty before a run of
+	// blocks with the minimum difficulty.
+	prevDifficulty atomic.Pointer[prevDifficulty]
 
 	// The state is used as a fairly efficient way to cache information
 	// about the current best chain state that is returned to callers when

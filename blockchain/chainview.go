@@ -127,10 +127,12 @@ func (c *chainView) setTip(node *blockNode) {
 	// as the underlying array already has enough capacity, simply expand or
 	// contract the slice accordingly.  The additional capacity is chosen
 	// such that the array should only have to be extended about once a
-	// week.
+	// week.  It also grows with the chain, because the first download of
+	// the headers would otherwise copy the array thousands of times.
 	needed := node.height + 1
 	if int32(cap(c.nodes)) < needed {
-		nodes := make([]*blockNode, needed, needed+approxNodesPerWeek)
+		nodes := make([]*blockNode, needed,
+			needed+max(approxNodesPerWeek, needed/8))
 		copy(nodes, c.nodes)
 		c.nodes = nodes
 	} else {
