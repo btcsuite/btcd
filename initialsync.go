@@ -40,6 +40,16 @@ const (
 	// fastSyncPeers is the number of connections to download from.
 	fastSyncPeers = 24
 
+	// fastSyncCatchUp is the least number of blocks that a chain has to be
+	// behind to catch up with the fast sync.  It is a guess, to be set by
+	// timing both on a real gap.
+	fastSyncCatchUp = 500
+
+	// fastSyncCatchUpAge is how old the best block has to be for btcd to
+	// look for headers before it starts.  It takes about fastSyncCatchUp
+	// blocks.
+	fastSyncCatchUpAge = 72 * time.Hour
+
 	// fastSyncRetry is how long to wait before the network is tried again.
 	fastSyncRetry = 30 * time.Second
 
@@ -92,9 +102,10 @@ func noFastSync(goos string, memory uint64) string {
 	return ""
 }
 
-// runFastSync syncs a chain that is still at the genesis block to one near the
-// tip, before the server starts and does the rest.  If that isn't possible, it
-// leaves all of it to the server.  An error means that btcd can't go on at all.
+// runFastSync syncs a chain that is still at the genesis block, or one with a
+// coin store that is far behind, to one near the tip, before the server starts
+// and does the rest.  If that isn't possible, it leaves all of it to the server.
+// An error means that btcd can't go on at all.
 //
 // The warmup server may answer RPC requests afterwards, until its method stop is
 // called.  That may be done at any time.
@@ -106,12 +117,21 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	if err != nil {
 		return err
 	}
-	if height > 0 {
-		// The database is durable by now, so nothing here is needed.
-		return os.RemoveAll(dir)
-	}
 	memory := systemMemory()
-	if reason := noFastSync(runtime.GOOS, memory); reason != "" {
+	reason := noFastSync(runtime.GOOS, memory)
+	minBehind, minAge := catchUpLimits()
+	catchUp := height > 0
+	if catchUp {
+		tipTime, err := blockchain.FetchBestBlockTime(db)
+		if err != nil {
+			return err
+		}
+		if reason != "" || time.Since(tipTime) < minAge {
+			// The database is durable by now, so nothing here is
+			// needed.
+			return os.RemoveAll(dir)
+		}
+	} else if reason != "" {
 		syncLog.Infof("Using the normal sync from the start, since %s",
 			reason)
 		return nil
@@ -149,8 +169,13 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.PruneTarget = cfg.Prune * 1024 * 1024
 	opts.SpendFiles, opts.NoSpendFiles = cfg.SpendFiles, cfg.NoSpendFiles
 	opts.SpendFilesForNew = true
+	if catchUp {
+		opts.CatchUp = minBehind
+	}
 	switch {
-	case cfg.NoCFilters:
+	case cfg.NoCFilters, catchUp:
+		// After a catch-up, the server adds the new blocks to the
+		// indexes.
 
 	case cfg.FilterStore:
 		index := indexers.NewFilterIndex(
@@ -169,7 +194,7 @@ func runFastSync(db database.DB, warmup *warmupServer,
 			db, opts.Params,
 		))
 	}
-	if cfg.IndexStore && (cfg.TxIndex || cfg.AddrIndex) {
+	if !catchUp && cfg.IndexStore && (cfg.TxIndex || cfg.AddrIndex) {
 		index := indexers.NewStoreIndex(
 			indexDir(), db, opts.Params, cfg.AddrIndex, nil,
 		)
@@ -206,8 +231,14 @@ func runFastSync(db database.DB, warmup *warmupServer,
 		)
 	}
 
-	syncLog.Infof("Syncing the chain with the fast sync, up to %d blocks "+
-		"below the tip.  --nofastsync turns it off", fastSyncBury)
+	if catchUp {
+		syncLog.Infof("The best block is old, so the fast sync looks " +
+			"how far behind it is.  --nofastsync turns this off")
+	} else {
+		syncLog.Infof("Syncing the chain with the fast sync, up to %d "+
+			"blocks below the tip.  --nofastsync turns it off",
+			fastSyncBury)
+	}
 	for {
 		err := fastsync.Run(ctx, opts)
 		switch {
@@ -219,6 +250,15 @@ func runFastSync(db database.DB, warmup *warmupServer,
 		case ctx.Err() != nil:
 			syncLog.Infof("The sync goes on when btcd is started " +
 				"again")
+			return nil
+
+		case errors.Is(err, fastsync.ErrNoCatchUp):
+			syncLog.Infof("The normal sync goes on: %v", err)
+			return os.RemoveAll(dir)
+
+		case errors.Is(err, fastsync.ErrNoPeers) && catchUp:
+			// The server has a chain to work with meanwhile.
+			syncLog.Warnf("The normal sync goes on: %v", err)
 			return nil
 
 		case errors.Is(err, fastsync.ErrShortChain):
@@ -247,6 +287,17 @@ func runFastSync(db database.DB, warmup *warmupServer,
 			return nil
 		}
 	}
+}
+
+// catchUpLimits returns how far a chain has to be behind to catch up with the
+// fast sync, in blocks and in the age of its best one.
+func catchUpLimits() (int32, time.Duration) {
+	// The blocks of tests are few, and new or even from the near future.
+	if fastSyncSimNet != "" {
+		return fastSyncBury + 1, -24 * time.Hour
+	}
+
+	return fastSyncCatchUp, fastSyncCatchUpAge
 }
 
 // fastSyncDial connects through the proxy that is configured for an address.
@@ -306,7 +357,7 @@ func (s *warmupServer) status() string {
 	}
 
 	return fmt.Sprintf("Syncing the chain: %d of %d blocks downloaded, %d "+
-		"checked, up to header %d", p.Blocks, p.Tip, p.Checked,
+		"checked, up to header %d", p.Blocks, p.Tip-p.Base, p.Checked,
 		p.Headers)
 }
 

@@ -2,9 +2,10 @@
 // Use of this source code is governed by an ISC
 // license that can be found in the LICENSE file.
 
-// Package fastsync syncs a chain from its genesis block. It downloads the blocks
-// from several peers at once, validates them with blockchain/deltasync, and moves
-// the database of btcd to the new state. From there btcd goes on by itself.
+// Package fastsync syncs a chain from its genesis block, or one with a coin store
+// from a block that it is far past. It downloads the blocks from several peers at
+// once, validates them with blockchain/deltasync, and moves the database of btcd
+// to the new state. From there btcd goes on by itself.
 package fastsync
 
 import (
@@ -69,6 +70,13 @@ type Config struct {
 
 	// Indexes are filled during the sync if there is a DB.
 	Indexes []blockchain.HandoffIndex
+
+	// CatchUp is the least number of blocks that a DB which is past its
+	// genesis block has to be behind the best header, to go on from there
+	// with this sync. If it is zero, such a DB is refused. That needs a coin
+	// store. All its new blocks are kept, whatever PruneTarget says, and the
+	// Indexes are left alone.
+	CatchUp int32
 
 	// PruneTarget is the size in bytes to keep the block files of the DB
 	// under, by deleting old blocks during the sync. If it is zero, all
@@ -148,8 +156,9 @@ type Config struct {
 // Progress says how far a sync is.
 type Progress struct {
 	// Headers is the height of the best header, and Tip the height that the
-	// sync goes to. It is zero while the headers are being synced.
-	Headers, Tip int32
+	// sync goes to. It is zero while the headers are being synced. Base is
+	// the height that the sync goes on from.
+	Headers, Tip, Base int32
 
 	// Blocks counts the blocks whose inputs and outputs are known, in any
 	// order, and Checked the ones that have passed all checks, given that
@@ -171,6 +180,11 @@ func DefaultConfig() Config {
 // may still change there.
 var ErrShortChain = errors.New("the chain is too short")
 
+// ErrNoCatchUp is returned if a DB that is past its genesis block can't or need
+// not catch up with this sync. btcd has to do that itself. The DB is as usable as
+// before, though blocks that the best header chain has left may be disconnected.
+var ErrNoCatchUp = errors.New("not catching up with the fast sync")
+
 // ErrNoPeers is returned if no peer has sent any headers.
 var ErrNoPeers = errors.New("no peer has sent its headers")
 
@@ -183,7 +197,8 @@ var ErrDiskSpace = errors.New("too little disk space is left")
 func Resumable(err error) bool { return deltasync.Resumable(err) }
 
 // Run syncs to the height that the configuration asks for. An error or the end
-// of the context leaves the database at its genesis block.
+// of the context leaves the database at its genesis block, or where it was if it
+// was catching up.
 func Run(ctx context.Context, opts Config) error {
 	return run(ctx, &opts)
 }
@@ -220,9 +235,15 @@ func run(ctx context.Context, opts *Config) (err error) {
 		report()
 		err = errors.Join(err, chain.Close())
 	}()
-	if height := chain.BestSnapshot().Height; height > 0 {
-		return fmt.Errorf("btcd is at height %d already, and goes on "+
-			"from there by itself", height)
+	height := chain.BestSnapshot().Height
+	if height > 0 {
+		if opts.CatchUp <= 0 {
+			return fmt.Errorf("btcd is at height %d already, and "+
+				"goes on from there by itself", height)
+		}
+		if err := canCatchUp(opts, chain); err != nil {
+			return err
+		}
 	}
 	begin := time.Now()
 	archive, closeArchive, err := openBlocks(opts, chain)
@@ -249,11 +270,30 @@ func run(ctx context.Context, opts *Config) (err error) {
 	log.Infof("headers up to height %d after %v", best,
 		time.Since(begin).Round(time.Millisecond))
 
+	var base *blockchain.TipCoins
+	if height > 0 {
+		base, err = catchUpBase(opts, chain, height, best)
+		if err != nil {
+			return err
+		}
+		defer base.Release()
+	}
+
 	state := filepath.Join(opts.Dir, "state")
 	savedTip, joined := deltasync.SavedTip(state)
 	tip := chooseTip(opts, best, savedTip, joined)
 	if tip < 1 {
 		return ErrShortChain
+	}
+	from := int32(0)
+	if base != nil {
+		from = base.Height()
+		if tip <= from {
+			return fmt.Errorf("%w: the last %d blocks are left to "+
+				"btcd", ErrNoCatchUp, opts.Bury)
+		}
+		log.Infof("catching up on %d blocks, from height %d to %d",
+			tip-from, from, tip)
 	}
 	cfg := deltasync.DefaultConfig()
 	cfg.Chain, cfg.Archive = chain.BlockChain, archive
@@ -261,11 +301,13 @@ func run(ctx context.Context, opts *Config) (err error) {
 	if opts.DB != nil {
 		// Blocks that are in the archive already are copied, and new
 		// ones don't go there.
+		var handoff blockchain.HandoffConfig
+		if base == nil {
+			handoff.Indexes = opts.Indexes
+			handoff.PruneTarget = opts.PruneTarget
+		}
 		store, err = deltasync.NewChainStore(
-			chain.BlockChain, tip, archive,
-			blockchain.HandoffConfig{
-				Indexes: opts.Indexes, PruneTarget: opts.PruneTarget,
-			},
+			chain.BlockChain, tip, archive, handoff,
 		)
 		if err != nil {
 			return err
@@ -276,7 +318,7 @@ func run(ctx context.Context, opts *Config) (err error) {
 		}()
 		cfg.Archive, cfg.Verified = store, store.Verified
 		cfg.Restored = store.Restored
-		if opts.PruneTarget > 0 {
+		if handoff.PruneTarget > 0 {
 			cfg.Release = store.Release
 			cfg.MaxUnchecked = int64(opts.PruneTarget)
 		}
@@ -285,6 +327,14 @@ func run(ctx context.Context, opts *Config) (err error) {
 			utxos *coindelta.Delta) error {
 
 			start := time.Now()
+			if base != nil {
+				// They are written at the end.
+				log.Infof("all inputs have coins: %d new ones, "+
+					"%d old ones spent", utxos.NumCreates(),
+					utxos.NumSpends())
+
+				return load(ctx, utxos)
+			}
 			log.Infof("all inputs have coins, writing %d coins "+
 				"while the checks go on", utxos.NumCreates())
 			err := load(ctx, utxos)
@@ -298,7 +348,10 @@ func run(ctx context.Context, opts *Config) (err error) {
 		}
 	}
 	cfg.Dir, cfg.CheckpointEvery = state, opts.CheckpointEvery
-	if opts.PruneTarget > 0 && opts.CheckpointEvery > pruneEvery {
+	if base != nil {
+		cfg.Base = base
+	}
+	if base == nil && opts.PruneTarget > 0 && opts.CheckpointEvery > pruneEvery {
 		cfg.CheckpointEvery = pruneEvery
 	}
 	cfg.Tip, cfg.Workers = tip, opts.Workers
@@ -322,7 +375,7 @@ func run(ctx context.Context, opts *Config) (err error) {
 			stats.Joined, stats.Verified)
 	}
 
-	d := newDownload(opts, chain, cfg.Archive, pipeline, tip)
+	d := newDownload(opts, chain, cfg.Archive, pipeline, from, tip)
 	start := time.Now()
 	var wg sync.WaitGroup
 	defer func() {
@@ -373,19 +426,12 @@ func run(ctx context.Context, opts *Config) (err error) {
 		stats.Engine.ResolveTime.Round(time.Millisecond),
 		stats.Engine.Read)
 
-	hashStart := time.Now()
-	sum, err := deltasync.Summarize(result.UTXOs, opts.Workers)
-	if err != nil {
-		return err
+	// Only a whole set can be summarized.
+	if base == nil {
+		if err := logSummary(opts, chain, result.UTXOs, tip); err != nil {
+			return err
+		}
 	}
-	hash, err := chain.HeaderHashByHeight(tip)
-	if err != nil {
-		return err
-	}
-	log.Infof("height %d, block %v, txouts %d, total_amount %.8f, muhash "+
-		"%v (hashed in %v)", tip, hash, sum.Coins,
-		float64(sum.Amount)/btcutil.SatoshiPerBitcoin, sum.MuHash,
-		time.Since(hashStart).Round(time.Millisecond))
 
 	if store == nil {
 		return errors.Join(cfg.Archive.Sync(), os.RemoveAll(state))
@@ -409,6 +455,70 @@ func run(ctx context.Context, opts *Config) (err error) {
 	}
 
 	return nil
+}
+
+// logSummary logs what gettxoutsetinfo of Bitcoin Core would say.
+func logSummary(opts *Config, chain *headerChain, utxos *coindelta.Delta,
+	tip int32) error {
+
+	start := time.Now()
+	sum, err := deltasync.Summarize(utxos, opts.Workers)
+	if err != nil {
+		return err
+	}
+	hash, err := chain.HeaderHashByHeight(tip)
+	if err != nil {
+		return err
+	}
+	log.Infof("height %d, block %v, txouts %d, total_amount %.8f, muhash "+
+		"%v (hashed in %v)", tip, hash, sum.Coins,
+		float64(sum.Amount)/btcutil.SatoshiPerBitcoin, sum.MuHash,
+		time.Since(start).Round(time.Millisecond))
+
+	return nil
+}
+
+// canCatchUp returns ErrNoCatchUp for a chain that never can, which saves the
+// sync of the headers.
+func canCatchUp(opts *Config, chain *headerChain) error {
+	if opts.DB == nil || opts.Offline || opts.Bitcoind != "" {
+		return fmt.Errorf("%w: that takes a database and a network",
+			ErrNoCatchUp)
+	}
+	coins, err := chain.TipCoins()
+	if errors.Is(err, blockchain.ErrNoCoinStore) {
+		return fmt.Errorf("%w: %w", ErrNoCatchUp, err)
+	}
+	if err != nil {
+		return err
+	}
+	coins.Release()
+
+	return nil
+}
+
+// catchUpBase returns the coins to go on from, once the headers are there. The
+// chain is at the given height, and the best header at best.
+func catchUpBase(opts *Config, chain *headerChain,
+	height, best int32) (*blockchain.TipCoins, error) {
+
+	if best-height < opts.CatchUp {
+		return nil, fmt.Errorf("%w: only %d blocks behind",
+			ErrNoCatchUp, best-height)
+	}
+
+	// Blocks of another branch have to go first. That the headers are far
+	// ahead is what makes this safe without having seen the blocks.
+	stale, err := chain.DisconnectStale()
+	if err != nil {
+		return nil, err
+	}
+	if stale > 0 {
+		log.Infof("disconnected %d blocks that the best header chain "+
+			"has left", stale)
+	}
+
+	return chain.TipCoins()
 }
 
 // openBlocks opens the store that has or gets the blocks, and returns the function
@@ -682,7 +792,9 @@ type download struct {
 	chain    *headerChain
 	archive  deltasync.BlockStore
 	pipeline *deltasync.Pipeline
-	tip      int32
+	// from is the height that the sync goes on from, and tip the one that
+	// it goes to.
+	from, tip int32
 
 	core   *blockfetch.Core
 	events chan event
@@ -731,7 +843,7 @@ type checkTask struct {
 
 func newDownload(opts *Config, chain *headerChain,
 	archive deltasync.BlockStore, pipeline *deltasync.Pipeline,
-	tip int32) *download {
+	from, tip int32) *download {
 
 	cfg := blockfetch.DefaultConfig()
 	cfg.MaxBytes = opts.blockBuffer()
@@ -740,7 +852,7 @@ func newDownload(opts *Config, chain *headerChain,
 	}
 	d := &download{
 		opts: opts, chain: chain, archive: archive, pipeline: pipeline,
-		tip: tip, core: blockfetch.New(cfg, 1),
+		from: from, tip: tip, core: blockfetch.New(cfg, from+1),
 		events:  make(chan event, 1024),
 		arrived: make(map[arrival]event),
 		speeds:  speeds{since: time.Now()},
@@ -762,7 +874,7 @@ func (d *download) run(ctx context.Context, pool *peerPool) error {
 		stored []int32
 		joined int32
 	)
-	for height := int32(1); height <= d.tip; height++ {
+	for height := d.from + 1; height <= d.tip; height++ {
 		hash, err := d.chain.HeaderHashByHeight(height)
 		if err != nil {
 			cancel()
@@ -808,10 +920,10 @@ func (d *download) run(ctx context.Context, pool *peerPool) error {
 		})
 	}
 	if pool == nil {
-		if have := len(stored) + int(joined); have != int(d.tip) {
+		if have := len(stored) + int(joined); have != int(d.tip-d.from) {
 			cancel()
 			return fmt.Errorf("only %d of %d blocks are stored",
-				have, d.tip)
+				have, d.tip-d.from)
 		}
 		wg.Wait()
 		select {
@@ -1046,7 +1158,7 @@ func (d *download) progress() {
 	stats := d.pipeline.Stats()
 	_, best := d.chain.BestHeader()
 	d.opts.Progress(Progress{
-		Headers: best, Tip: d.tip,
+		Headers: best, Tip: d.tip, Base: d.from,
 		Blocks: stats.Joined, Checked: stats.Verified,
 	})
 }
@@ -1059,7 +1171,7 @@ func (d *download) log(start time.Time) {
 	megabytes := float64(d.receivedBytes.Load()) / 1e6
 	log.Infof("%v: %d of %d blocks, %.0f MB, %.1f MB/s, %d peers, joined "+
 		"%d, verified %d, heap %d MB, coins on disk %d MB", elapsed.Round(time.Second),
-		d.received.Load(), d.tip, megabytes,
+		d.received.Load(), d.tip-d.from, megabytes,
 		megabytes/elapsed.Seconds(), d.numPeers.Load(), stats.Joined,
 		stats.Verified, mem.HeapAlloc>>20, stats.Logged/1e6)
 }

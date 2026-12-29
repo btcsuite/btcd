@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/btcjson"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/integration/rpctest"
 	"github.com/btcsuite/btcd/rpcclient"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -37,6 +39,151 @@ func TestFastSync(t *testing.T) {
 			testFastSync(t, args)
 		})
 	}
+}
+
+// TestFastSyncCatchUp stops a synced btcd, lets the chain get far ahead with
+// transactions that spend old and new coins, and starts it again.
+func TestFastSyncCatchUp(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"archive": nil, "prune": {"--prune=1536"},
+		"txindex": {"--txindex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testFastSyncCatchUp(t, args)
+		})
+	}
+}
+
+func testFastSyncCatchUp(t *testing.T, extra []string) {
+	const behind = 400
+	miner, err := rpctest.New(&chaincfg.SimNetParams, nil, nil, "")
+	require.NoError(t, err)
+	require.NoError(t, miner.SetUp(true, 60))
+	t.Cleanup(func() { _ = miner.TearDown() })
+	_, err = miner.Client.Generate(300)
+	require.NoError(t, err)
+
+	// spend pays to a few scripts that nobody spends from, with coins of the
+	// wallet of the miner.
+	var made []*chainhash.Hash
+	spend := func(blocks int) {
+		t.Helper()
+		for i := range blocks {
+			if i%20 == 0 {
+				hash, err := miner.SendOutputs([]*wire.TxOut{
+					wire.NewTxOut(1e8, []byte{0x51}),
+					wire.NewTxOut(2e8, []byte{0x52}),
+				}, 10)
+				require.NoError(t, err)
+				made = append(made, hash)
+			}
+			_, err := miner.Client.Generate(1)
+			require.NoError(t, err)
+		}
+	}
+	spend(100)
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "btcd")
+	out, err := exec.Command(
+		"go", "build", "-ldflags=-X main.fastSyncSimNet=1", "-o", exe,
+		"github.com/btcsuite/btcd",
+	).CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	listen, rpcListen := rpctest.ListenAddressGenerator()
+	start := func() *exec.Cmd {
+		cmd := exec.Command(exe, append([]string{
+			"--simnet", "--configfile=" + filepath.Join(dir, "none"),
+			"--datadir=" + filepath.Join(dir, "data"),
+			"--logdir=" + filepath.Join(dir, "logs"),
+			"--listen=" + listen, "--rpclisten=" + rpcListen,
+			"--rpcuser=admin", "--rpcpass=secret", "--notls",
+			"--connect=" + miner.P2PAddress(),
+		}, extra...)...)
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+
+		return cmd
+	}
+	admin, err := rpcclient.New(&rpcclient.ConnConfig{
+		Host: rpcListen, User: "admin", Pass: "secret",
+		DisableTLS: true, HTTPPostMode: true,
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(admin.Shutdown)
+	reaches := func() {
+		t.Helper()
+		_, want, err := miner.Client.GetBestBlock()
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			height, err := admin.GetBlockCount()
+			return err == nil && height == int64(want)
+		}, 2*time.Minute, 100*time.Millisecond)
+	}
+	stop := func(cmd *exec.Cmd) {
+		t.Helper()
+		_, err := admin.RawRequest("stop", nil)
+		require.NoError(t, err)
+		require.NoError(t, cmd.Wait())
+	}
+	cmd := start()
+	reaches()
+	stop(cmd)
+	first := len(made)
+
+	spend(behind)
+	cmd = start()
+	reaches()
+
+	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*", "btcd.log"))
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	text, err := os.ReadFile(logs[0])
+	require.NoError(t, err)
+	require.Contains(t, string(text), "catching up on")
+	require.NotContains(t, string(text), "has failed")
+	require.Equal(t, 2, strings.Count(string(text), "handed the chain"))
+
+	// The outputs of the transactions, of which the wallet has spent some
+	// again, are the same as those of the miner.
+	require.Greater(t, len(made), first)
+	for _, hash := range made {
+		for i := range uint32(3) {
+			theirs, err := miner.Client.GetTxOut(hash, i, false)
+			require.NoError(t, err)
+			ours, err := admin.GetTxOut(hash, i, false)
+			require.NoError(t, err)
+			require.Equal(t, theirs, ours, "%v:%d", hash, i)
+		}
+	}
+	for _, height := range []int64{1, 500, 700} {
+		hash, err := miner.Client.GetBlockHash(height)
+		require.NoError(t, err)
+		theirs, err := miner.Client.GetCFilterHeader(
+			hash, wire.GCSFilterRegular,
+		)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			ours, err := admin.GetCFilterHeader(
+				hash, wire.GCSFilterRegular,
+			)
+			return err == nil && ours.PrevFilterHeader ==
+				theirs.PrevFilterHeader &&
+				slices.EqualFunc(ours.FilterHashes,
+					theirs.FilterHashes,
+					func(a, b *chainhash.Hash) bool {
+						return *a == *b
+					})
+		}, time.Minute, 100*time.Millisecond, height)
+	}
+
+	// It goes on like any other node.
+	spend(5)
+	reaches()
+	stop(cmd)
 }
 
 func testFastSync(t *testing.T, extra []string) {
