@@ -36,7 +36,7 @@ func openCoins(t *testing.T, dir string, resume bool, crash *crashingDB) *node {
 func openCoinsPruned(t *testing.T, dir string, resume bool, crash *crashingDB,
 	target uint64) *node {
 
-	params := chaincfg.RegressionNetParams
+	params := ownDeployments(chaincfg.RegressionNetParams)
 	path := filepath.Join(dir, "db")
 	db, err := database.Open("ffldb", path, params.Net)
 	if err != nil {
@@ -100,6 +100,7 @@ func requireCoins(t *testing.T, want, got *node) {
 // TestHandoffCoinStore hands over to a chain that has a coin store, and kills it at
 // some moments. Whatever is left must be able to go on in every way that there is.
 func TestHandoffCoinStore(t *testing.T) {
+	t.Parallel()
 	const tip = 300
 	main := (&branch{rng: rand.New(rand.NewPCG(3, 4))}).mine(tip)
 	fork := main.fork(tip - 30).mine(40)
@@ -204,6 +205,7 @@ func TestHandoffCoinStore(t *testing.T) {
 // TestHandoffCoinStorePrunes prunes during a sync into a coin store. The node must
 // open again, prune further, and leave its last blocks.
 func TestHandoffCoinStorePrunes(t *testing.T) {
+	t.Parallel()
 	const (
 		tip      = 1500
 		keep     = 288
