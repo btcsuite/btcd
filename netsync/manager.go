@@ -615,6 +615,7 @@ func (sm *SyncManager) expireRequests(now time.Time) {
 			request.peer.Disconnect()
 		}
 		addRequestRetry(retries, hash, request)
+		sm.rewindHeaderRequests(request.peer, hash)
 	}
 	for hash, request := range sm.requestedTxns {
 		if now.Sub(request.requestedAt) <= maxRequestDuration {
@@ -728,6 +729,7 @@ func (sm *SyncManager) clearRequestedState(peer *peerpkg.Peer,
 		if exists && request.peer == peer {
 			delete(sm.requestedBlocks, blockHash)
 			addRequestRetry(retries, blockHash, request)
+			sm.rewindHeaderRequests(peer, blockHash)
 		}
 	}
 }
@@ -981,6 +983,7 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 			retries := make(map[*peerpkg.Peer][]*wire.InvVect)
 			addRequestRetry(retries, *blockHash, request)
 			sm.retryRequests(retries)
+			sm.rewindHeaderRequests(peer, *blockHash)
 		}
 		return
 	}
@@ -1363,6 +1366,7 @@ func (sm *SyncManager) handleNotFoundMsg(nfmsg *notFoundMsg) {
 				if exists && request.peer == peer {
 					delete(sm.requestedBlocks, inv.Hash)
 					addRequestRetry(retries, inv.Hash, request)
+					sm.rewindHeaderRequests(peer, inv.Hash)
 				}
 			}
 
