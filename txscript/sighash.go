@@ -40,34 +40,6 @@ const (
 	blankCodeSepValue = math.MaxUint32
 )
 
-// shallowCopyTx creates a shallow copy of the transaction for use when
-// calculating the signature hash.  It is used over the Copy method on the
-// transaction itself since that is a deep copy and therefore does more work and
-// allocates much more space than needed.
-func shallowCopyTx(tx *wire.MsgTx) wire.MsgTx {
-	// As an additional memory optimization, use contiguous backing arrays
-	// for the copied inputs and outputs and point the final slice of
-	// pointers into the contiguous arrays.  This avoids a lot of small
-	// allocations.
-	txCopy := wire.MsgTx{
-		Version:  tx.Version,
-		TxIn:     make([]*wire.TxIn, len(tx.TxIn)),
-		TxOut:    make([]*wire.TxOut, len(tx.TxOut)),
-		LockTime: tx.LockTime,
-	}
-	txIns := make([]wire.TxIn, len(tx.TxIn))
-	for i, oldTxIn := range tx.TxIn {
-		txIns[i] = *oldTxIn
-		txCopy.TxIn[i] = &txIns[i]
-	}
-	txOuts := make([]wire.TxOut, len(tx.TxOut))
-	for i, oldTxOut := range tx.TxOut {
-		txOuts[i] = *oldTxOut
-		txCopy.TxOut[i] = &txOuts[i]
-	}
-	return txCopy
-}
-
 // CalcSignatureHash will, given a script and hash type for the current script
 // engine instance, calculate the signature hash to be used for signing and
 // verification.
@@ -116,71 +88,107 @@ func calcSignatureHash(sigScript []byte, hashType SigHashType, tx *wire.MsgTx, i
 	// Remove all instances of OP_CODESEPARATOR from the script.
 	sigScript = removeOpcodeRaw(sigScript, OP_CODESEPARATOR)
 
-	// Make a shallow copy of the transaction, zeroing out the script for
-	// all inputs that are not currently being processed.
-	txCopy := shallowCopyTx(tx)
-	for i := range txCopy.TxIn {
-		if i == idx {
-			txCopy.TxIn[idx].SignatureScript = sigScript
-		} else {
-			txCopy.TxIn[i].SignatureScript = nil
-		}
-	}
-
+	// None and Single leave the sequences of the other inputs out, and
+	// Single only signs the outputs up to the input's own index. Consensus
+	// treats undefined hash types like SigHashAll.
+	numOut, zeroSequence, single := len(tx.TxOut), false, false
 	switch hashType & sigHashMask {
 	case SigHashNone:
-		txCopy.TxOut = txCopy.TxOut[0:0] // Empty slice.
-		for i := range txCopy.TxIn {
-			if i != idx {
-				txCopy.TxIn[i].Sequence = 0
-			}
-		}
+		numOut, zeroSequence = 0, true
 
 	case SigHashSingle:
-		// Resize output array to up to and including requested index.
-		txCopy.TxOut = txCopy.TxOut[:idx+1]
+		numOut, zeroSequence, single = idx+1, true, true
+	}
+	txIns, first := tx.TxIn, 0
+	if hashType&SigHashAnyOneCanPay != 0 {
+		txIns, first = tx.TxIn[idx:idx+1], idx
+	}
 
-		// All but current output get zeroed out.
-		for i := 0; i < idx; i++ {
-			txCopy.TxOut[i].Value = -1
-			txCopy.TxOut[i].PkScript = nil
+	// The signed message is the modified transaction without its witness,
+	// and then the hash type. It is hashed as it is written, since a
+	// modified copy of the transaction would be most of the garbage of
+	// checking old blocks. Everything that is written between two flushes
+	// fits into the buffer: scripts that don't are hashed directly.
+	const flushAt = 512
+	var array [flushAt + 64]byte
+	buf := array[:0]
+	hasher := sha256.New()
+	writeScript := func(script []byte) {
+		buf = appendVarInt(buf, uint64(len(script)))
+		if len(buf)+len(script) > flushAt {
+			hasher.Write(buf)
+			hasher.Write(script)
+			buf = buf[:0]
+			return
 		}
+		buf = append(buf, script...)
+	}
 
-		// Sequence on all other inputs is 0, too.
-		for i := range txCopy.TxIn {
-			if i != idx {
-				txCopy.TxIn[i].Sequence = 0
-			}
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(tx.Version))
+	buf = appendVarInt(buf, uint64(len(txIns)))
+	for i, txIn := range txIns {
+		if len(buf) > flushAt-64 {
+			hasher.Write(buf)
+			buf = buf[:0]
 		}
+		buf = append(buf, txIn.PreviousOutPoint.Hash[:]...)
+		buf = binary.LittleEndian.AppendUint32(
+			buf, txIn.PreviousOutPoint.Index,
+		)
+
+		// Only the input that is being signed has a script.
+		sequence := txIn.Sequence
+		switch {
+		case first+i == idx:
+			writeScript(sigScript)
+
+		case zeroSequence:
+			sequence = 0
+			fallthrough
+
+		default:
+			buf = append(buf, 0)
+		}
+		buf = binary.LittleEndian.AppendUint32(buf, sequence)
+	}
+
+	buf = appendVarInt(buf, uint64(numOut))
+	for i, txOut := range tx.TxOut[:numOut] {
+		if len(buf) > flushAt-64 {
+			hasher.Write(buf)
+			buf = buf[:0]
+		}
+		value, pkScript := txOut.Value, txOut.PkScript
+		if single && i != idx {
+			value, pkScript = -1, nil
+		}
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(value))
+		writeScript(pkScript)
+	}
+	buf = binary.LittleEndian.AppendUint32(buf, tx.LockTime)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(hashType))
+	hasher.Write(buf)
+
+	hash := sha256.Sum256(hasher.Sum(buf[:0]))
+
+	return hash[:]
+}
+
+// appendVarInt appends a number in the variable length encoding of the protocol.
+func appendVarInt(buf []byte, n uint64) []byte {
+	switch {
+	case n < 0xfd:
+		return append(buf, byte(n))
+
+	case n <= math.MaxUint16:
+		return binary.LittleEndian.AppendUint16(append(buf, 0xfd), uint16(n))
+
+	case n <= math.MaxUint32:
+		return binary.LittleEndian.AppendUint32(append(buf, 0xfe), uint32(n))
 
 	default:
-		// Consensus treats undefined hashtypes like normal SigHashAll
-		// for purposes of hash generation.
-		fallthrough
-	case SigHashOld:
-		fallthrough
-	case SigHashAll:
-		// Nothing special here.
+		return binary.LittleEndian.AppendUint64(append(buf, 0xff), n)
 	}
-	if hashType&SigHashAnyOneCanPay != 0 {
-		txCopy.TxIn = txCopy.TxIn[idx : idx+1]
-	}
-
-	// The final hash is the double sha256 of both the serialized modified
-	// transaction and the hash type (encoded as a 4-byte little-endian
-	// value) appended.
-	sigHashBytes := chainhash.DoubleHashRaw(func(w io.Writer) error {
-		if err := txCopy.SerializeNoWitness(w); err != nil {
-			return err
-		}
-		err := binary.Write(w, binary.LittleEndian, hashType)
-		if err != nil {
-			return err
-		}
-		return nil
-	})
-
-	return sigHashBytes[:]
 }
 
 // calcWitnessSignatureHashRaw computes the sighash digest of a transaction's
