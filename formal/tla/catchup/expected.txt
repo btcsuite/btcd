@@ -1,0 +1,5 @@
+Main pass
+Canary_ApplyFirst NotAhead
+Canary_NoFlush NotAhead
+Canary_Unstored Replayable
+Canary_NotAtomic liveness

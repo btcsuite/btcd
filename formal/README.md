@@ -24,6 +24,8 @@ each theorem uses are in `axioms.txt`. Run `check.sh` with `lake` in the path.
 | `resume_decides` | A run that starts from saved deltas, and merges the rest in any order, accepts the same chains and ends with the same coins as one without a crash. |
 | `resume_matches` | The matches in the logs, for each saved delta, and those that the later run reports are together those of a run without a crash. |
 | `stale` | A match that an earlier run has logged, but whose merge was lost, is a copy of one that counts. |
+| `from_base` | With the coins of an older block, new blocks are valid if and only if their merges succeed and what is left merges with these coins without a spend. State and matches are those of sequential validation. |
+| `base_early` | Looking up each leaf's spends in those coins, before any merge, finds the same matches. |
 
 | Lean | Go |
 | --- | --- |
@@ -35,11 +37,19 @@ each theorem uses are in `axioms.txt`. Run `check.sh` with `lake` in the path.
 | `Resumed.saved` | `Engine.Restore` |
 | `Resumed.kept` | the logs that `windows.restore` reads |
 | `foldl` with a cap in `Ledger.lean` | `Ledger.Record` |
+| `baseTree` | the coin store as `blockchain.TipCoins` reads it |
+| `lookups` | `matchBase` in `blockchain/deltasync` |
+| `mul` with the base in `from_base` | `checkBaseSpends`, and `coinstore.Store.Apply` |
 
 The proofs are about the model. `vectors.txt` connects it to the code: Lean
 writes the outcome of 550 small trees of operations, and `TestLeanVectors`
 replays them in Go. `Store.Resolve` isn't part of the vectors. `TestEngine`
-compares it with sequential validation of random chains.
+compares it with sequential validation of random chains. The base
+isn't part of them either. The `TestCatchUp` tests in `blockchain/deltasync`
+compare catching up with a chain that connected every block.
+
+`from_base` needs that the new blocks create no outpoint that the base has.
+Only a coinbase could, and `checkNewCoinBase` looks each of them up.
 
 The condition that no outpoint is created twice is checked by
 `deltasync.Pipeline`, on all networks. It is stricter than BIP 30, which allows
@@ -198,6 +208,33 @@ These things are not in the model, only in tests:
 - Other calls that change the chain meanwhile: `InvalidateBlock`,
   `ReconsiderBlock`, `ProcessBlock` and `FlushUtxoCache` must all fail, which
   `TestHandoff` tries once.
+
+## `tla/catchup`: a handoff to a chain with blocks
+
+A TLA+ model of `blockchain/handoff.go` for a node that already has blocks and
+keeps its coins in a coin store. Run `check.sh` as above.
+
+The store isn't updated in the same transaction as the database. TLC checks that
+a running node has the coins of its tip (`Sound`), that the store on disk is
+never ahead of the chain on disk (`NotAhead`), that the blocks a start has to
+connect are on disk (`Replayable`), and that the node gets to the tip in the end
+(`Arrives`), with a crash between any two steps. The canaries move the store
+before the chain, don't flush the database first, move the chain before all
+blocks are stored, or change the coins and the block of the store in two steps.
+Each must fail.
+
+| Action | Go |
+| --- | --- |
+| `Flush` | `dbCache.flush` in `database/ffldb` |
+| `Open` | `openCoins` and `replayCoins` |
+| `Connect` | `ProcessBlock` |
+| `Bury` | the coin store writing buried blocks |
+| `Start`, `Write` | `NewHandoff`, `StoreBlock` and `PutSpent` |
+| `Commit` | the transaction of `Commit` |
+| `Drain`, `Apply` | `applyDelta` and `coinstore.Store.Apply` |
+
+The model takes from `tla/coinstore` that a commit of the store is atomic, and
+from `lean/coindelta` that the coins it is given are right.
 
 ## `lean/coinstore`: merges and the list of blocks
 

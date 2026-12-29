@@ -17,3 +17,5 @@ import CoinDelta
 #print axioms CoinDelta.resume_decides
 #print axioms CoinDelta.resume_matches
 #print axioms CoinDelta.stale
+#print axioms CoinDelta.from_base
+#print axioms CoinDelta.base_early

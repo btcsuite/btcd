@@ -15,3 +15,5 @@
 'CoinDelta.resume_decides' depends on axioms: [propext, Classical.choice, Quot.sound]
 'CoinDelta.resume_matches' depends on axioms: [propext, Classical.choice, Quot.sound]
 'CoinDelta.stale' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.from_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoinDelta.base_early' depends on axioms: [propext, Classical.choice, Quot.sound]
