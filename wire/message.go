@@ -513,6 +513,13 @@ func WriteMessageWithEncodingN(w io.Writer, msg Message, pver uint32,
 func ReadV2MessageN(plaintext []byte, pver uint32, enc MessageEncoding) (
 	Message, []byte, error) {
 
+	return readV2Message(plaintext, pver, enc, makeEmptyMessage)
+}
+
+// readV2Message is ReadV2MessageN with the messages that newMessage returns.
+func readV2Message(plaintext []byte, pver uint32, enc MessageEncoding,
+	newMessage func(string) (Message, error)) (Message, []byte, error) {
+
 	if len(plaintext) == 0 {
 		return nil, nil, messageError("ReadV2MessageN",
 			"invalid plaintext length")
@@ -542,7 +549,7 @@ func ReadV2MessageN(plaintext []byte, pver uint32, enc MessageEncoding) (
 		plaintext = plaintext[1:]
 	}
 
-	msg, err := makeEmptyMessage(msgCmd)
+	msg, err := newMessage(msgCmd)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -596,7 +603,7 @@ func ReadMessageWithEncodingN(r io.Reader, pver uint32, btcnet BitcoinNet,
 	}
 
 	return readMessageWithEncodingNInternal(
-		r, pver, hdr, btcnet, enc, totalBytes,
+		r, pver, hdr, btcnet, enc, totalBytes, makeEmptyMessage,
 	)
 }
 
@@ -616,7 +623,7 @@ func ReadPartialMessageWithEncodingN(r io.Reader, pver uint32,
 	}
 
 	return readMessageWithEncodingNInternal(
-		r, pver, hdr, btcnet, enc, totalBytes,
+		r, pver, hdr, btcnet, enc, totalBytes, makeEmptyMessage,
 	)
 }
 
@@ -625,7 +632,8 @@ func ReadPartialMessageWithEncodingN(r io.Reader, pver uint32,
 // downgraded v2->v1 conncection.
 func readMessageWithEncodingNInternal(r io.Reader, pver uint32,
 	hdr *messageHeader, btcnet BitcoinNet, enc MessageEncoding,
-	totalBytes int) (int, Message, []byte, error) {
+	totalBytes int, newMessage func(string) (Message, error)) (int, Message,
+	[]byte, error) {
 
 	// Enforce maximum protocol message payload.
 	if hdr.length > MaxProtocolMessageLength {
@@ -652,7 +660,7 @@ func readMessageWithEncodingNInternal(r io.Reader, pver uint32,
 	}
 
 	// Create struct of appropriate message type based on the command.
-	msg, err := makeEmptyMessage(command)
+	msg, err := newMessage(command)
 	if err != nil {
 		// makeEmptyMessage can only return ErrUnknownMessage and it is
 		// important that we bubble it up to the caller.

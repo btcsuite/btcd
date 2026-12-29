@@ -178,6 +178,9 @@ func messageSummary(msg wire.Message) string {
 		return fmt.Sprintf("hash %s, ver %d, %d tx, %s", msg.BlockHash(),
 			header.Version, len(msg.Transactions), header.Timestamp)
 
+	case *wire.MsgParsedBlock:
+		return messageSummary(&msg.Block.MsgBlock)
+
 	case *wire.MsgInv:
 		return invSummary(msg.InvList)
 

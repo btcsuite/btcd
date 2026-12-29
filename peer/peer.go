@@ -137,6 +137,12 @@ type MessageListeners struct {
 	// OnBlock is invoked when a peer receives a block bitcoin message.
 	OnBlock func(p *Peer, msg *wire.MsgBlock, buf []byte)
 
+	// OnParsedBlock takes the place of OnBlock if it is set. Blocks are
+	// then parsed without copying, see wire.ParsedBlock, which takes far
+	// fewer allocations, but any part of a block keeps all of its bytes
+	// alive. The OnRead listener gets a *wire.MsgParsedBlock for them.
+	OnParsedBlock func(p *Peer, block *wire.ParsedBlock)
+
 	// OnCFilter is invoked when a peer receives a cfilter bitcoin message.
 	OnCFilter func(p *Peer, msg *wire.MsgCFilter)
 
@@ -1163,9 +1169,11 @@ func (p *Peer) readMessage(encoding wire.MessageEncoding, partial bool) (
 			return nil, nil, err
 		}
 
-		msg, buf, err = wire.ReadV2MessageN(
-			plaintext, p.ProtocolVersion(), encoding,
-		)
+		readV2 := wire.ReadV2MessageN
+		if p.cfg.Listeners.OnParsedBlock != nil {
+			readV2 = wire.ReadV2MessageParsingBlocks
+		}
+		msg, buf, err = readV2(plaintext, p.ProtocolVersion(), encoding)
 		n = len(plaintext)
 	} else if partial {
 		n, msg, buf, err = wire.ReadPartialMessageWithEncodingN(
@@ -1173,7 +1181,11 @@ func (p *Peer) readMessage(encoding wire.MessageEncoding, partial bool) (
 			p.V2Transport.ReceivedPrefix(),
 		)
 	} else {
-		n, msg, buf, err = wire.ReadMessageWithEncodingN(
+		read := wire.ReadMessageWithEncodingN
+		if p.cfg.Listeners.OnParsedBlock != nil {
+			read = wire.ReadMessageParsingBlocksN
+		}
+		n, msg, buf, err = read(
 			p.conn, p.ProtocolVersion(), p.cfg.ChainParams.Net, encoding,
 		)
 	}
@@ -1646,6 +1658,9 @@ out:
 			if p.cfg.Listeners.OnBlock != nil {
 				p.cfg.Listeners.OnBlock(p, msg, buf)
 			}
+
+		case *wire.MsgParsedBlock:
+			p.cfg.Listeners.OnParsedBlock(p, msg.Block)
 
 		case *wire.MsgInv:
 			if p.cfg.Listeners.OnInv != nil {
