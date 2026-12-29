@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -53,48 +54,75 @@ func readBytes(r io.Reader, count uint64) ([]byte, error) {
 	// Read into bounded chunks rather than using io.CopyN with a
 	// bytes.Buffer. Buffer.ReadFrom reserves more space before its final EOF
 	// check, which can grow the buffer beyond count after a complete read.
-	// Each chunk below is capped by the remaining payload and is allocated
-	// only after the preceding bytes arrive.
+	// Each chunk below is capped by the remaining payload and is taken only
+	// after the preceding bytes arrive. Chunks are used again, so that only
+	// the result is garbage in the end.
 	remaining := count
-	chunkSize := uint64(defaultReadBufferSize)
+	class := 0
 
 	// The current payload maximum needs fewer than 16 geometrically sized
 	// chunks, so the chunk metadata does not need to grow while reading.
-	chunks := make([][]byte, 0, 16)
+	chunks := make([]*[]byte, 0, 16)
+	defer func() {
+		for i, chunk := range chunks {
+			if i < len(readChunks) {
+				readChunks[i].Put(chunk)
+			}
+		}
+	}()
 	totalRead := 0
+	var readErr error
 	for remaining > 0 {
-		chunkSize = min(chunkSize, remaining)
-		chunk := make([]byte, int(chunkSize))
+		chunk := borrowChunk(class)
+		chunks = append(chunks, chunk)
+		dst := (*chunk)[:min(uint64(cap(*chunk)), remaining)]
 		n := 0
 		var err error
-		for n < len(chunk) && err == nil {
+		for n < len(dst) && err == nil {
 			var bytesRead int
-			bytesRead, err = r.Read(chunk[n:])
+			bytesRead, err = r.Read(dst[n:])
 			n += bytesRead
 		}
 
-		chunks = append(chunks, chunk[:n])
+		*chunk = dst[:n]
 		totalRead += n
 		remaining -= uint64(n)
 		if err != nil && remaining > 0 {
 			if err == io.EOF && totalRead > 0 {
 				err = io.ErrUnexpectedEOF
 			}
-			if len(chunks) == 1 {
-				return chunks[0], err
-			}
-
-			return bytes.Join(chunks, nil), err
+			readErr = err
+			break
 		}
 
-		chunkSize *= 2
+		class++
 	}
 
-	if len(chunks) == 1 {
-		return chunks[0], nil
+	result := make([]byte, 0, totalRead)
+	for _, chunk := range chunks {
+		result = append(result, *chunk...)
 	}
 
-	return bytes.Join(chunks, nil), nil
+	return result, readErr
+}
+
+// readChunks has the chunks that readBytes collects a stream in, by the number
+// of doublings of the smallest size. The largest payload takes one of each.
+var readChunks [14]sync.Pool
+
+// borrowChunk returns a chunk of the given size class.
+func borrowChunk(class int) *[]byte {
+	if class < len(readChunks) {
+		if chunk, ok := readChunks[class].Get().(*[]byte); ok {
+			*chunk = (*chunk)[:cap(*chunk)]
+
+			return chunk
+		}
+	}
+	size := defaultReadBufferSize << min(class, len(readChunks)-1)
+	chunk := make([]byte, size)
+
+	return &chunk
 }
 
 // readerRemaining returns the number of buffered bytes exposed by the concrete
