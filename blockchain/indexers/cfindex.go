@@ -82,6 +82,23 @@ type CfIndex struct {
 
 	// batch is the number of blocks that catchUp stores in one transaction.
 	batch int32
+
+	// store has the filters instead of the database, unless it is nil.
+	store *FilterIndex
+}
+
+// cfPart is one of the things that are stored for each block.
+type cfPart int
+
+const (
+	cfFilter cfPart = iota
+	cfHeader
+	cfHash
+)
+
+// keys returns the names of the buckets, by the type of the filter.
+func (p cfPart) keys() [][]byte {
+	return [...][][]byte{cfIndexKeys, cfHeaderKeys, cfHashKeys}[p]
 }
 
 // Ensure the CfIndex type implements the Indexer interface.
@@ -394,13 +411,21 @@ func (idx *CfIndex) DisconnectBlock(dbTx database.Tx, block *btcutil.Block,
 
 // entryByBlockHash fetches a filter index entry of a particular type
 // (eg. filter, filter header, etc) for a filter type and block hash.
-func (idx *CfIndex) entryByBlockHash(filterTypeKeys [][]byte,
+func (idx *CfIndex) entryByBlockHash(part cfPart,
 	filterType wire.FilterType, h *chainhash.Hash) ([]byte, error) {
 
 	if uint8(filterType) > maxFilterType {
 		return nil, errors.New("unsupported filter type")
 	}
-	key := filterTypeKeys[filterType]
+	if idx.store != nil {
+		entries, err := idx.store.lookup(part, []*chainhash.Hash{h})
+		if err != nil {
+			return nil, err
+		}
+
+		return entries[0], nil
+	}
+	key := part.keys()[filterType]
 
 	var entry []byte
 	err := idx.db.View(func(dbTx database.Tx) error {
@@ -413,13 +438,16 @@ func (idx *CfIndex) entryByBlockHash(filterTypeKeys [][]byte,
 
 // entriesByBlockHashes batch fetches a filter index entry of a particular type
 // (eg. filter, filter header, etc) for a filter type and slice of block hashes.
-func (idx *CfIndex) entriesByBlockHashes(filterTypeKeys [][]byte,
+func (idx *CfIndex) entriesByBlockHashes(part cfPart,
 	filterType wire.FilterType, blockHashes []*chainhash.Hash) ([][]byte, error) {
 
 	if uint8(filterType) > maxFilterType {
 		return nil, errors.New("unsupported filter type")
 	}
-	key := filterTypeKeys[filterType]
+	if idx.store != nil {
+		return idx.store.lookup(part, blockHashes)
+	}
+	key := part.keys()[filterType]
 
 	entries := make([][]byte, 0, len(blockHashes))
 	err := idx.db.View(func(dbTx database.Tx) error {
@@ -439,42 +467,42 @@ func (idx *CfIndex) entriesByBlockHashes(filterTypeKeys [][]byte,
 // committed filter.
 func (idx *CfIndex) FilterByBlockHash(h *chainhash.Hash,
 	filterType wire.FilterType) ([]byte, error) {
-	return idx.entryByBlockHash(cfIndexKeys, filterType, h)
+	return idx.entryByBlockHash(cfFilter, filterType, h)
 }
 
 // FiltersByBlockHashes returns the serialized contents of a block's basic or
 // committed filter for a set of blocks by hash.
 func (idx *CfIndex) FiltersByBlockHashes(blockHashes []*chainhash.Hash,
 	filterType wire.FilterType) ([][]byte, error) {
-	return idx.entriesByBlockHashes(cfIndexKeys, filterType, blockHashes)
+	return idx.entriesByBlockHashes(cfFilter, filterType, blockHashes)
 }
 
 // FilterHeaderByBlockHash returns the serialized contents of a block's basic
 // committed filter header.
 func (idx *CfIndex) FilterHeaderByBlockHash(h *chainhash.Hash,
 	filterType wire.FilterType) ([]byte, error) {
-	return idx.entryByBlockHash(cfHeaderKeys, filterType, h)
+	return idx.entryByBlockHash(cfHeader, filterType, h)
 }
 
 // FilterHeadersByBlockHashes returns the serialized contents of a block's
 // basic committed filter header for a set of blocks by hash.
 func (idx *CfIndex) FilterHeadersByBlockHashes(blockHashes []*chainhash.Hash,
 	filterType wire.FilterType) ([][]byte, error) {
-	return idx.entriesByBlockHashes(cfHeaderKeys, filterType, blockHashes)
+	return idx.entriesByBlockHashes(cfHeader, filterType, blockHashes)
 }
 
 // FilterHashByBlockHash returns the serialized contents of a block's basic
 // committed filter hash.
 func (idx *CfIndex) FilterHashByBlockHash(h *chainhash.Hash,
 	filterType wire.FilterType) ([]byte, error) {
-	return idx.entryByBlockHash(cfHashKeys, filterType, h)
+	return idx.entryByBlockHash(cfHash, filterType, h)
 }
 
 // FilterHashesByBlockHashes returns the serialized contents of a block's basic
 // committed filter hash for a set of blocks by hash.
 func (idx *CfIndex) FilterHashesByBlockHashes(blockHashes []*chainhash.Hash,
 	filterType wire.FilterType) ([][]byte, error) {
-	return idx.entriesByBlockHashes(cfHashKeys, filterType, blockHashes)
+	return idx.entriesByBlockHashes(cfHash, filterType, blockHashes)
 }
 
 // NewCfIndex returns a new instance of an indexer that is used to create a

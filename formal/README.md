@@ -286,6 +286,30 @@ has more than 255 blocks only in memory. A rebuild from the blocks is one step.
 kills and changes of the option at random, and `TestHandoffCoinStore` kills a
 handoff.
 
+## `tla/filterstore`: the compact filters on disk
+
+A TLA+ model of `blockchain/filterstore`, which writes filters and records in any order
+and has no log. Run `check.sh` as above.
+
+Every place of the data file, every record and the mark reach the disk on their own at
+any time after they were written, and for certain with a sync. A second goroutine may be
+in the middle of a write at any time, and somebody may delete the data file between two
+starts. TLC checks that a record that the store uses leads to the filter of its block
+(`Right`), and that everything a sync has promised is there after a crash (`Kept`). Each
+of the seven canaries leaves out one rule, and must fail. The first version of the store
+didn't have the rule `ClearFirst`. The model found that old records could then come back
+after the data file was deleted.
+
+| Action | Go |
+| --- | --- |
+| `Take`, `Write` | `Store.write` |
+| `SyncStart` to `SyncMark` | `Store.sync` |
+| `Open`, `Trusted` | `openFiles` |
+
+The comparison with the hashes of the chain in `Store.Settle` isn't part of the model.
+`TestCrashes` does all of it with the Go code, on files that lose any of the sectors that
+weren't synced.
+
 ## `tla/datafile`: large values in flat files
 
 A TLA+ model of what `database/ffldb` does with `PutInFile`, which `--spendfiles` uses.
