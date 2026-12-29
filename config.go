@@ -194,7 +194,8 @@ type config struct {
 	SigNet               bool          `long:"signet" description:"Use the signet test network"`
 	SigNetChallenge      string        `long:"signetchallenge" description:"Connect to a custom signet network defined by this challenge instead of using the global default signet test network -- Can be specified multiple times"`
 	SigNetSeedNode       []string      `long:"signetseednode" description:"Specify a seed node for the signet network instead of using the global default signet network seed nodes"`
-	SpendFiles           bool          `long:"spendfiles" description:"Keep the outputs that each block spends, which reorganizations need, in files of their own instead of the block database, which writes much less. Can be turned on and off at any time"`
+	SpendFiles           bool          `long:"spendfiles" description:"Keep the outputs that each block spends, which reorganizations need, in files of their own instead of the block database, which writes much less. A new database does this without the option. An older btcd can't disconnect a block whose data is in a file"`
+	NoSpendFiles         bool          `long:"nospendfiles" description:"Keep the outputs that each new block spends in the block database, as older versions of btcd do"`
 	TestNet3             bool          `long:"testnet" description:"Use the test network (version 3)"`
 	TestNet4             bool          `long:"testnet4" description:"Use the test network (version 4)"`
 	TorIsolation         bool          `long:"torisolation" description:"Enable Tor stream isolation by randomizing user credentials for each connection."`
@@ -1216,6 +1217,14 @@ func loadConfig() (*config, []string, error) {
 	if cfg.Prune != 0 && cfg.TxIndex {
 		err := fmt.Errorf("%s: the --prune and --txindex options may "+
 			"not be activated at the same time", funcName)
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, usageMessage)
+		return nil, nil, err
+	}
+
+	if cfg.SpendFiles && cfg.NoSpendFiles {
+		err := fmt.Errorf("%s: the --spendfiles and --nospendfiles "+
+			"options may not be activated at the same time", funcName)
 		fmt.Fprintln(os.Stderr, err)
 		fmt.Fprintln(os.Stderr, usageMessage)
 		return nil, nil, err

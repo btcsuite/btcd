@@ -124,8 +124,11 @@ type BlockChain struct {
 	// is pruned.
 	pruneTarget uint64
 
-	// spendFiles is Config.SpendFiles.
+	// spendFiles is set if new entries of the spend journal go to files.
 	spendFiles bool
+
+	// spendFilesForNew is Config.SpendFilesForNew without Config.NoSpendFiles.
+	spendFilesForNew bool
 
 	// These fields are related to the memory block index.  They both have
 	// their own locks, however they are often also protected by the chain
@@ -2364,10 +2367,17 @@ type Config struct {
 	CoinDir string
 
 	// SpendFiles keeps new entries of the spend journal in flat files, which the
-	// database writes only once. It can be changed at any time, since the chain
-	// finds the entries wherever they are. But a version without this option can't
-	// disconnect the blocks whose entries are in files.
-	SpendFiles bool
+	// database writes only once, and NoSpendFiles keeps them in the database.
+	// Without either, the database does what it was made to do. It can be changed
+	// at any time, since the chain finds the entries wherever they are. But a
+	// version without this option can't disconnect the blocks whose entries are in
+	// files.
+	SpendFiles, NoSpendFiles bool
+
+	// SpendFilesForNew makes a database that this call initializes keep the
+	// spend journal in files from then on, unless NoSpendFiles is set or the
+	// database can't do that. It has no effect on other databases.
+	SpendFilesForNew bool
 
 	// RebuildUtxoSet discards the persisted UTXO set and reconstructs it
 	// from retained best-chain blocks before optional indexes initialize.
@@ -2436,7 +2446,7 @@ func New(config *Config) (_ *BlockChain, err error) {
 		warningCaches:       newThresholdCaches(vbNumBits),
 		deploymentCaches:    newThresholdCaches(chaincfg.DefinedDeployments),
 		pruneTarget:         config.Prune,
-		spendFiles:          config.SpendFiles,
+		spendFilesForNew:    config.SpendFilesForNew && !config.NoSpendFiles,
 	}
 
 	// Ensure all the deployments are synchronized with our clock if
@@ -2457,6 +2467,10 @@ func New(config *Config) (_ *BlockChain, err error) {
 	// does not yet contain any chain state, both it and the chain state
 	// will be initialized to contain only the genesis block.
 	if err := b.initChainState(); err != nil {
+		return nil, err
+	}
+	b.spendFiles, err = b.useSpendFiles(config)
+	if err != nil {
 		return nil, err
 	}
 	if b.spendFiles {
