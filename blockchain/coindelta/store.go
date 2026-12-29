@@ -56,6 +56,12 @@ type Store struct {
 	// result to a file.
 	SpillAt int
 
+	// First is the height of the first block of the chain that the deltas
+	// are of. It is zero for a whole chain. Above zero, the chain goes on
+	// from a set of coins that the deltas don't have, and Resolve leaves
+	// the spends that it can't match to the caller.
+	First int32
+
 	written atomic.Int64
 }
 
@@ -385,7 +391,7 @@ func (d *Delta) setFile(file *deltaFile) {
 func (s *Store) Resolve(prefix []*Delta, d *Delta, match Matcher,
 	par Parallel) error {
 
-	next := int32(0)
+	next := s.First
 	for _, p := range append(prefix[:len(prefix):len(prefix)], d) {
 		if p.from != next {
 			return fmt.Errorf("%w: no delta starts at %d",
@@ -398,6 +404,6 @@ func (s *Store) Resolve(prefix []*Delta, d *Delta, match Matcher,
 		tmp := scratches.Get().(*scratch)
 		defer tmp.free()
 
-		return resolveShard(prefix, d, i, tmp, match)
+		return resolveShard(prefix, d, i, tmp, match, s.First > 0)
 	})
 }

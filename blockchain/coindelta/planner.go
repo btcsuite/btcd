@@ -113,6 +113,12 @@ type Planner struct {
 	// resolved by merges.
 	ResolveRatio int
 
+	// First is the height that the ranges start at. It is above zero if the
+	// coins of the blocks below it are known to the caller already, which
+	// then matches their spends itself. It must be set before the first
+	// Step.
+	First int32
+
 	// idle is what the last Idle event said.
 	idle bool
 
@@ -127,7 +133,7 @@ func NewPlanner() *Planner { return &Planner{sealed: -1} }
 // Done returns whether a single range covers every block below the seal.
 func (p *Planner) Done() bool {
 	return p.sealed >= 0 && len(p.ranges) == 1 && !p.ranges[0].busy &&
-		p.ranges[0].From == 0 && p.ranges[0].To == p.sealed
+		p.ranges[0].From == p.First && p.ranges[0].To == p.sealed
 }
 
 // Ranges returns the ranges the planner knows, in order.
@@ -180,7 +186,7 @@ func (p *Planner) Step(event PlanEvent) ([]PlanEffect, error) {
 // ready adds a range. It replaces the two operands if it is a finished merge.
 func (p *Planner) ready(e Ready) error {
 	r := e.Range
-	if r.From < 0 || r.From >= r.To || p.sealed >= 0 && r.To > p.sealed {
+	if r.From < p.First || r.From >= r.To || p.sealed >= 0 && r.To > p.sealed {
 		return fmt.Errorf("range %v is out of bounds", r)
 	}
 
@@ -190,7 +196,9 @@ func (p *Planner) ready(e Ready) error {
 	if i < 0 {
 		i = len(p.ranges)
 	}
-	next := planned{Range: r, weight: e.Weight, resolved: r.From == 0}
+	next := planned{
+		Range: r, weight: e.Weight, resolved: r.From == p.First,
+	}
 
 	overlap := i
 	for overlap < len(p.ranges) && p.ranges[overlap].From < r.To {
@@ -258,7 +266,7 @@ func (p *Planner) resolve() []PlanEffect {
 	})
 	var effects []PlanEffect
 	complete := p.sealed >= 0 && p.gapless()
-	below, next := 0, int32(0)
+	below, next := 0, p.First
 	for i := range p.ranges {
 		r := &p.ranges[i]
 		if r.From != next {
@@ -314,7 +322,7 @@ func (p *Planner) mergeable(i int) bool {
 	}
 	left, right := &p.ranges[i], &p.ranges[i+1]
 
-	return left.From == 0 || left.resolved == right.resolved
+	return left.From == p.First || left.resolved == right.resolved
 }
 
 // adjacent returns whether no block is missing between range i and the next.
@@ -363,7 +371,7 @@ func (p *Planner) worthMerging(i int) bool {
 
 // gapless returns whether the known ranges cover every block below the seal.
 func (p *Planner) gapless() bool {
-	next := int32(0)
+	next := p.First
 	for i := range p.ranges {
 		if p.ranges[i].From != next {
 			return false

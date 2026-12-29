@@ -38,6 +38,11 @@ type EngineConfig struct {
 
 	// ResolveRatio is passed to the Planner.
 	ResolveRatio int
+
+	// Built is called with the delta of the blocks of each Add, before it
+	// is merged with any other, and from the goroutine that has built it. It
+	// may be nil.
+	Built func(*Delta) error
 }
 
 // EngineStats says how an engine has spent its time.
@@ -111,6 +116,9 @@ func NewEngine(cfg EngineConfig) *Engine {
 		done:    make(chan struct{}),
 	}
 	e.planner.ResolveRatio = cfg.ResolveRatio
+	if cfg.Store != nil {
+		e.planner.First = cfg.Store.First
+	}
 
 	return e
 }
@@ -145,6 +153,9 @@ func (e *Engine) Add(from int32, blocks []*btcutil.Block) error {
 			e.cfg.Store.Salt, from, blocks, e.cfg.SkipCoinBase,
 			e.cfg.Match,
 		)
+		if err == nil && e.cfg.Built != nil {
+			err = e.cfg.Built(d)
+		}
 		if err != nil {
 			e.fail(fmt.Errorf("blocks %d to %d: %w", from,
 				int(from)+len(blocks)-1, err))

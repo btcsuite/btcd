@@ -483,7 +483,7 @@ func moveUpTo(w *writer, from, last *reader, kind error) error {
 // resolveShard reports the match of every spend in one shard of d with its coin in one
 // of the deltas of prefix. All of them are read in step.
 func resolveShard(prefix []*Delta, d *Delta, shard int, tmp *scratch,
-	match Matcher) error {
+	match Matcher, partial bool) error {
 
 	matches := newBatch(match)
 	defer matches.free()
@@ -527,7 +527,7 @@ func resolveShard(prefix []*Delta, d *Delta, shard int, tmp *scratch,
 			}
 			c.next()
 		}
-		if !found {
+		if !found && !partial {
 			return &OutpointError{ErrMissingCoin, s.outpoint()}
 		}
 	}
