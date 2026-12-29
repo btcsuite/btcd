@@ -301,3 +301,29 @@ func NewBlockFromBlockAndBytes(msgBlock *wire.MsgBlock,
 
 	return b
 }
+
+// NewBlockFromParsed returns a block with the hashes that the parsed one has. If it has
+// none, they are computed when needed. The block shares the memory of the parsed one.
+func NewBlockFromParsed(parsed *wire.ParsedBlock) *Block {
+	b := &Block{
+		msgBlock:        &parsed.MsgBlock,
+		serializedBlock: parsed.Raw,
+		blockHeight:     BlockHeightUnknown,
+		transactions:    make([]*Tx, len(parsed.Locs)),
+		txnsGenerated:   true,
+	}
+	txs := make([]Tx, len(parsed.Locs))
+	for i, loc := range parsed.Locs {
+		tx := &txs[i]
+		b.transactions[i] = tx
+		tx.msgTx = parsed.Transactions[i]
+		tx.txIndex = i
+		tx.rawBytes = parsed.Raw[loc.TxStart : loc.TxStart+loc.TxLen]
+		if len(parsed.TxIDs) > 0 {
+			tx.txHash = &parsed.TxIDs[i]
+			tx.txHashWitness = &parsed.WitnessIDs[i]
+		}
+	}
+
+	return b
+}

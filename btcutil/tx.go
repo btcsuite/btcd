@@ -18,6 +18,15 @@ import (
 // yet.
 const TxIndexUnknown = -1
 
+// witnessState is what a Tx knows about its witness.
+type witnessState uint8
+
+const (
+	witnessUnknown witnessState = iota
+	witnessAbsent
+	witnessPresent
+)
+
 // Tx defines a bitcoin transaction that provides easier and more efficient
 // manipulation of raw transactions.  It also memoizes the hash for the
 // transaction on its first access so subsequent accesses don't have to repeat
@@ -26,7 +35,7 @@ type Tx struct {
 	msgTx         *wire.MsgTx     // Underlying MsgTx
 	txHash        *chainhash.Hash // Cached transaction hash
 	txHashWitness *chainhash.Hash // Cached transaction witness hash
-	txHasWitness  *bool           // If the transaction has witness data
+	txHasWitness  witnessState    // If the transaction has witness data
 	txIndex       int             // Position within a block or TxIndexUnknown
 	rawBytes      []byte          // Raw bytes for the tx in the raw block.
 }
@@ -60,9 +69,11 @@ func (t *Tx) Hash() *chainhash.Hash {
 	var hash chainhash.Hash
 	if t.HasWitness() {
 		// If the raw bytes contain the witness, we must strip it out
-		// before calculating the hash.
+		// before calculating the hash. Most transactions fit into the
+		// buffer, which saves an allocation.
+		var buf [1024]byte
 		baseSize := t.msgTx.SerializeSizeStripped()
-		nonWitnessBytes := make([]byte, 0, baseSize)
+		nonWitnessBytes := buf[:0]
 
 		// Append the version bytes.
 		offset := 4
@@ -84,25 +95,11 @@ func (t *Tx) Hash() *chainhash.Hash {
 		nonWitnessBytes = append(
 			nonWitnessBytes, t.rawBytes[len(t.rawBytes)-4:]...,
 		)
-
-		// We purposely call doublehashh here instead of doublehashraw
-		// as we don't have the serialization overhead and avoiding the
-		// 1 alloc is better in this case.
-		hash = chainhash.DoubleHashRaw(func(w io.Writer) error {
-			_, err := w.Write(nonWitnessBytes)
-			return err
-		})
+		hash = chainhash.DoubleHashH(nonWitnessBytes)
 	} else {
 		// If the raw bytes don't have the witness, we can use it
 		// directly.
-		//
-		// We purposely call doublehashh here instead of doublehashraw
-		// as we don't have the serialization overhead and avoiding the
-		// 1 alloc is better in this case.
-		hash = chainhash.DoubleHashRaw(func(w io.Writer) error {
-			_, err := w.Write(t.rawBytes)
-			return err
-		})
+		hash = chainhash.DoubleHashH(t.rawBytes)
 	}
 
 	t.txHash = &hash
@@ -136,13 +133,15 @@ func (t *Tx) WitnessHash() *chainhash.Hash {
 // HasWitness on the underlying wire.MsgTx, however it caches the result so
 // subsequent calls are more efficient.
 func (t *Tx) HasWitness() bool {
-	if t.txHasWitness != nil {
-		return *t.txHasWitness
+	if t.txHasWitness != witnessUnknown {
+		return t.txHasWitness == witnessPresent
 	}
 
-	hasWitness := t.msgTx.HasWitness()
-	t.txHasWitness = &hasWitness
-	return hasWitness
+	t.txHasWitness = witnessAbsent
+	if t.msgTx.HasWitness() {
+		t.txHasWitness = witnessPresent
+	}
+	return t.txHasWitness == witnessPresent
 }
 
 // Index returns the saved index of the transaction within a block.  This value
