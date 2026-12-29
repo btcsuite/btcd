@@ -5,8 +5,12 @@
 package indexers
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -221,6 +225,72 @@ func testStoreIndex(t *testing.T, seed uint64) {
 			require.True(t, len(want) == 0 ||
 				reflect.DeepEqual(want, got))
 		}
+
+		// A script is also found by its hash, and only that script.
+		lists := map[string][]database.BlockRegion{}
+		for _, s := range chain {
+			raw, err := s.block.Bytes()
+			require.NoError(t, err)
+			starts, err := indexstore.TxStarts(raw)
+			require.NoError(t, err)
+			spent := s.spent
+			ends := append(slices.Clone(starts[1:]), uint32(len(raw)))
+			for i, tx := range s.block.Transactions() {
+				region := database.BlockRegion{
+					Hash:   s.block.Hash(),
+					Offset: starts[i],
+					Len:    ends[i] - starts[i],
+				}
+				involved := map[string]bool{}
+				if i > 0 {
+					n := len(tx.MsgTx().TxIn)
+					for _, out := range spent[:n] {
+						involved[string(out.PkScript)] = true
+					}
+					spent = spent[n:]
+				}
+				for _, out := range tx.MsgTx().TxOut {
+					involved[string(out.PkScript)] = true
+				}
+				for script := range involved {
+					lists[script] = append(
+						lists[script], region,
+					)
+				}
+			}
+		}
+		snap, err := store.store.Snapshot()
+		require.NoError(t, err)
+		defer snap.Release()
+		for _, script := range scripts {
+			want := lists[string(script)]
+			if len(script) > 0 && script[0] == txscript.OP_RETURN {
+				want = nil
+			}
+			hash := sha256.Sum256(script)
+			txs, _, err := snap.AddrTxs(
+				store.store.Salt().AddrHash(hash[:]), 0,
+				1<<30, false,
+			)
+			require.NoError(t, err)
+			require.Len(t, txs, len(want), "script %x", script)
+			require.NoError(t, db.View(func(dbTx database.Tx) error {
+				for i := range txs {
+					at, _, err := txs[i].Resolve(
+						fetcher(dbTx),
+					)
+					require.NoError(t, err)
+					require.Equal(t, want[i],
+						database.BlockRegion{
+							Hash:   &at.Block,
+							Offset: at.Off,
+							Len:    at.Len,
+						})
+				}
+
+				return nil
+			}))
+		}
 	}
 	for range 60 {
 		push()
@@ -236,9 +306,9 @@ func testStoreIndex(t *testing.T, seed uint64) {
 	compare()
 }
 
-// TestAddrNames compares the short way to the addresses of a script with the general
-// one.
-func TestAddrNames(t *testing.T) {
+// TestScriptKeys checks what changed and random scripts are listed under. Each
+// address of a script must lead to it, and there must be nothing else.
+func TestScriptKeys(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	params := &chaincfg.MainNetParams
 	scripts, _ := scriptPool(t, rng, params)
@@ -252,20 +322,40 @@ func TestAddrNames(t *testing.T) {
 				script = script[:rng.IntN(len(script))]
 			}
 		}
-		var want, got []string
-		_, addrs, _, err := txscript.ExtractPkScriptAddrs(script, params)
-		if err == nil {
-			for _, addr := range addrs {
-				kind, data := addrName(addr)
-				if data != nil {
-					want = append(want, string(kind)+string(data))
-				}
-			}
-		}
-		addrNames(script, params, func(name []byte) {
-			got = append(got, string(rune(name[0]))+string(name[1:]))
+		var got []string
+		scriptKeys(script, params, func(key []byte) {
+			got = append(got, string(key))
 		})
-		require.Equal(t, want, got, "script %x", script)
+		if len(script) > 0 && script[0] == txscript.OP_RETURN {
+			require.Empty(t, got)
+			continue
+		}
+		hash := sha256.Sum256(script)
+		require.NotEmpty(t, got)
+		require.Equal(t, string(hash[:]), got[0])
+
+		var names []string
+		_, addrs, _, err := txscript.ExtractPkScriptAddrs(script, params)
+		if err != nil {
+			addrs = nil
+		}
+		for _, addr := range addrs {
+			keys, err := addrKeys(addr)
+			if err != nil {
+				continue
+			}
+
+			// The address pays to the script, or the script is
+			// listed under its name.
+			if string(keys[0]) == got[0] {
+				require.Len(t, got, 1, "script %x", script)
+				continue
+			}
+			require.Len(t, keys, 2, "script %x", script)
+			names = append(names, string(keys[1]))
+		}
+		require.Equal(t, names, append([]string(nil), got[1:]...),
+			"script %x", script)
 	}
 }
 
@@ -322,4 +412,33 @@ func TestStoreIndexOtherChain(t *testing.T) {
 	finish(true, one, old)
 	require.EqualValues(t, -1, finish(false, three))
 	require.EqualValues(t, 3, finish(false, one, ours, three))
+}
+
+// TestStoreIndexOldVersion opens a store that another version made, which is deleted
+// so that it can be built again.
+func TestStoreIndexOldVersion(t *testing.T) {
+	params := &chaincfg.RegressionNetParams
+	dir := filepath.Join(t.TempDir(), "idx")
+	index := NewStoreIndex(dir, nil, params, true, nil)
+	require.NoError(t, index.open(indexstore.DefaultOptions()))
+	salt := *index.store.Salt()
+	require.NoError(t, index.Close())
+
+	// Make it the first version, which had other names for scripts.
+	path := filepath.Join(dir, "MANIFEST")
+	manifest, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, manifest[7])
+	manifest[7] = 1
+	body := manifest[:len(manifest)-4]
+	sum := crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
+	require.NoError(t, os.WriteFile(
+		path, binary.LittleEndian.AppendUint32(body, sum), 0o600,
+	))
+	_, err = indexstore.Open(dir, indexstore.DefaultOptions())
+	require.ErrorIs(t, err, indexstore.ErrVersion)
+
+	require.NoError(t, index.open(indexstore.DefaultOptions()))
+	require.NotEqual(t, salt, *index.store.Salt())
+	require.NoError(t, index.Close())
 }

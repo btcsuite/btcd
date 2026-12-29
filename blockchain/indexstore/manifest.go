@@ -6,15 +6,22 @@ package indexstore
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 )
 
 const (
-	manifestName  = "MANIFEST"
-	manifestMagic = "btcdti\x00\x01"
-	runSuffix     = ".run"
+	manifestName = "MANIFEST"
+	runSuffix    = ".run"
+
+	// manifestMagic starts a manifest and ends with the version. It changes
+	// when the files of an older store can't be used anymore.
+	manifestMagic = "btcdti\x00\x02"
 )
+
+// ErrVersion is returned for a store that another version made.
+var ErrVersion = errors.New("index store of another version")
 
 // runEntry locates a run.
 type runEntry struct {
@@ -63,10 +70,16 @@ func decodeManifest(b []byte) (*manifest, error) {
 		entry = 8 + 4 + 4 + 4 + 8 + 8
 	)
 	le := binary.LittleEndian
-	if len(b) < fixed+4 || string(b[:8]) != manifestMagic ||
-		(len(b)-fixed-4)%entry != 0 ||
+	if len(b) < fixed+4 || string(b[:7]) != manifestMagic[:7] ||
 		crc32.Checksum(b[:len(b)-4], castagnoli) !=
 			le.Uint32(b[len(b)-4:]) {
+
+		return nil, fmt.Errorf("%s: %w", manifestName, ErrCorrupt)
+	}
+	if b[7] != manifestMagic[7] {
+		return nil, fmt.Errorf("%s: %w", manifestName, ErrVersion)
+	}
+	if (len(b)-fixed-4)%entry != 0 {
 
 		return nil, fmt.Errorf("%s: %w", manifestName, ErrCorrupt)
 	}
