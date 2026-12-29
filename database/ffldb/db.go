@@ -1626,18 +1626,6 @@ func (tx *transaction) close() {
 //
 // This function MUST only be called when there is pending data to be written.
 func (tx *transaction) writePendingAndCommit() error {
-	// Loop through all the pending file deletions and delete them.
-	// We do this first before doing any of the writes as we can't undo
-	// deletions of files.
-	for _, fileNum := range tx.pendingDelFileNums {
-		err := tx.db.store.closeAndDeleteFile(fileNum)
-		if err != nil {
-			// Nothing we can do if we fail to delete blocks besides
-			// return an error.
-			return err
-		}
-	}
-
 	// Save the current block store write position for potential rollback.
 	// These variables are only updated here in this function and there can
 	// only be one write transaction active at a time, so it's safe to store
@@ -1685,16 +1673,39 @@ func (tx *transaction) writePendingAndCommit() error {
 
 	// Atomically update the database cache.  The cache automatically
 	// handles flushing to the underlying persistent storage database.
-	return tx.db.cache.commitTx(tx)
+	if err := tx.db.cache.commitTx(tx); err != nil {
+		return err
+	}
+	if len(tx.pendingDelFileNums) == 0 {
+		return nil
+	}
+
+	// Delete files only when it is durable that their blocks are gone, since
+	// a crash would bring back the locations otherwise.
+	if err := tx.db.cache.flush(); err != nil {
+		return err
+	}
+	for _, fileNum := range tx.pendingDelFileNums {
+		err := tx.db.store.closeAndDeleteFile(fileNum)
+		if err != nil {
+			// The transaction can't be undone any more. The next
+			// prune starts with this file again.
+			log.Errorf("Unable to delete pruned block file %d: %v",
+				fileNum, err)
+			break
+		}
+	}
+
+	return nil
 }
 
 // PruneBlocks deletes the oldest block files until it reaches the target size
-// (specified in bytes), without deleting the file containing retainFrom or
-// newer files. Throws an error if the target is below one block file's size.
+// (specified in bytes), without deleting the oldest file that contains a
+// retained block or newer files. Throws an error if the target is below one block file's size.
 //
 // This function is part of the database.Tx interface implementation.
 func (tx *transaction) PruneBlocks(targetSize uint64,
-	retainFrom *chainhash.Hash) ([]chainhash.Hash, error) {
+	retain []chainhash.Hash) ([]chainhash.Hash, error) {
 	// Ensure transaction state is valid.
 	if err := tx.checkClosed(); err != nil {
 		return nil, err
@@ -1736,14 +1747,19 @@ func (tx *transaction) PruneBlocks(targetSize uint64,
 		return nil, nil
 	}
 	retainFileNum := uint32(last)
-	if retainFrom != nil {
-		serialized := tx.blockIdxBucket.Get(retainFrom[:])
+	found := false
+	for i := range retain {
+		serialized := tx.blockIdxBucket.Get(retain[i][:])
 		if serialized == nil {
-			log.Warnf("Retained block %s is unavailable; skipping prune",
-				retainFrom)
-			return nil, nil
+			continue
 		}
-		retainFileNum = deserializeBlockLoc(serialized).blockFileNum
+		found = true
+		retainFileNum = min(retainFileNum,
+			deserializeBlockLoc(serialized).blockFileNum)
+	}
+	if len(retain) != 0 && !found {
+		log.Warnf("Retained blocks are unavailable; skipping prune")
+		return nil, nil
 	}
 
 	log.Tracef("Using %d more bytes than the target of %d MiB. Pruning files...",
@@ -1773,9 +1789,14 @@ func (tx *transaction) PruneBlocks(targetSize uint64,
 			break
 		}
 	}
-	if totalSize > targetSize && retainFrom != nil {
+	if totalSize > targetSize && len(retain) != 0 {
 		log.Warnf("Block storage exceeds prune target by %d bytes to "+
 			"retain recent best-chain blocks", totalSize-targetSize)
+	}
+
+	// Don't search all block locations for nothing.
+	if len(deletedFiles) == 0 {
+		return nil, nil
 	}
 
 	// Delete the indexed block locations for the files that we've just deleted.
@@ -2125,6 +2146,65 @@ func initDB(ldb *leveldb.DB) error {
 	return nil
 }
 
+// ldbOptions returns the options for the metadata database.  Any version can open
+// a database that was written with other options.
+//
+// Nearly all lookups are for coins, whose keys are random.  So each one is in
+// another table, whose index and filter are needed to find it, and with leveldb's
+// defaults these are hardly ever in memory: they take up about 3% of the coins,
+// which is 350 MB on mainnet, but the cache for them and all other blocks of
+// tables has 8 MB.
+func ldbOptions(create bool) *opt.Options {
+	return &opt.Options{
+		ErrorIfExist: create,
+		Strict:       opt.DefaultStrict,
+		Compression:  opt.NoCompression,
+		Filter:       filter.NewBloomFilter(10),
+
+		// Without this cache, leveldb keeps the index and the filter of
+		// each open table in memory instead.  The system caches the rest,
+		// as it did before.
+		DisableBlockCache: true,
+
+		// Otherwise a filter may get the buffer of a finished table, and
+		// keep all of its 32 MB for as long as its own table is open.
+		DisableBufferPool: true,
+
+		// Larger blocks need a smaller index, and larger tables fewer
+		// open files and syncs.  There are 500 open tables at most, which
+		// is enough for all coins.  On mainnet, that is up to about 250 MB of
+		// memory.
+		BlockSize:              16 * opt.KiB,
+		CompactionTableSize:    32 * opt.MiB,
+		OpenFilesCacheCapacity: 500,
+
+		// The first level should hold more than one table.  Each further
+		// one is ten times as large.
+		CompactionTotalSize: 64 * opt.MiB,
+
+		// The next level has ten times that, and all of it is rewritten
+		// whenever tables with random keys come down from level 0. So they
+		// should be many.  With the default of 4, a sync of mainnet writes
+		// its spend journal more than 20 times, and with 16 about 13 times.
+		// Each table costs a lookup a check of its filter, less than a
+		// microsecond.  Writers are slowed down at twice the number and
+		// wait at three times, like by default.
+		CompactionL0Trigger:    16,
+		WriteL0SlowdownTrigger: 32,
+		WriteL0PauseTrigger:    48,
+
+		// Transactions are written in tables of this size.  With fewer of
+		// them there is less to search until they are compacted.
+		WriteBuffer: 16 * opt.MiB,
+
+		// Leveldb would rewrite tables in which it has often looked for a
+		// key in vain.  That pays off if seeks are slow, but here, the
+		// filters avoid most of them, and it would cause most of the
+		// writes.
+		DisableSeeksCompaction: true,
+	}
+}
+
 // openDB opens the database at the provided path.  database.ErrDbDoesNotExist
 // is returned if the database doesn't exist and the create flag is not set.
 func openDB(dbPath string, network wire.BitcoinNet, create bool) (database.DB, error) {
@@ -2145,13 +2225,7 @@ func openDB(dbPath string, network wire.BitcoinNet, create bool) (database.DB, e
 	}
 
 	// Open the metadata database (will create it if needed).
-	opts := opt.Options{
-		ErrorIfExist: create,
-		Strict:       opt.DefaultStrict,
-		Compression:  opt.NoCompression,
-		Filter:       filter.NewBloomFilter(10),
-	}
-	ldb, err := leveldb.OpenFile(metadataDbPath, &opts)
+	ldb, err := leveldb.OpenFile(metadataDbPath, ldbOptions(create))
 	if err != nil {
 		return nil, convertErr(err.Error(), err)
 	}

@@ -362,11 +362,15 @@ func (s *blockStore) blockFile(fileNum uint32) (*lockableFile, error) {
 	// When the requested block file is open for writes, return it.
 	wc := s.writeCursor
 	wc.RLock()
-	if fileNum == wc.curFileNum && wc.curFile.file != nil {
+	if fileNum == wc.curFileNum {
+		// The writer opens the file under the lock of the file alone.
 		obf := wc.curFile
 		obf.RLock()
-		wc.RUnlock()
-		return obf, nil
+		if obf.file != nil {
+			wc.RUnlock()
+			return obf, nil
+		}
+		obf.RUnlock()
 	}
 	wc.RUnlock()
 
@@ -465,6 +469,11 @@ func (s *blockStore) writeBlock(rawBlock []byte) (blockLocation, error) {
 	wc := s.writeCursor
 	finalOffset := wc.curOffset + fullLen
 	if finalOffset < wc.curOffset || finalOffset > s.maxBlockFileSize {
+		// A flush of the metadata only syncs the current file.
+		if err := s.syncBlocks(); err != nil {
+			return blockLocation{}, err
+		}
+
 		// This is done under the write cursor lock since the curFileNum
 		// field is accessed elsewhere by readers.
 		//

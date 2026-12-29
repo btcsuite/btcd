@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"sync"
 	"syscall"
@@ -41,6 +42,9 @@ const (
 	ldbBatchHeaderSize = 12
 	ldbRecordIKeySize  = 8
 )
+
+// exit ends the process. Tests replace it.
+var exit = os.Exit
 
 // ldbCacheIter wraps a treap iterator to provide the additional functionality
 // needed to satisfy the leveldb iterator.Iterator interface.
@@ -439,6 +443,13 @@ func (c *dbCache) updateDB(fn func(ldbTx *leveldb.Transaction) error) error {
 
 	// Commit the leveldb transaction and convert any errors as needed.
 	if err := ldbTx.Commit(); err != nil {
+		// The transaction keeps the locks of leveldb, so that anything
+		// that follows would wait forever. It can't be discarded either,
+		// since it may be in the manifest already, and leveldb doesn't
+		// open without its tables then. A restart can sort it out.
+		log.Criticalf("Unable to commit to the metadata database, "+
+			"exiting: %v", err)
+		exit(1)
 		return convertErr("failed to commit leveldb transaction", err)
 	}
 	return nil
@@ -453,12 +464,38 @@ type TreapForEacher interface {
 }
 
 // commitTreaps atomically commits all of the passed pending add/update/remove
-// updates to the underlying database.
+// updates to the underlying database.  No key may be in both.
+//
+// The updates are written in the order of their keys.  Leveldb puts them into
+// tables in the order they come, and with the removals after everything else,
+// each table with removals would overlap many others.  Lookups would have to
+// search both, and compactions to merge them all.
 func (c *dbCache) commitTreaps(pendingKeys, pendingRemove TreapForEacher) error {
 	// Perform all leveldb updates using an atomic transaction.
 	return c.updateDB(func(ldbTx *leveldb.Transaction) error {
+		remove := func(k []byte) error {
+			if err := ldbTx.Delete(k, nil); err != nil {
+				str := fmt.Sprintf("failed to delete key %q "+
+					"from ldb transaction", k)
+				return convertErr(str, err)
+			}
+			return nil
+		}
+		nextRemove, stop := iter.Pull2(iter.Seq2[[]byte, []byte](
+			pendingRemove.ForEach,
+		))
+		defer stop()
+		removeKey, _, more := nextRemove()
+
 		var innerErr error
 		pendingKeys.ForEach(func(k, v []byte) bool {
+			for more && bytes.Compare(removeKey, k) < 0 {
+				innerErr = remove(removeKey)
+				if innerErr != nil {
+					return false
+				}
+				removeKey, _, more = nextRemove()
+			}
 			if dbErr := ldbTx.Put(k, v, nil); dbErr != nil {
 				str := fmt.Sprintf("failed to put key %q to "+
 					"ldb transaction", k)
@@ -467,20 +504,10 @@ func (c *dbCache) commitTreaps(pendingKeys, pendingRemove TreapForEacher) error 
 			}
 			return true
 		})
-		if innerErr != nil {
-			return innerErr
+		for innerErr == nil && more {
+			innerErr = remove(removeKey)
+			removeKey, _, more = nextRemove()
 		}
-
-		pendingRemove.ForEach(func(k, v []byte) bool {
-			if dbErr := ldbTx.Delete(k, nil); dbErr != nil {
-				str := fmt.Sprintf("failed to delete "+
-					"key %q from ldb transaction",
-					k)
-				innerErr = convertErr(str, dbErr)
-				return false
-			}
-			return true
-		})
 		return innerErr
 	})
 }
@@ -553,8 +580,12 @@ func (c *dbCache) needsFlush(tx *transaction) bool {
 	// 1.5 here to account for additional memory consumption that will be
 	// needed during the flush as well as old nodes in the cache that are
 	// referenced by the snapshot used by the transaction.
+	//
+	// The transaction counts as well.  Adding a large one to the cache only
+	// to flush both right after that would hold it in memory twice.
 	snap := tx.snapshot
-	totalSize := snap.pendingKeys.Size() + snap.pendingRemove.Size()
+	totalSize := snap.pendingKeys.Size() + snap.pendingRemove.Size() +
+		tx.pendingKeys.Size() + tx.pendingRemove.Size()
 	totalSize = uint64(float64(totalSize) * 1.5)
 	return totalSize > c.maxSize
 }

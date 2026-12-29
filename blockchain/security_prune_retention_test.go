@@ -15,7 +15,7 @@ import (
 
 type pruneRetentionDB struct {
 	database.DB
-	retained []chainhash.Hash
+	retained [][]chainhash.Hash
 }
 
 func (d *pruneRetentionDB) Update(fn func(database.Tx) error) error {
@@ -30,15 +30,13 @@ type pruneRetentionTx struct {
 }
 
 func (tx *pruneRetentionTx) PruneBlocks(target uint64,
-	retainFrom *chainhash.Hash) ([]chainhash.Hash, error) {
+	retain []chainhash.Hash) ([]chainhash.Hash, error) {
 
-	if retainFrom != nil {
-		tx.db.retained = append(tx.db.retained, *retainFrom)
-	}
-	return tx.Tx.PruneBlocks(target, retainFrom)
+	tx.db.retained = append(tx.db.retained, retain)
+	return tx.Tx.PruneBlocks(target, retain)
 }
 
-// TestPruneKeepsRecentBestChain checks the boundary passed to the database as
+// TestPruneKeepsRecentBestChain checks the blocks that the database must keep as
 // the best chain crosses the 288-block retention window.
 func TestPruneKeepsRecentBestChain(t *testing.T) {
 	chain, params, tearDown := utxoCacheTestChain(t.Name())
@@ -66,7 +64,10 @@ func TestPruneKeepsRecentBestChain(t *testing.T) {
 		if oldest < 0 {
 			oldest = 0
 		}
-		require.Equal(t, *blockAtHeight[oldest].Hash(),
-			db.retained[height-1])
+		var want []chainhash.Hash
+		for h := oldest; h <= height; h++ {
+			want = append(want, *blockAtHeight[h].Hash())
+		}
+		require.ElementsMatch(t, want, db.retained[height-1])
 	}
 }
