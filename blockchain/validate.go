@@ -265,6 +265,31 @@ func CalcBlockSubsidy(height int32, chainParams *chaincfg.Params) int64 {
 	return baseSubsidy >> uint(height/chainParams.SubsidyReductionInterval)
 }
 
+// hasDuplicateInputs returns whether two inputs spend the same output.
+func hasDuplicateInputs(tx *wire.MsgTx) bool {
+	// Most transactions have so few inputs that it takes less time to compare
+	// all of them than to make a map.
+	const few = 16
+	if len(tx.TxIn) <= few {
+		for i, a := range tx.TxIn {
+			for _, b := range tx.TxIn[:i] {
+				if a.PreviousOutPoint == b.PreviousOutPoint {
+					return true
+				}
+			}
+		}
+
+		return false
+	}
+
+	seen := make(map[wire.OutPoint]struct{}, len(tx.TxIn))
+	for _, txIn := range tx.TxIn {
+		seen[txIn.PreviousOutPoint] = struct{}{}
+	}
+
+	return len(seen) < len(tx.TxIn)
+}
+
 // CheckTransactionSanity performs some preliminary checks on a transaction to
 // ensure it is sane.  These checks are context free.
 func CheckTransactionSanity(tx *btcutil.Tx) error {
@@ -329,13 +354,9 @@ func CheckTransactionSanity(tx *btcutil.Tx) error {
 	}
 
 	// Check for duplicate transaction inputs.
-	existingTxOut := make(map[wire.OutPoint]struct{})
-	for _, txIn := range msgTx.TxIn {
-		if _, exists := existingTxOut[txIn.PreviousOutPoint]; exists {
-			return ruleError(ErrDuplicateTxInputs, "transaction "+
-				"contains duplicate inputs")
-		}
-		existingTxOut[txIn.PreviousOutPoint] = struct{}{}
+	if hasDuplicateInputs(msgTx) {
+		return ruleError(ErrDuplicateTxInputs, "transaction "+
+			"contains duplicate inputs")
 	}
 
 	// Coinbase script length must be between min and max length.
@@ -878,21 +899,37 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		return err
 	}
 
-	fastAdd := flags&BFFastAdd == BFFastAdd
-	if !fastAdd {
-		// Obtain the latest state of the deployed CSV soft-fork in
-		// order to properly guard the new validation behavior based on
-		// the current BIP 9 version bits state.
-		csvState, err := b.deploymentState(prevNode, chaincfg.DeploymentCSV)
-		if err != nil {
-			return err
-		}
+	// Obtain the latest state of the deployed CSV and segwit soft-forks in
+	// order to properly guard the new validation behavior based on the
+	// current BIP 9 version bits state.
+	csvState, err := b.deploymentState(prevNode, chaincfg.DeploymentCSV)
+	if err != nil {
+		return err
+	}
+	segwitState, err := b.deploymentState(prevNode,
+		chaincfg.DeploymentSegwit)
+	if err != nil {
+		return err
+	}
 
+	return checkBlockBody(block, prevNode, b.chainParams,
+		flags&BFFastAdd == BFFastAdd, csvState == ThresholdActive,
+		segwitState == ThresholdActive)
+}
+
+// checkBlockBody performs the checks on the transactions of a block which
+// depend on its position within the chain but not on the coins it spends. It
+// reads only the immutable ancestry of prevNode, so it needs no lock.
+func checkBlockBody(block *btcutil.Block, prevNode *blockNode,
+	params *chaincfg.Params, fastAdd, csvActive, segwitActive bool) error {
+
+	header := &block.MsgBlock().Header
+	if !fastAdd {
 		// Once the CSV soft-fork is fully active, we'll switch to
 		// using the current median time past of the past block's
 		// timestamps for all lock-time based checks.
 		blockTime := header.Timestamp
-		if csvState == ThresholdActive {
+		if csvActive {
 			blockTime = CalcPastMedianTime(prevNode)
 		}
 
@@ -916,7 +953,7 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		// once a majority of the network has upgraded.  This is part of
 		// BIP0034.
 		if ShouldHaveSerializedBlockHeight(header) &&
-			blockHeight >= b.chainParams.BIP0034Height {
+			blockHeight >= params.BIP0034Height {
 
 			coinbaseTx := block.Transactions()[0]
 			err := CheckSerializedHeight(coinbaseTx, blockHeight)
@@ -926,17 +963,11 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		}
 	}
 
-	// Query for the Version Bits state for the segwit soft-fork
-	// deployment. Witness bytes are not committed by the block header,
-	// so checkpoint fast-add must not bypass these checks.
-	segwitState, err := b.deploymentState(prevNode,
-		chaincfg.DeploymentSegwit)
-	if err != nil {
-		return err
-	}
-
+	// Witness bytes are not committed by the block header, so checkpoint
+	// fast-add must not bypass these checks.
+	//
 	// If segwit is active, validate the witness commitment and weight.
-	if segwitState == ThresholdActive {
+	if segwitActive {
 		if err := ValidateWitnessCommitment(block); err != nil {
 			return err
 		}
@@ -957,9 +988,9 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		}
 	}
 
-	if b.chainParams.SignetChallenge != nil {
+	if params.SignetChallenge != nil {
 		if err := checkSignetBlockSolution(block,
-			b.chainParams.SignetChallenge); err != nil {
+			params.SignetChallenge); err != nil {
 			return err
 		}
 	}
@@ -1026,22 +1057,28 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 		return 0, nil
 	}
 
+	// Ensure the referenced input transactions are available.
+	coins, err := utxoView.inputCoins(tx)
+	if err != nil {
+		return 0, err
+	}
+
+	return checkInputCoins(tx, txHeight, coins, chainParams)
+}
+
+// checkInputCoins does the checks of CheckTransactionInputs for a transaction that is
+// not a coinbase, given the coins of its inputs.
+func checkInputCoins(tx *btcutil.Tx, txHeight int32, coins []SpentTxOut,
+	chainParams *chaincfg.Params) (int64, error) {
+
 	var totalSatoshiIn int64
 	for txInIndex, txIn := range tx.MsgTx().TxIn {
-		// Ensure the referenced input transaction is available.
-		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
-		if utxo == nil || utxo.IsSpent() {
-			str := fmt.Sprintf("output %v referenced from "+
-				"transaction %s:%d either does not exist or "+
-				"has already been spent", txIn.PreviousOutPoint,
-				tx.Hash(), txInIndex)
-			return 0, ruleError(ErrMissingTxOut, str)
-		}
+		coin := &coins[txInIndex]
 
 		// Ensure the transaction is not spending coins which have not
 		// yet reached the required coinbase maturity.
-		if utxo.IsCoinBase() {
-			originHeight := utxo.BlockHeight()
+		if coin.IsCoinBase {
+			originHeight := coin.Height
 			blocksSincePrev := txHeight - originHeight
 			coinbaseMaturity := int32(chainParams.CoinbaseMaturity)
 			if blocksSincePrev < coinbaseMaturity {
@@ -1061,7 +1098,7 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 		// a transaction are in a unit value known as a satoshi.  One
 		// bitcoin is a quantity of satoshi as defined by the
 		// SatoshiPerBitcoin constant.
-		originTxSatoshi := utxo.Amount()
+		originTxSatoshi := coin.Amount
 		if originTxSatoshi < 0 {
 			str := fmt.Sprintf("transaction output has negative "+
 				"value of %v", btcutil.Amount(originTxSatoshi))
@@ -1220,139 +1257,12 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		return err
 	}
 
-	scriptFlags, err := b.blockScriptFlags(node)
+	ctx, err := b.blockContext(node)
 	if err != nil {
 		return err
 	}
-	enforceBIP0016 := scriptFlags&txscript.ScriptBip16 != 0
-	enforceSegWit := scriptFlags&txscript.ScriptVerifyWitness != 0
 
-	// Count signature operations and check inputs in block order. This makes
-	// outputs available only after their creating transaction is checked.
-	// The preliminary block sanity checks count signature operations without
-	// the input scripts; the check here includes pay-to-script-hash inputs.
-	transactions := block.Transactions()
-	totalSigOpCost := 0
-	var totalFees int64
-	for i, tx := range transactions {
-		// Since the first (and only the first) transaction has
-		// already been verified to be a coinbase transaction,
-		// use i == 0 as an optimization for the flag to
-		// countP2SHSigOps for whether or not the transaction is
-		// a coinbase transaction rather than having to do a
-		// full coinbase check again.
-		sigOpCost, err := GetSigOpCost(tx, i == 0, view, enforceBIP0016,
-			enforceSegWit)
-		if err != nil {
-			return err
-		}
-
-		// Check for overflow or going over the limits.  We have to do
-		// this on every loop iteration to avoid overflow.
-		lastSigOpCost := totalSigOpCost
-		totalSigOpCost += sigOpCost
-		if totalSigOpCost < lastSigOpCost || totalSigOpCost > MaxBlockSigOpsCost {
-			str := fmt.Sprintf("block contains too many "+
-				"signature operations - got %v, max %v",
-				totalSigOpCost, MaxBlockSigOpsCost)
-			return ruleError(ErrTooManySigOps, str)
-		}
-
-		// Check the transaction inputs and accumulate the total fees.
-		txFee, err := CheckTransactionInputs(tx, node.height, view,
-			b.chainParams)
-		if err != nil {
-			return err
-		}
-
-		// Sum the total fees and ensure we don't overflow the
-		// accumulator.
-		lastTotalFees := totalFees
-		totalFees += txFee
-		if totalFees < lastTotalFees {
-			return ruleError(ErrBadFees, "total fees for block "+
-				"overflows accumulator")
-		}
-
-		// Add all of the outputs for this transaction which are not
-		// provably unspendable as available utxos.  Also, the passed
-		// spent txos slice is updated to contain an entry for each
-		// spent txout in the order each transaction spends them.
-		err = view.connectTransaction(tx, node.height, stxos)
-		if err != nil {
-			return err
-		}
-	}
-
-	// The total output values of the coinbase transaction must not exceed
-	// the expected subsidy value plus total transaction fees gained from
-	// mining the block.  It is safe to ignore overflow and out of range
-	// errors here because those error conditions would have already been
-	// caught by checkTransactionSanity.
-	var totalSatoshiOut int64
-	for _, txOut := range transactions[0].MsgTx().TxOut {
-		totalSatoshiOut += txOut.Value
-	}
-	expectedSatoshiOut := CalcBlockSubsidy(node.height, b.chainParams) +
-		totalFees
-	if totalSatoshiOut > expectedSatoshiOut {
-		str := fmt.Sprintf("coinbase transaction for block pays %v "+
-			"which is more than expected value of %v",
-			totalSatoshiOut, expectedSatoshiOut)
-		return ruleError(ErrBadCoinbaseValue, str)
-	}
-
-	// Skip scripts only when the best header chain proves this block is an
-	// ancestor of a configured checkpoint. A checkpoint at a higher height
-	// does not validate an off-checkpoint branch that has not reached it.
-	runScripts := !b.canFastAdd(&node.hash)
-
-	// Enforce sequence locks once CSV is active.
-	if scriptFlags&txscript.ScriptVerifyCheckSequenceVerify != 0 {
-		// We obtain the MTP of the *previous* block in order to
-		// determine if transactions in the current block are final.
-		medianTime := CalcPastMedianTime(node.parent)
-
-		// Additionally, if the CSV soft-fork package is now active,
-		// then we also enforce the relative sequence number based
-		// lock-times within the inputs of all transactions in this
-		// candidate block.
-		for _, tx := range block.Transactions() {
-			// A transaction can only be included within a block
-			// once the sequence locks of *all* its inputs are
-			// active.
-			sequenceLock, err := b.calcSequenceLock(node, tx, view,
-				false)
-			if err != nil {
-				return err
-			}
-			if !SequenceLockActive(sequenceLock, node.height,
-				medianTime) {
-				str := fmt.Sprintf("block contains " +
-					"transaction whose input sequence " +
-					"locks are not met")
-				return ruleError(ErrUnfinalizedTx, str)
-			}
-		}
-	}
-
-	// Now that the inexpensive checks are done and have passed, verify the
-	// transactions are actually allowed to spend the coins by running the
-	// expensive ECDSA signature check scripts.  Doing this last helps
-	// prevent CPU exhaustion attacks.
-	if runScripts {
-		err := checkBlockScripts(block, view, scriptFlags, b.sigCache,
-			b.hashCache)
-		if err != nil {
-			return err
-		}
-	}
-
-	// Update the best hash for view to include this block since all of its
-	// transactions have been connected.
-	view.SetBestHash(&node.hash)
-
-	return nil
+	return ctx.connect(block, view, stxos)
 }
 
 // CheckConnectBlockTemplate fully validates that connecting the passed block to
