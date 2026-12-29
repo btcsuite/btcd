@@ -15,6 +15,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/btcsuite/btclog"
 )
 
 // ScriptFlags is a bitmask defining additional operations or tests that will be
@@ -294,6 +295,11 @@ type Engine struct {
 	witnessProgram  []byte
 	inputAmount     int64
 	taprootCtx      *taprootExecutionCtx
+
+	// scriptRoom and stackRoom are what scripts and dstack start with, so
+	// that common scripts need no further allocations.
+	scriptRoom [3][]byte
+	stackRoom  [4][]byte
 
 	// stepCallback is an optional function that will be called every time
 	// a step has been performed during script execution.
@@ -1047,7 +1053,7 @@ func (vm *Engine) Step() (done bool, err error) {
 		}
 
 		// Alt stack doesn't persist between scripts.
-		_ = vm.astack.DropN(vm.astack.Depth())
+		vm.astack.stk = vm.astack.stk[:0]
 
 		// The number of operations is per script.
 		vm.numOps = 0
@@ -1127,6 +1133,32 @@ func copyStack(stk [][]byte) [][]byte {
 	return c
 }
 
+// tracePC logs the opcode that is executed next.
+func (vm *Engine) tracePC() {
+	log.Tracef("%v", newLogClosure(func() string {
+		dis, err := vm.DisasmPC()
+		if err != nil {
+			return fmt.Sprintf("stepping - failed to disasm pc: %v", err)
+		}
+		return fmt.Sprintf("stepping %v", dis)
+	}))
+}
+
+// traceStacks logs the stacks that aren't empty.
+func (vm *Engine) traceStacks() {
+	log.Tracef("%v", newLogClosure(func() string {
+		var dstr, astr string
+		if vm.dstack.Depth() != 0 {
+			dstr = "Stack:\n" + vm.dstack.String()
+		}
+		if vm.astack.Depth() != 0 {
+			astr = "AltStack:\n" + vm.astack.String()
+		}
+
+		return dstr + astr
+	}))
+}
+
 // Execute will execute all scripts in the script engine and return either nil
 // for successful validation or an error if one occurred.
 func (vm *Engine) Execute() (err error) {
@@ -1153,33 +1185,22 @@ func (vm *Engine) Execute() (err error) {
 		}
 	}
 
+	// The arguments of a log call are allocated even if nothing is logged,
+	// which adds up with two for every opcode.
+	trace := log.Level() <= btclog.LevelTrace
+
 	done := false
 	for !done {
-		log.Tracef("%v", newLogClosure(func() string {
-			dis, err := vm.DisasmPC()
-			if err != nil {
-				return fmt.Sprintf("stepping - failed to disasm pc: %v", err)
-			}
-			return fmt.Sprintf("stepping %v", dis)
-		}))
-
+		if trace {
+			vm.tracePC()
+		}
 		done, err = vm.Step()
 		if err != nil {
 			return err
 		}
-		log.Tracef("%v", newLogClosure(func() string {
-			var dstr, astr string
-
-			// Log the non-empty stacks when tracing.
-			if vm.dstack.Depth() != 0 {
-				dstr = "Stack:\n" + vm.dstack.String()
-			}
-			if vm.astack.Depth() != 0 {
-				astr = "AltStack:\n" + vm.astack.String()
-			}
-
-			return dstr + astr
-		}))
+		if trace {
+			vm.traceStacks()
+		}
 
 		if vm.stepCallback != nil {
 			scriptIdx := vm.scriptIdx
@@ -1489,9 +1510,7 @@ func getStack(stack *stack) [][]byte {
 // setStack sets the stack to the contents of the array where the last item in
 // the array is the top item in the stack.
 func setStack(stack *stack, data [][]byte) {
-	// This can not error. Only errors are for invalid arguments.
-	_ = stack.DropN(stack.Depth())
-
+	stack.stk = stack.stk[:0]
 	for i := range data {
 		stack.PushByteArray(data[i])
 	}
@@ -1622,7 +1641,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	// it possible to have a situation where P2SH would not be a soft fork
 	// when it should be. The same goes for segwit which will pull in
 	// additional scripts for execution from the witness stack.
-	vm := Engine{
+	vm := &Engine{
 		flags:          flags,
 		sigCache:       sigCache,
 		hashCache:      hashCache,
@@ -1661,7 +1680,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	// scripts to be executed in sequence.  For example, with a
 	// pay-to-script-hash transaction, there will be ultimately be a third
 	// script to execute.
-	scripts := [][]byte{scriptSig, scriptPubKey}
+	scripts := append(vm.scriptRoom[:0], scriptSig, scriptPubKey)
 	for _, scr := range scripts {
 		if len(scr) > MaxScriptSize {
 			str := fmt.Sprintf("script size %d is larger than max allowed "+
@@ -1675,6 +1694,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 		}
 	}
 	vm.scripts = scripts
+	vm.dstack.stk = vm.stackRoom[:0]
 
 	// Advance the program counter to the public key script if the signature
 	// script is empty since there is nothing to execute for it in that case.
@@ -1713,7 +1733,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	vm.tx = *tx
 	vm.txIdx = txIdx
 
-	return &vm, nil
+	return vm, nil
 }
 
 // NewEngine returns a new script engine with a script execution callback set.
