@@ -23,6 +23,7 @@ import (
 // TestAssembler checks that the leaves partition the chain for every order of
 // arrival, and that none is lighter than the target without a reason.
 func TestAssembler(t *testing.T) {
+	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
 		n := rapid.IntRange(1, 60).Draw(t, "blocks")
 		target := rapid.IntRange(1, 30).Draw(t, "target")
@@ -63,6 +64,7 @@ func TestAssembler(t *testing.T) {
 // TestArchive checks that blocks survive a restart, and that a torn write takes
 // nothing with it but itself.
 func TestArchive(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a, err := OpenArchive(dir)
 	require.NoError(t, err)
@@ -129,6 +131,7 @@ func TestArchive(t *testing.T) {
 // TestWindows checks that a window is complete exactly when all of its blocks
 // and coins are there, and that it returns the coins in order.
 func TestWindows(t *testing.T) {
+	t.Parallel()
 	var done []int
 	w := newWindows(t.TempDir(), 1, 6, 3, func(i int) {
 		done = append(done, i)
@@ -212,6 +215,7 @@ func TestWindows(t *testing.T) {
 
 // TestCommitted alters a block in the ways that leave its hash alone.
 func TestCommitted(t *testing.T) {
+	t.Parallel()
 	groups, err := fullblocktests.Generate(false)
 	require.NoError(t, err)
 	var good *wire.MsgBlock

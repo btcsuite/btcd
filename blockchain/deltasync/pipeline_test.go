@@ -27,18 +27,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newChain returns a chain that has only the genesis block.
-func newChain(t *testing.T, params *chaincfg.Params) *blockchain.BlockChain {
-	db, err := database.Create("ffldb", filepath.Join(t.TempDir(), "db"),
-		wire.MainNet)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	// A chain sets the clock of its deployments, so chains of tests that run at
-	// the same time can't share them.
-	copied := *params
-	for i := range copied.Deployments {
-		d := &copied.Deployments[i]
+// ownDeployments returns the parameters with deployments of their own. A chain
+// sets the clock of its deployments, so chains of tests that run at the same time
+// can't share them.
+func ownDeployments(params chaincfg.Params) chaincfg.Params {
+	for i := range params.Deployments {
+		d := &params.Deployments[i]
 		d.DeploymentStarter = chaincfg.NewMedianTimeDeploymentStarter(
 			d.DeploymentStarter.(*chaincfg.
 				MedianTimeDeploymentStarter).StartTime(),
@@ -48,6 +42,18 @@ func newChain(t *testing.T, params *chaincfg.Params) *blockchain.BlockChain {
 				MedianTimeDeploymentEnder).EndTime(),
 		)
 	}
+
+	return params
+}
+
+// newChain returns a chain that has only the genesis block.
+func newChain(t *testing.T, params *chaincfg.Params) *blockchain.BlockChain {
+	db, err := database.Create("ffldb", filepath.Join(t.TempDir(), "db"),
+		wire.MainNet)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	copied := ownDeployments(*params)
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: db, ChainParams: &copied,
 		TimeSource: blockchain.NewMedianTime(),
@@ -146,6 +152,7 @@ func summarizeInOrder(blocks []*wire.MsgBlock) *Summary {
 // TestFullBlocks compares the verdicts of the pipeline with the ones that the
 // consensus tests of btcd expect, for every block they contain.
 func TestFullBlocks(t *testing.T) {
+	t.Parallel()
 	groups, err := fullblocktests.Generate(false)
 	require.NoError(t, err)
 
@@ -344,6 +351,7 @@ func heavyChain(t *testing.T, invalid int) []*wire.MsgBlock {
 // TestLastBlockShared checks that a verifier without a block helps with the
 // scripts of the last one, and that the outcome is the same as without help.
 func TestLastBlockShared(t *testing.T) {
+	t.Parallel()
 	const invalid = 2345
 	for _, i := range []int{-1, invalid} {
 		chain := heavyChain(t, i)
@@ -369,6 +377,7 @@ func TestLastBlockShared(t *testing.T) {
 // TestVerifierStays checks that a verifier helps others until the last of them is
 // done, although there are no more blocks to hand out.
 func TestVerifierStays(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{
 		blocks: make(chan verifyTask), help: make(chan func()),
 	}
@@ -398,6 +407,7 @@ func TestVerifierStays(t *testing.T) {
 // TestMuHash checks the hash against the vector in Bitcoin Core's
 // MuHash3072 unit test, {0} * {1} / {2}.
 func TestMuHash(t *testing.T) {
+	t.Parallel()
 	element := func(b byte) *MuHash {
 		h := NewMuHash()
 		data := make([]byte, 32)

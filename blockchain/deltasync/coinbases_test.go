@@ -50,6 +50,7 @@ func readSamples(t *testing.T, name string) map[int32][]byte {
 // TestMainnetRepeatedCoinBases joins the four real mainnet blocks that hold the
 // two pairs of repeated coinbases.
 func TestMainnetRepeatedCoinBases(t *testing.T) {
+	t.Parallel()
 	real := make(map[int32]*btcutil.Block)
 	for h, raw := range readSamples(t, "mainnet_repeated_coinbases.txt") {
 		block, err := btcutil.NewBlockFromBytes(raw)
@@ -162,6 +163,7 @@ func TestMainnetRepeatedCoinBases(t *testing.T) {
 // TestMainnetFutureHeights checks the real mainnet coinbases from before BIP0034
 // that start with the two lowest heights after it.
 func TestMainnetFutureHeights(t *testing.T) {
+	t.Parallel()
 	coinBases := make(map[int32]*btcutil.Tx)
 	for h, raw := range readSamples(t, "mainnet_future_heights.txt") {
 		tx, err := btcutil.NewTxFromBytes(raw)
@@ -218,6 +220,7 @@ func TestMainnetFutureHeights(t *testing.T) {
 // TestSkippedClaim checks that a coinbase that was overwritten may start with the
 // height of a later block, and be the same as the coinbase there.
 func TestSkippedClaim(t *testing.T) {
+	t.Parallel()
 	tx := wire.NewMsgTx(1)
 	tx.AddTxIn(&wire.TxIn{SignatureScript: []byte{txscript.OP_5}})
 	same := btcutil.NewTx(tx)
@@ -246,6 +249,7 @@ func TestSkippedClaim(t *testing.T) {
 
 // TestCoinBases compares the check with a search through all pairs.
 func TestCoinBases(t *testing.T) {
+	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
 		tip := rapid.Int32Range(1, 20).Draw(t, "tip")
 		bip34 := rapid.Int32Range(0, tip+3).Draw(t, "bip34")
@@ -328,6 +332,7 @@ func TestCoinBases(t *testing.T) {
 // TestMainnetStart validates the first blocks of mainnet with all scripts, in
 // random order.
 func TestMainnetStart(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../testdata/blk_0_to_14131.dat")
 	require.NoError(t, err)
 
@@ -361,6 +366,7 @@ func TestMainnetStart(t *testing.T) {
 // TestLateBIP34 runs chains through the pipeline on a network where BIP0034
 // starts late, as on mainnet.
 func TestLateBIP34(t *testing.T) {
+	t.Parallel()
 	params := chaincfg.RegressionNetParams
 	params.BIP0034Height = 10
 	params.BIP0034Hash = nil
@@ -489,6 +495,7 @@ func TestLateBIP34(t *testing.T) {
 
 // TestReleased checks which blocks a sync can do without.
 func TestReleased(t *testing.T) {
+	t.Parallel()
 	m := &manifest{
 		Rules: manifestRules{Window: 10}, Tip: 60,
 		Deltas:  []coindelta.Range{{From: 0, To: 15}, {From: 21, To: 45}},

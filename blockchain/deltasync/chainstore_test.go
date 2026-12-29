@@ -230,7 +230,7 @@ func (n *node) load(t *testing.T, db database.DB) {
 
 // loadPruned hides BulkLoad, so the chain only writes in transactions.
 func (n *node) loadPruned(db database.DB, target uint64) error {
-	params := chaincfg.RegressionNetParams
+	params := ownDeployments(chaincfg.RegressionNetParams)
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: struct{ database.DB }{db}, ChainParams: &params,
 		Prune: target, ResumeHandoff: n.resume,
@@ -415,6 +415,7 @@ func handOver(t *testing.T, n *node, blocks []*wire.MsgBlock, dir string) error 
 // one that connected every block, and that it stays the same through later
 // blocks and reorganizations, of which some go below the handoff.
 func TestHandoff(t *testing.T) {
+	t.Parallel()
 	const tip = 420
 	seed := rand.Uint64()
 	t.Logf("seed %d", seed)
@@ -525,6 +526,7 @@ func (c *crashingDB) Update(fn func(database.Tx) error) error {
 // after some of the earlier ones. Whatever is left must be a chain at the
 // genesis block that can sync in either way.
 func TestHandoffCrash(t *testing.T) {
+	t.Parallel()
 	const tip = 300
 	rng := rand.New(rand.NewPCG(1, 2))
 	main := (&branch{rng: rng}).mine(tip)
@@ -667,7 +669,7 @@ func (p *partialIndex) HandoffBlock(block *btcutil.Block,
 
 // loadIndexed opens the chain with the filter index.
 func (n *node) loadIndexed(t *testing.T) {
-	params := chaincfg.RegressionNetParams
+	params := ownDeployments(chaincfg.RegressionNetParams)
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: n.db, ChainParams: &params,
 		TimeSource: blockchain.NewMedianTime(),
@@ -683,6 +685,7 @@ func (n *node) loadIndexed(t *testing.T) {
 // TestHandoffFilters checks that a handoff leaves the same filter index as
 // connecting every block does, also after a crash.
 func TestHandoffFilters(t *testing.T) {
+	t.Parallel()
 	const tip, many = 300, 1 << 30
 	rng := rand.New(rand.NewPCG(7, 8))
 	main := (&branch{rng: rng}).mine(tip)
@@ -753,6 +756,7 @@ func TestHandoffFilters(t *testing.T) {
 // TestHandoffInvalid checks that a script which fails when the coins are already
 // being written leaves a chain at the genesis block.
 func TestHandoffInvalid(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(5, 6))
 	good := (&branch{rng: rng}).mine(150)
 	bad := good.fork(150).spendBadly()
@@ -773,6 +777,7 @@ func TestHandoffInvalid(t *testing.T) {
 
 // TestHandoffRefuses checks the conditions for a handoff.
 func TestHandoffRefuses(t *testing.T) {
+	t.Parallel()
 	main := (&branch{rng: rand.New(rand.NewPCG(3, 4))}).mine(3)
 	dir := t.TempDir()
 	n := openNode(t, filepath.Join(dir, "db"))
@@ -821,6 +826,7 @@ func (n *node) addHeaders(t *testing.T, blocks []*wire.MsgBlock) {
 // in which they came. Whether btcd goes on by itself or after a second handoff
 // to a lower height, pruning must leave it the blocks that it may need.
 func TestHandoffPrune(t *testing.T) {
+	t.Parallel()
 	const (
 		tip      = 1200
 		keep     = 288
@@ -914,6 +920,7 @@ func testPruned(t *testing.T, n *node, main *branch, height int, target uint64,
 // TestHandoffOver checks that nothing can be done with a handoff that has ended,
 // and that it doesn't end a later one.
 func TestHandoffOver(t *testing.T) {
+	t.Parallel()
 	const tip = 120
 	main := (&branch{rng: rand.New(rand.NewPCG(11, 9))}).mine(tip + 10)
 	dir := t.TempDir()
@@ -980,6 +987,7 @@ func TestHandoffOver(t *testing.T) {
 // TestHandoffInvalidated checks that a chain can't be moved past a block that
 // was marked as invalid.
 func TestHandoffInvalidated(t *testing.T) {
+	t.Parallel()
 	main := (&branch{rng: rand.New(rand.NewPCG(3, 4))}).mine(5)
 	n := openNode(t, filepath.Join(t.TempDir(), "db"))
 	n.addHeaders(t, main.blocks)
@@ -1021,6 +1029,7 @@ func (s *lossyStore) Get(height int32) ([]byte, error) {
 // TestHandoffMissing checks that the chain doesn't move if a block is not
 // stored, although it was checked.
 func TestHandoffMissing(t *testing.T) {
+	t.Parallel()
 	const tip = 20
 	main := (&branch{rng: rand.New(rand.NewPCG(3, 4))}).mine(tip)
 	dir := t.TempDir()
@@ -1063,6 +1072,7 @@ func TestHandoffMissing(t *testing.T) {
 // TestHandoffReorgBack leaves the last blocks of a handoff and returns to them
 // after pruning. An archive has all blocks but these, so they are stored first.
 func TestHandoffReorgBack(t *testing.T) {
+	t.Parallel()
 	const (
 		tip      = 900
 		depth    = 3
@@ -1099,6 +1109,7 @@ func TestHandoffReorgBack(t *testing.T) {
 // TestHandoffPruneCrash kills a pruning node that goes on after an abandoned
 // handoff, which stored the last blocks first.
 func TestHandoffPruneCrash(t *testing.T) {
+	t.Parallel()
 	const (
 		tip      = 900
 		fileSize = 40_000
@@ -1136,6 +1147,7 @@ func TestHandoffPruneCrash(t *testing.T) {
 // TestHandoffPrunes prunes during the sync and fails at some of the times that
 // this happens. A later sync goes on from there, or btcd does by itself.
 func TestHandoffPrunes(t *testing.T) {
+	t.Parallel()
 	const (
 		tip      = 1500
 		keep     = 288
@@ -1192,8 +1204,9 @@ func TestHandoffPrunes(t *testing.T) {
 			path := filepath.Join(dir, "db")
 			open := func() *node {
 				n := openNodeWith(t, path, true)
+				own := ownDeployments(*params)
 				chain, err := blockchain.New(&blockchain.Config{
-					DB: n.db, ChainParams: params,
+					DB: n.db, ChainParams: &own,
 					ResumeHandoff: true,
 					TimeSource:    blockchain.NewMedianTime(),
 					SigCache:      txscript.NewSigCache(1000),
