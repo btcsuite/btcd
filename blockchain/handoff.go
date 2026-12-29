@@ -102,8 +102,8 @@ var errHandoff = errors.New("a handoff is in progress")
 // errHandoffOver is returned by the methods of a Handoff that has ended.
 var errHandoffOver = errors.New("the handoff is over")
 
-// Handoff moves a chain that is at its genesis block to the state after a later
-// block, which the caller has computed and validated in another way than by
+// Handoff moves a chain to the state after a later block of the best header
+// chain, which the caller has computed and validated in another way than by
 // connecting the blocks one by one.
 //
 // The parts of the new state may be written in any order while they are still
@@ -120,7 +120,14 @@ var errHandoffOver = errors.New("the handoff is over")
 //   - Commit then writes the block index, the best state, the end of the indexes
 //     and the consistency hash of the UTXO set in one transaction.
 //
-// If the chain has a coin store, LoadCoins replaces it. The store then belongs to a
+// A chain that is past its genesis block, which only one with a coin store can
+// be, takes what the new blocks do to its coins instead of the whole set.
+// LoadCoins then only keeps it, and Commit applies it to the store after the
+// database has the new blocks on disk. If that is interrupted, the chain is
+// ahead of the store, and New connects the blocks to it as after any crash. See
+// formal/tla/catchup.
+//
+// Otherwise, if the chain has a coin store, LoadCoins replaces it. The store then belongs to a
 // block that the chain doesn't have until Commit, and New either keeps it for
 // another handoff or empties it.
 //
@@ -139,6 +146,11 @@ type Handoff struct {
 	chain *BlockChain
 	tip   *blockNode
 	HandoffConfig
+
+	// from is the block that the chain is at, and delta what LoadCoins was
+	// given if that is not the genesis block.
+	from  *blockNode
+	delta *coindelta.Delta
 
 	// numTxns has the number of transactions of each block that PutSpent was
 	// called for, and zero for the others.
@@ -242,15 +254,18 @@ func (w *handoffWrite) size() int {
 // NewHandoff starts a handoff of the state after the block at height tip of the
 // best header chain.
 //
-// The database must hold no state but that of the genesis block. The chain must
-// not prune or maintain indexes. Both can be switched on when it is opened
-// again, and the handoff can do them by itself.
+// The database must hold no state but that of the genesis block, or the chain
+// must have a coin store and its best block must be an ancestor of the one at
+// tip. The chain must not prune or maintain indexes. Both can be switched on
+// when it is opened again. A handoff from the genesis block can do them by
+// itself.
 //
 // This function is safe for concurrent access.
 func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) {
 	b.chainLock.Lock()
 	defer b.chainLock.Unlock()
 
+	from := b.bestChain.Tip()
 	switch {
 	case b.handoff && b.handoffCoins == nil && !b.handoffStore:
 		return nil, errHandoff
@@ -259,13 +274,23 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 		return nil, errors.New("handoff to a chain with indexes or " +
 			"pruning")
 
-	case b.bestChain.Tip().height != 0:
+	case from.height != 0 && b.utxoCache.coins == nil:
 		return nil, fmt.Errorf("handoff to a chain that is at height "+
-			"%d already", b.bestChain.Tip().height)
+			"%d already: %w", from.height, ErrNoCoinStore)
+
+	case from.height != 0 && (len(cfg.Indexes) > 0 || cfg.PruneTarget != 0):
+		return nil, errors.New("a handoff can only prune and index " +
+			"from the genesis block")
 	}
 	node := b.bestHeader.NodeByHeight(tip)
 	if tip < 1 || node == nil {
 		return nil, fmt.Errorf("no header at height %d", tip)
+	}
+	if from.height != 0 && (tip <= from.height ||
+		node.Ancestor(from.height) != from) {
+
+		return nil, fmt.Errorf("block %v is not after the best block "+
+			"%v", node.hash, from.hash)
 	}
 	for n := node; n != nil; n = n.parent {
 		if b.index.NodeStatus(n).KnownInvalid() {
@@ -286,6 +311,9 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 		pruned, err := dbTx.BeenPruned()
 		if err != nil {
 			return err
+		}
+		if from.height != 0 {
+			return nil
 		}
 		if pruned && cfg.PruneTarget == 0 {
 			return errors.New("handoff to a pruned database")
@@ -336,8 +364,9 @@ func (b *BlockChain) NewHandoff(tip int32, cfg HandoffConfig) (*Handoff, error) 
 	b.oldestOrphan = nil
 
 	h := &Handoff{
-		chain: b, tip: node, coins: coins, HandoffConfig: cfg,
-		loaded: loaded, replaced: loaded,
+		chain: b, tip: node, from: from, coins: coins,
+		HandoffConfig: cfg,
+		loaded:        loaded, replaced: loaded,
 		numTxns: make([]atomic.Uint32, tip+1),
 		done:    make(chan struct{}),
 	}
@@ -561,7 +590,7 @@ func (h *Handoff) Sync() error {
 //
 // This function is safe for concurrent access.
 func (h *Handoff) Restore(height int32, txns uint32) error {
-	if height < 1 || height > h.tip.height {
+	if height <= h.from.height || height > h.tip.height {
 		return fmt.Errorf("no block at height %d in the handoff", height)
 	}
 	if h.PruneTarget != 0 && len(h.Indexes) > 0 {
@@ -620,7 +649,9 @@ func (h *Handoff) FetchBlock(hash *chainhash.Hash) ([]byte, error) {
 // This function is safe for concurrent access.
 func (h *Handoff) PutSpent(block *btcutil.Block, spent []SpentTxOut) error {
 	node := h.tip.Ancestor(block.Height())
-	if node == nil || node.height == 0 || node.hash != *block.Hash() {
+	if node == nil || node.height <= h.from.height ||
+		node.hash != *block.Hash() {
+
 		return fmt.Errorf("block %v at height %d is not in the chain "+
 			"of the handoff", block.Hash(), block.Height())
 	}
@@ -744,7 +775,10 @@ func appendCoin(b []byte, coin *coindelta.Coin) []byte {
 	return b
 }
 
-// LoadCoins stores the UTXO set, which must be the one after the tip. The blocks
+// LoadCoins stores the UTXO set, which must be the one after the tip, or for a
+// chain that is past its genesis block the delta of the blocks after the best
+// one, whose spends must all be of coins of the chain. That delta must stay open
+// until Commit. The blocks
 // may still be under validation, since only Commit puts the set to use. It holds
 // about twice memory bytes of coins at a time, besides what the database caches, and
 // reads the whole set as often as that takes. If the chain was opened with
@@ -755,6 +789,18 @@ func appendCoin(b []byte, coin *coindelta.Coin) []byte {
 func (h *Handoff) LoadCoins(ctx context.Context, utxos *coindelta.Delta,
 	workers int, memory int64) error {
 
+	if h.from.height != 0 {
+		if utxos.From() != h.from.height+1 ||
+			utxos.To() != h.tip.height+1 {
+
+			return fmt.Errorf("the delta of blocks %d to %d is not "+
+				"that of the blocks %d to %d", utxos.From(),
+				utxos.To()-1, h.from.height+1, h.tip.height)
+		}
+		h.delta, h.loaded = utxos, true
+
+		return nil
+	}
 	if utxos.From() != 0 || utxos.To() != h.tip.height+1 ||
 		utxos.NumSpends() != 0 {
 
@@ -1150,14 +1196,19 @@ func (h *Handoff) Commit() error {
 	if err := h.finishWrites(); err != nil {
 		return err
 	}
-	nodes := make([]*blockNode, h.tip.height+1)
-	for n := h.tip; n != nil; n = n.parent {
-		nodes[n.height] = n
+	// These are the blocks that are new to the chain.
+	first := h.from.height + 1
+	nodes := make([]*blockNode, h.tip.height+1-first)
+	for n := h.tip; n.height >= first; n = n.parent {
+		nodes[n.height-first] = n
 	}
 
 	// The genesis block has one transaction.
 	totalTxns := uint64(1)
-	for _, n := range nodes[1:] {
+	if h.from.height != 0 {
+		totalTxns = h.chain.BestSnapshot().TotalTxns
+	}
+	for _, n := range nodes {
 		num := h.numTxns[n.height].Load()
 		if num == 0 {
 			return fmt.Errorf("no spent outputs for the block at "+
@@ -1186,7 +1237,7 @@ func (h *Handoff) Commit() error {
 			uint64(len(block.Transactions())), totalTxns,
 			CalcPastMedianTime(h.tip))
 
-		for _, n := range nodes[1:] {
+		for _, n := range nodes {
 			has, err := dbTx.HasBlock(&n.hash)
 			if err != nil {
 				return err
@@ -1207,9 +1258,11 @@ func (h *Handoff) Commit() error {
 				return err
 			}
 		}
-		hashes := make([]chainhash.Hash, len(nodes))
-		for i, n := range nodes {
-			hashes[i] = n.hash
+		// A handoff with indexes starts at the genesis block, so these
+		// are all hashes of the chain by height.
+		hashes := []chainhash.Hash{h.from.hash}
+		for _, n := range nodes {
+			hashes = append(hashes, n.hash)
 		}
 		for _, index := range h.Indexes {
 			height, err := index.FinishHandoff(dbTx, hashes)
@@ -1242,7 +1295,7 @@ func (h *Handoff) Commit() error {
 	}
 
 	b.index.Lock()
-	for _, n := range nodes[1:] {
+	for _, n := range nodes {
 		n.status = status
 	}
 	b.index.Unlock()
@@ -1257,6 +1310,13 @@ func (h *Handoff) Commit() error {
 	b.checkpointNode, b.nextCheckpoint = nil, nil
 	b.handoff = false
 	h.over = true
+	if h.delta == nil {
+		return nil
+	}
 
-	return nil
+	// The chain has the blocks now, and the coin store has to follow. If it
+	// can't, the next start connects them to it.
+	err = b.applyDelta(context.Background(), h.delta, h.tip.hash)
+
+	return b.utxoCache.coins.changed(err)
 }
