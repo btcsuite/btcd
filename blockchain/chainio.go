@@ -1181,6 +1181,13 @@ func (b *BlockChain) createChainState() error {
 			}
 		}
 
+		if b.coinStoreForNew {
+			err := dbTx.Metadata().Put(coinStoreKeyName, []byte{1})
+			if err != nil {
+				return err
+			}
+		}
+
 		// Save the genesis block to the block index database.
 		err = dbStoreBlockNode(dbTx, node)
 		if err != nil {

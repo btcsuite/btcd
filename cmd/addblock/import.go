@@ -354,16 +354,19 @@ func newBlockImporter(db database.DB, r io.ReadSeeker) (*blockImporter, error) {
 		indexManager = storeIndex
 	}
 
+	// Without --coinstore the store is used if the database records that.
 	var coinDir string
+	defaultCoinDir := filepath.Join(cfg.DataDir, "coins")
 	if cfg.CoinStore {
-		coinDir = filepath.Join(cfg.DataDir, "coins")
+		coinDir = defaultCoinDir
 	}
 	chain, err := blockchain.New(&blockchain.Config{
-		DB:           db,
-		ChainParams:  activeNetParams,
-		TimeSource:   blockchain.NewMedianTime(),
-		IndexManager: indexManager,
-		CoinDir:      coinDir,
+		DB:             db,
+		ChainParams:    activeNetParams,
+		TimeSource:     blockchain.NewMedianTime(),
+		IndexManager:   indexManager,
+		CoinDir:        coinDir,
+		DefaultCoinDir: defaultCoinDir,
 	})
 	if err != nil {
 		if storeIndex != nil {

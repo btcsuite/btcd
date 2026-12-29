@@ -130,6 +130,9 @@ type BlockChain struct {
 	// spendFilesForNew is Config.SpendFilesForNew without Config.NoSpendFiles.
 	spendFilesForNew bool
 
+	// coinStoreForNew is Config.CoinStoreForNew.
+	coinStoreForNew bool
+
 	// These fields are related to the memory block index.  They both have
 	// their own locks, however they are often also protected by the chain
 	// lock to help prevent logic races when blocks are being processed.
@@ -2366,6 +2369,15 @@ type Config struct {
 	// the chain is opened. Close must be called at the end.
 	CoinDir string
 
+	// DefaultCoinDir is used like CoinDir if that is empty and the database
+	// records that its UTXO set is in a coin store.
+	DefaultCoinDir string
+
+	// CoinStoreForNew makes a database that this call initializes record that
+	// its UTXO set is in a coin store. CoinDir or DefaultCoinDir must say where
+	// that is. It has no effect on other databases.
+	CoinStoreForNew bool
+
 	// SpendFiles keeps new entries of the spend journal in flat files, which the
 	// database writes only once, and NoSpendFiles keeps them in the database.
 	// Without either, the database does what it was made to do. It can be changed
@@ -2447,6 +2459,8 @@ func New(config *Config) (_ *BlockChain, err error) {
 		deploymentCaches:    newThresholdCaches(chaincfg.DefinedDeployments),
 		pruneTarget:         config.Prune,
 		spendFilesForNew:    config.SpendFilesForNew && !config.NoSpendFiles,
+		coinStoreForNew: config.CoinStoreForNew &&
+			(config.CoinDir != "" || config.DefaultCoinDir != ""),
 	}
 
 	// Ensure all the deployments are synchronized with our clock if
@@ -2491,9 +2505,13 @@ func New(config *Config) (_ *BlockChain, err error) {
 	}
 	resume := config.ResumeHandoff && config.IndexManager == nil &&
 		config.Prune == 0
-	if config.CoinDir != "" {
+	coinDir, err := b.coinDir(config)
+	if err != nil {
+		return nil, err
+	}
+	if coinDir != "" {
 		err := b.openCoins(
-			config.CoinDir, config.RebuildUtxoSet,
+			coinDir, config.RebuildUtxoSet,
 			resume && !config.RebuildUtxoSet, config.Interrupt,
 		)
 		if err != nil {
@@ -2512,7 +2530,7 @@ func New(config *Config) (_ *BlockChain, err error) {
 		}
 		b.handoff, b.handoffCoins = coins != nil, coins
 	}
-	if !b.handoff && config.CoinDir == "" {
+	if !b.handoff && coinDir == "" {
 		err := b.maybeRebuildUtxoSet(
 			config.RebuildUtxoSet, config.Interrupt,
 		)

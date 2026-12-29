@@ -537,6 +537,65 @@ func TestCoinSetPrepare(t *testing.T) {
 	require.EqualValues(t, 2, count())
 }
 
+// TestCoinStoreDefault checks which databases use the coin store without being
+// told to: those that were made with CoinStoreForNew.
+func TestCoinStoreDefault(t *testing.T) {
+	uses := func(n *coinNode) bool { return n.utxoCache.coins != nil }
+	for _, test := range []struct {
+		name     string
+		forNew   bool
+		explicit bool
+		recorded bool
+	}{
+		{name: "new", forNew: true, recorded: true},
+		{name: "old"},
+		{name: "asked once", explicit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := newCoinTest(t, 3)
+			n := c.node
+			def := func(cfg *Config) {
+				cfg.DefaultCoinDir = n.path("coins")
+				cfg.CoinStoreForNew = true
+			}
+
+			// btcd sets both fields for every database. Only the first
+			// start decides what is recorded.
+			made := def
+			if !test.forNew {
+				made = func(*Config) {}
+			}
+			require.NoError(t, n.open(test.explicit, made))
+			require.Equal(t, test.recorded || test.explicit, uses(n))
+			recorded, err := CoinStoreByDefault(n.db)
+			require.NoError(t, err)
+			require.Equal(t, test.recorded, recorded)
+			c.ops = append(c.ops, wire.OutPoint{})
+			c.tip = c.extend(c.tip, 10)
+			n.close()
+
+			require.NoError(t, n.open(false, def))
+			require.Equal(t, test.recorded, uses(n))
+			c.check(20)
+			c.tip = c.extend(c.tip, 5)
+			n.close()
+
+			// Without a directory, the set in the database is used
+			// again, and catches up.
+			require.NoError(t, n.open(false))
+			require.False(t, uses(n))
+			c.check(20)
+			c.tip = c.extend(c.tip, 5)
+			n.close()
+
+			require.NoError(t, n.open(false, def))
+			require.Equal(t, test.recorded, uses(n))
+			c.check(20)
+			n.close()
+		})
+	}
+}
+
 // TestCoinStoreUnknown checks that a store is refused, and stays, if it belongs to
 // another chain and nothing can replace it.
 func TestCoinStoreUnknown(t *testing.T) {
