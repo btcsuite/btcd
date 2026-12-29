@@ -3414,6 +3414,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 	if !cfg.DisableRPC {
 		// Setup listeners for the configured RPC listen addresses and
 		// TLS settings.
+		initialRPC.stop()
 		rpcListeners, err := setupRPCListeners()
 		if err != nil {
 			return nil, err
