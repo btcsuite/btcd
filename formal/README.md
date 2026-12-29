@@ -1,0 +1,50 @@
+# Formal models
+
+These models cover the parts of the parallel sync where a mistake would be hard
+to find by testing. Each directory has a `check.sh` that runs everything and
+fails if an outcome differs from the one that is checked in.
+
+## `lean/coindelta`: the coin join
+
+Lean 4 proofs about `blockchain/coindelta`, without `sorry`. The axioms that
+each theorem uses are in `axioms.txt`. Run `check.sh` with `lake` in the path.
+
+| Theorem | What it says |
+| --- | --- |
+| `complete` | Every split of a valid chain, merged in every order that keeps neighbors together, succeeds, and reports the same matches as sequential validation. |
+| `sound` | If the merges of a chain that creates each outpoint at most once succeed and leave no spend, the chain is valid. |
+| `unsound_without_uniqueness` | The condition is needed: an example that creates an outpoint twice is accepted. |
+| `delta_decides` | Both directions, for a whole chain with many outpoints. |
+| `early` | `Store.Resolve` finds the match that the merge would have found. |
+| `no_overdraft` | If the merges succeed and leave no spend, no prefix of the chain spends an outpoint more often than it creates it, however often it is created. |
+| `ids_unique`, `accepted_valid` | If the merges succeed and no two coinbases have the same ID, no two transactions do, and the chain is valid. |
+| `check_unique` | Two coinbases with the same ID are found by comparing those from before BIP 34 with each other, and with the one block whose height they start with. |
+| `skip_overwritten` | A coinbase that was overwritten before anything spent it can be left out. `skip_needs_unspent` shows that the condition is needed. |
+| `ledger_order` | The limit on the sum of a transaction's inputs doesn't depend on the order in which they are added. |
+| `resume_decides` | A run that starts from saved deltas, and merges the rest in any order, accepts the same chains and ends with the same coins as one without a crash. |
+| `resume_matches` | The matches in the logs, for each saved delta, and those that the later run reports are together those of a run without a crash. |
+| `stale` | A match that an earlier run has logged, but whose merge was lost, is a copy of one that counts. |
+
+| Lean | Go |
+| --- | --- |
+| `Entry.mul` | `mergeShard` |
+| `Entry.eval` | `Build` for the leaves, `Merge` and `Store.Merge` for the nodes |
+| `Tree.coin`, `merged` | `resolveShard`, for `Store.Resolve` |
+| `Tx.ops`, `chainOps` | what `Build` does with the transactions of a chain |
+| `hearly`, `hclaim` in `check_unique` | the two loops of `coinBases.check` in `blockchain/deltasync` |
+| `Resumed.saved` | `Engine.Restore` |
+| `Resumed.kept` | the logs that `windows.restore` reads |
+| `foldl` with a cap in `Ledger.lean` | `Ledger.Record` |
+
+The proofs are about the model. `vectors.txt` connects it to the code: Lean
+writes the outcome of 550 small trees of operations, and `TestLeanVectors`
+replays them in Go. `Store.Resolve` isn't part of the vectors. `TestEngine`
+compares it with sequential validation of random chains.
+
+The condition that no outpoint is created twice is checked by
+`deltasync.Pipeline`, on all networks. It is stricter than BIP 30, which allows
+a transaction to repeat once all outputs of the first are spent. No such case is
+known on mainnet. The two coinbases that were overwritten there are left out by
+`BlockChain.OverwrittenCoinBases`. The proofs assume that transactions with the
+same ID have the same inputs, which holds as long as nobody finds a collision of
+the hash function.

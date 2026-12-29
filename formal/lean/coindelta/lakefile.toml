@@ -1,0 +1,13 @@
+name = "coindelta"
+version = "0.1.0"
+defaultTargets = ["CoinDelta", "vectors"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "CoinDelta"
+
+[[lean_exe]]
+name = "vectors"
+root = "Main"
