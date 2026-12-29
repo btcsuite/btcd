@@ -623,6 +623,15 @@ func (s *Store) apply(n *net, height int32, hash chainhash.Hash,
 	if err != nil {
 		return err
 	}
+
+	return s.swap(created, n.spends, height, hash, then)
+}
+
+// swap commits a base with new runs, which are written already, and with coins
+// marked as spent.
+func (s *Store) swap(created []*run, spends []Spend, height int32,
+	hash chainhash.Hash, then func()) error {
+
 	abort := func(err error) error {
 		for i, r := range created {
 			if i == 0 || r.file != created[i-1].file {
@@ -637,7 +646,7 @@ func (s *Store) apply(n *net, height int32, hash chainhash.Hash,
 		return abort(err)
 	}
 	defer snap.Release()
-	if err := s.locate(snap.base, n.spends); err != nil {
+	if err := s.locate(snap.base, spends); err != nil {
 		return abort(err)
 	}
 
@@ -650,13 +659,13 @@ func (s *Store) apply(n *net, height int32, hash chainhash.Hash,
 	// Merges may have moved some of the coins meanwhile. Only a commit
 	// changes the base, so this one is the last word.
 	old := s.base
-	if err := s.locate(old, n.spends); err != nil {
+	if err := s.locate(old, spends); err != nil {
 		return abort(err)
 	}
 	next := &base{
 		height: height, hash: hash, shards: slices.Clone(old.shards),
 	}
-	records := markSpent(next, n.spends)
+	records := markSpent(next, spends)
 	for _, r := range created {
 		next.shards[r.shard] = append(
 			[]runRef{{r, newBitmap(r.n), 0}}, next.shards[r.shard]...,

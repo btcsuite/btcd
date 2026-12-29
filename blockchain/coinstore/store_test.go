@@ -144,6 +144,42 @@ func (m *modelChain) pop() {
 	m.blocks, m.sets = m.blocks[:m.tip()], m.sets[:m.tip()]
 }
 
+// changes returns what the blocks after from do to the coins together, in the
+// form that Apply asks for it.
+func (m *modelChain) changes(from int,
+	salt coindelta.Salt) func(int) ([]wire.OutPoint, []Create, error) {
+
+	spent := make(map[wire.OutPoint]bool)
+	for _, b := range m.blocks[from+1:] {
+		for _, s := range b.Spends {
+			spent[s.Outpoint] = true
+		}
+	}
+	old, new := m.sets[from], m.sets[m.tip()]
+
+	return func(shard int) ([]wire.OutPoint, []Create, error) {
+		var (
+			spends  []wire.OutPoint
+			creates []Create
+		)
+		for op := range spent {
+			if _, ok := old[op]; ok && shardOf(salt.Hash(&op)) == shard {
+				spends = append(spends, op)
+			}
+		}
+		for op, v := range new {
+			if _, ok := old[op]; ok && !spent[op] {
+				continue
+			}
+			if shardOf(salt.Hash(&op)) == shard {
+				creates = append(creates, Create{op, []byte(v)})
+			}
+		}
+
+		return spends, creates, nil
+	}
+}
+
 // check compares a snapshot with the model, by lookups and as a whole.
 func (m *modelChain) check(t *testing.T, s *Snapshot, height int) {
 	set := m.sets[height]
@@ -269,6 +305,21 @@ func testStoreModel(t *testing.T, seed uint64) {
 
 	for range 250 {
 		switch op := rng.IntN(100); {
+		case op < 5:
+			// Several blocks at once, which are never in memory.
+			from := m.tip()
+			for range 1 + rng.IntN(8) {
+				m.add(t, nil)
+			}
+			last := m.blocks[m.tip()]
+			err := s.Apply(last.Height, last.Hash, m.changes(
+				from, s.Salt(),
+			))
+			if !crashed(err) {
+				h, _ := s.Buried()
+				require.Equal(t, last.Height, h)
+			}
+
 		case op < 60:
 			// The model looks up coins, which a crash doesn't stop.
 			b := m.add(t, s)
@@ -960,4 +1011,50 @@ func TestBeforeBury(t *testing.T) {
 	s, err = New(dir, chainhash.Hash{}, opts)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
+}
+
+// TestApplyRefuses checks that Apply changes nothing if what it is given can't
+// be right.
+func TestApplyRefuses(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 7))
+	s := newTestStore(t, newMemFS(), testOptions(rng))
+	defer func() { require.NoError(t, s.Close()) }()
+
+	var op wire.OutPoint
+	op.Hash[0] = 1
+	shard := shardOf(s.Salt().Hash(&op))
+	only := func(at int, spends []wire.OutPoint,
+		creates []Create) func(int) ([]wire.OutPoint, []Create, error) {
+
+		return func(i int) ([]wire.OutPoint, []Create, error) {
+			if i != at {
+				return nil, nil, nil
+			}
+			return spends, creates, nil
+		}
+	}
+	coin := Create{op, []byte("coin")}
+	hash := chainhash.Hash{1}
+
+	require.ErrorIs(t, s.Apply(1, hash, only(
+		shard, []wire.OutPoint{op}, nil,
+	)), ErrMissingCoin)
+	require.ErrorIs(t, s.Apply(1, hash, only(
+		(shard+1)%NumShards, nil, []Create{coin},
+	)), ErrShard)
+	require.ErrorIs(t, s.Apply(1, hash, only(
+		shard, nil, []Create{coin, coin},
+	)), ErrShard)
+	require.ErrorIs(t, s.Apply(0, hash, only(shard, nil, nil)), ErrOrder)
+
+	height, _ := s.Buried()
+	require.Zero(t, height)
+	require.NoError(t, s.Apply(5, hash, only(shard, nil, []Create{coin})))
+	coins := make([]Coin, 1)
+	require.NoError(t, s.Fetch([]wire.OutPoint{op}, coins))
+	require.True(t, coins[0].Found)
+
+	require.ErrorIs(t, s.Apply(6, chainhash.Hash{2}, only(
+		shard, []wire.OutPoint{op, op}, nil,
+	)), ErrShard)
 }
