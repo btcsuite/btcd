@@ -1,0 +1,9 @@
+name = "indexstore"
+version = "0.1.0"
+defaultTargets = ["IndexStore"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "IndexStore"

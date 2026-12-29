@@ -32,6 +32,10 @@ const (
 	// coinDirName is the directory below the data directory for the coin
 	// store.
 	coinDirName = "coins"
+
+	// indexDirName is the directory below the data directory for the store
+	// of the transaction and address indexes.
+	indexDirName = "txindex"
 )
 
 var (
@@ -157,6 +161,10 @@ func btcdMain(serverChan chan<- *server) error {
 	// NOTE: The order is important here because dropping the tx index also
 	// drops the address index since it relies on it.
 	if cfg.DropAddrIndex {
+		if err := indexers.DropStoreIndex(indexDir()); err != nil {
+			btcdLog.Errorf("%v", err)
+			return err
+		}
 		if err := indexers.DropAddrIndex(db, interrupt); err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
@@ -165,6 +173,10 @@ func btcdMain(serverChan chan<- *server) error {
 		return nil
 	}
 	if cfg.DropTxIndex {
+		if err := indexers.DropStoreIndex(indexDir()); err != nil {
+			btcdLog.Errorf("%v", err)
+			return err
+		}
 		if err := indexers.DropTxIndex(db, interrupt); err != nil {
 			btcdLog.Errorf("%v", err)
 			return err
@@ -281,6 +293,12 @@ func btcdMain(serverChan chan<- *server) error {
 			"deleted", dir)
 	}
 
+	if dir := indexDir(); !cfg.IndexStore && fileExists(dir) {
+		btcdLog.Warnf("The index store in %s is not used without "+
+			"--indexstore. If it isn't needed any more, it can be "+
+			"deleted", dir)
+	}
+
 	// Do most of the initial sync before anything else needs the chain.
 	defer initialRPC.stop()
 	if err := runFastSync(db, initialRPC, interrupt); err != nil {
@@ -307,6 +325,12 @@ func btcdMain(serverChan chan<- *server) error {
 		if err := server.chain.Close(); err != nil {
 			btcdLog.Errorf("Unable to close the chain: %v", err)
 		}
+		if server.storeIndex != nil {
+			if err := server.storeIndex.Close(); err != nil {
+				btcdLog.Errorf("Unable to close the index "+
+					"store: %v", err)
+			}
+		}
 		srvrLog.Infof("Server shutdown complete")
 	}()
 	server.Start()
@@ -330,6 +354,9 @@ func coinDir() string {
 
 	return filepath.Join(cfg.DataDir, coinDirName)
 }
+
+// indexDir returns the directory of the index store.
+func indexDir() string { return filepath.Join(cfg.DataDir, indexDirName) }
 
 // removeRegressionDB removes the existing regression test database if running
 // in regression test mode and it already exists.
@@ -429,7 +456,12 @@ func loadBlockDB() (database.DB, error) {
 	// The regression test is special in that it needs a clean database for
 	// each run, so remove it now if it already exists.
 	removeRegressionDB(dbPath)
-	err := removeRegressionDB(filepath.Join(cfg.DataDir, coinDirName))
+	err := removeRegressionDB(indexDir())
+	if err != nil {
+		btcdLog.Errorf("%v", err)
+		return nil, err
+	}
+	err = removeRegressionDB(filepath.Join(cfg.DataDir, coinDirName))
 	if err != nil {
 		return nil, err
 	}

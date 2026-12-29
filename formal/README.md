@@ -307,3 +307,66 @@ and two crashes. Each of the seven canaries leaves out one rule, and must fail.
 A commit has one value here, and a value is written completely or not at all.
 `TestFileValuesCrash` runs the Go code with random transactions and cuts the files off
 at any byte that wasn't synced.
+
+## `lean/indexstore`: runs of blocks
+
+Lean 4 proofs about `blockchain/indexstore`, without `sorry`. Run `check.sh` as for
+`lean/coindelta`. A run is modeled by its answers: for every address or hash of an ID,
+the matching transactions with their slots.
+
+| Theorem | What it says |
+| --- | --- |
+| `merge` | Two neighbors, of which the second is shifted, are the run that would have been made from all of their blocks. |
+| `any_merges` | So the outcome of any merges that keep neighbors together depends only on the blocks. That is why a run can be made from blocks in any order. |
+| `cut` | Ignoring the entries from the first removed block on is the same as having a run without the removed blocks. |
+| `cut_merge` | A merge that began before a reorganization, and whose output is cut at the end, is the same as one that began afterwards. |
+| `sorted` | Slots grow, so those that count are the beginning of a list. |
+| `verified` | Whatever the hash function is, comparing the IDs of what a hash leads to finds exactly the transactions with the ID. |
+| `page_eq`, `page_reverse` | Going through the lists of the runs gives the right page of the whole list, from either end. |
+
+| Lean | Go |
+| --- | --- |
+| `width`, `size` | the groups in `buildRun`, `run.groupsOf` |
+| `find p bs 0` | `buildRun`, and what `run.findTx` and `run.findAddr` return |
+| `shift`, `Tree.eval` | `mergeRuns` |
+| `below` | the limits in `Snapshot.Tx`, `run.countBelow` and `mergeRuns` |
+| `page` | the loop at the end of `Snapshot.AddrTxs` |
+
+Two addresses with the same 80 bits of their hashes would be taken for one. That isn't
+covered by `verified`, which is only about IDs. The encoding of a run isn't modeled.
+`TestStoreModel` compares all answers of random chains with those of a simple model, and
+`TestStoreIndex` in `blockchain/indexers` with those of the indexes in the database.
+
+## `tla/indexstore`: commits and recovery of the index store
+
+A TLA+ model of how `blockchain/indexstore` writes. Run `check.sh` as above.
+
+Blocks are connected, removed, buried and merged, and a reader keeps a snapshot, all at
+the same time. A crash may come between any two steps, and takes the node back to a
+chain that its database saved at any earlier time, maybe on another branch. TLC checks
+that whatever a crash leaves can be opened (`Recoverable`), that lookups see exactly the
+blocks of the chain (`Current`), and that a snapshot doesn't change (`Stable`). Each of
+the eight canaries leaves out one rule and must fail. `Large.cfg` has longer chains and
+isn't part of `check.sh`.
+
+| Action | Go |
+| --- | --- |
+| `Truncate` | `Store.Truncate` up to its cut |
+| `StartBury`, `StartMerge` | `Store.bury`, `Store.merge` up to the lock |
+| `Merged` | the end of `Store.merge` |
+| `NameSync`, `Rename`, `Install` | `Store.commit` with `manifest.commit` |
+| `Delete` | `segFile.release` |
+| `Crash` | `open`, and `StoreIndex.Init` in `blockchain/indexers` |
+
+`IndexLoad.tla` in the same directory is about how the fast sync fills the store. It is
+started several times, with or without the store and on either of two chains, and may
+be given up. In the end a node starts, and its store must have exactly the blocks of
+its chain. `StoreIndex.Init` therefore compares every block. The canaries show that
+comparing from the newest one down isn't enough, not even if the end of a sync compares
+all of them, because a sync without the store or one that is given up has no such end.
+
+| Action | Go |
+| --- | --- |
+| `Add`, `Write` | `StoreIndex.HandoffBlock`, `Loader.Add`, `Loader.Sync` |
+| `Finish` | `StoreIndex.FinishHandoff` |
+| `StartNode` | `StoreIndex.Init` |

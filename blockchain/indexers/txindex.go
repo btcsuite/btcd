@@ -285,6 +285,10 @@ func dbRemoveTxIndexEntries(dbTx database.Tx, block *btcutil.Block) error {
 type TxIndex struct {
 	db         database.DB
 	curBlockID uint32
+
+	// store has the index if it isn't nil.  Then only TxBlockRegion may be
+	// used.
+	store *StoreIndex
 }
 
 // Ensure the TxIndex type implements the Indexer interface.
@@ -438,6 +442,10 @@ func (idx *TxIndex) DisconnectBlock(dbTx database.Tx, block *btcutil.Block,
 //
 // This function is safe for concurrent access.
 func (idx *TxIndex) TxBlockRegion(hash *chainhash.Hash) (*database.BlockRegion, error) {
+	if idx.store != nil {
+		return idx.store.txRegion(hash)
+	}
+
 	var region *database.BlockRegion
 	err := idx.db.View(func(dbTx database.Tx) error {
 		var err error

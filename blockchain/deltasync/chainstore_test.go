@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/blockchain/indexers"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -36,17 +37,52 @@ type branch struct {
 	rng    *rand.Rand
 	blocks []*wire.MsgBlock
 	coins  []testCoin
+
+	// addrs is whether transactions also pay to addresses.
+	addrs bool
 }
 
 type testCoin struct {
 	op     wire.OutPoint
 	value  int64
 	mature int
+	sig    []byte
+}
+
+// testAddrs is the number of addresses that blocks pay to.
+const testAddrs = 16
+
+// testAddr returns an address that anyone can spend from, and what is needed for that.
+func testAddr(i int) (address.Address, []byte) {
+	redeem := []byte{txscript.OP_1 + byte(i)}
+	addr, _ := address.NewAddressScriptHash(
+		redeem, &chaincfg.RegressionNetParams,
+	)
+
+	return addr, []byte{txscript.OP_DATA_1, redeem[0]}
+}
+
+// spendable returns the signature script for an output, if anyone can spend it.
+func spendable(script []byte) ([]byte, bool) {
+	if bytes.Equal(script, []byte{txscript.OP_TRUE}) {
+		return nil, true
+	}
+	if len(script) != 23 {
+		return nil, false
+	}
+	for i := range testAddrs {
+		addr, sig := testAddr(i)
+		if bytes.Equal(script[2:22], addr.ScriptAddress()) {
+			return sig, true
+		}
+	}
+
+	return nil, false
 }
 
 // fork returns a branch that shares the first blocks with b.
 func (b *branch) fork(height int) *branch {
-	f := &branch{rng: b.rng}
+	f := &branch{rng: b.rng, addrs: b.addrs}
 	for _, block := range b.blocks[:height] {
 		f.append(block)
 	}
@@ -74,10 +110,10 @@ func (b *branch) apply(tx *wire.MsgTx, mature int) {
 		})
 	})
 	for i, out := range tx.TxOut {
-		if bytes.Equal(out.PkScript, []byte{txscript.OP_TRUE}) {
+		if sig, ok := spendable(out.PkScript); ok {
 			b.coins = append(b.coins, testCoin{
 				wire.OutPoint{Hash: tx.TxHash(), Index: uint32(i)},
-				out.Value, mature,
+				out.Value, mature, sig,
 			})
 		}
 	}
@@ -162,7 +198,9 @@ func (b *branch) mine(n int) *branch {
 			for _, i := range b.rng.Perm(len(usable))[:min(
 				len(usable), 1+b.rng.IntN(3),
 			)] {
-				tx.AddTxIn(wire.NewTxIn(&usable[i].op, nil, nil))
+				tx.AddTxIn(wire.NewTxIn(
+					&usable[i].op, usable[i].sig, nil,
+				))
 				value += usable[i].value
 			}
 			for range 3 {
@@ -175,6 +213,11 @@ func (b *branch) mine(n int) *branch {
 				{txscript.OP_DATA_20, 1},
 				{},
 			}[b.rng.IntN(3)]))
+			if b.addrs {
+				addr, _ := testAddr(b.rng.IntN(testAddrs))
+				script, _ := txscript.PayToAddrScript(addr)
+				tx.AddTxOut(wire.NewTxOut(value/4, script))
+			}
 			state.apply(tx, 0)
 			txs = append(txs, tx)
 		}
