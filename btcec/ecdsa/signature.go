@@ -11,6 +11,7 @@ import (
 	"math/big"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/internal/curve"
 	secp_ecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 )
 
@@ -272,4 +273,30 @@ func VerifyLowS(sigStr []byte) error {
 	}
 	// Low-S, s <= N/2.
 	return nil
+}
+
+// Verify reports whether sig is a valid signature of hash by pubKey. It
+// gives the same answer as sig.Verify(hash, pubKey), the method from dcrd's
+// implementation, but runs on the faster code in internal/curve (and falls
+// back to the method in the cases that code declines).
+func Verify(sig *Signature, hash []byte, pubKey *btcec.PublicKey) bool {
+	r, s := sig.R(), sig.S()
+
+	var e btcec.ModNScalar
+	e.SetByteSlice(hash)
+
+	var pj btcec.JacobianPoint
+	pubKey.AsJacobian(&pj)
+	var px, py [32]byte
+	pj.X.PutBytes(&px)
+	pj.Y.PutBytes(&py)
+	pt, ok := curve.PointFromXY(&px, &py)
+	if !ok {
+		return sig.Verify(hash, pubKey)
+	}
+	valid, ok := curve.VerifyECDSA(&r, &s, &e, &pt)
+	if !ok {
+		return sig.Verify(hash, pubKey)
+	}
+	return valid
 }
