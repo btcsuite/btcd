@@ -55,6 +55,10 @@ type Config struct {
 	// new state. If it is nil, the outcome is only summarized.
 	DB database.DB
 
+	// CoinDir is where the coin store of the chain is, as in
+	// blockchain.Config. If it is empty, the coins go to the DB.
+	CoinDir string
+
 	// Indexes are filled during the sync if there is a DB.
 	Indexes []blockchain.HandoffIndex
 
@@ -569,6 +573,7 @@ func openHeaders(opts *Config) (*headerChain, error) {
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: db, ChainParams: opts.Params, Checkpoints: opts.Checkpoints,
 		TimeSource: blockchain.NewMedianTime(), ResumeHandoff: true,
+		CoinDir: opts.CoinDir,
 	})
 	if err != nil {
 		if opts.DB == nil {
@@ -649,9 +654,9 @@ func (h *headerChain) add(headers []*wire.BlockHeader) error {
 }
 
 func (h *headerChain) Close() error {
-	var err error
+	err := h.BlockChain.Close()
 	if h.file != nil {
-		err = h.file.Close()
+		err = errors.Join(err, h.file.Close())
 	}
 	if h.owned {
 		err = errors.Join(err, h.db.Close())

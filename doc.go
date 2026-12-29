@@ -50,6 +50,9 @@ Application Options:
 	                            transactions when creating a block (default:
 	                            50000)
 	    --blocksonly            Do not accept transactions from remote peers.
+	    --coinstore             Keep the UTXO set in a store of its own instead
+	                            of the block database. The first start copies
+	                            the set there
 	-C, --configfile=           Path to configuration file
 	    --connect=              Connect only to the specified peers at startup
 	    --cpuprofile=           Write CPU profile to the specified file

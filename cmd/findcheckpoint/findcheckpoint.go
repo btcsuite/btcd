@@ -150,15 +150,21 @@ func main() {
 
 	// Setup chain.  Ignore notifications since they aren't needed for this
 	// util.
+	var coinDir string
+	if cfg.CoinStore {
+		coinDir = filepath.Join(cfg.DataDir, "coins")
+	}
 	chain, err := blockchain.New(&blockchain.Config{
 		DB:          db,
 		ChainParams: activeNetParams,
 		TimeSource:  blockchain.NewMedianTime(),
+		CoinDir:     coinDir,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize chain: %v\n", err)
 		return
 	}
+	defer func() { _ = chain.Close() }()
 
 	// Get the latest block hash and height from the database and report
 	// status.

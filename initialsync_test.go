@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -113,34 +114,38 @@ func TestNoFastSync(t *testing.T) {
 		cfg    config
 		memory uint64
 		reason string
+		goos   string
 	}{
-		{"mainnet", &mainNetParams, config{}, 6e9, ""},
-		{"small", &mainNetParams, config{}, 4 << 30, "memory"},
+		{"mainnet", &mainNetParams, config{}, 6e9, "", ""},
+		{"small", &mainNetParams, config{}, 4 << 30, "memory", ""},
 		{"small testnet4", &testNet4Params, config{TestNet4: true},
-			4 << 30, ""},
-		{"testnet4", &testNet4Params, config{TestNet4: true}, 0, ""},
-		{"off", &mainNetParams, config{NoFastSync: true}, 0, "--nofastsync"},
-		{"prune", &mainNetParams, config{Prune: 1536}, 0, ""},
+			4 << 30, "", ""},
+		{"testnet4", &testNet4Params, config{TestNet4: true}, 0, "", ""},
+		{"windows", &mainNetParams, config{}, 0, "Windows", "windows"},
+		{"off", &mainNetParams, config{NoFastSync: true}, 0, "--nofastsync", ""},
+		{"prune", &mainNetParams, config{Prune: 1536}, 0, "", ""},
 		{"simnet", &simNetParams, config{
 			SimNet: true, ConnectPeers: []string{"a"},
-		}, 0, "private"},
+		}, 0, "private", ""},
 		{"regtest", &regressionNetParams, config{
 			RegressionTest: true, AddPeers: []string{"a"},
-		}, 0, "private"},
+		}, 0, "private", ""},
 		{"no seeds", &mainNetParams, config{
 			DisableDNSSeed: true,
-		}, 0, "no peers"},
+		}, 0, "no peers", ""},
 		{"connect", &mainNetParams, config{
 			DisableDNSSeed: true, ConnectPeers: []string{"a"},
-		}, 0, ""},
+		}, 0, "", ""},
 		{"addpeer", &mainNetParams, config{
 			DisableDNSSeed: true, AddPeers: []string{"a"},
-		}, 0, ""},
+		}, 0, "", ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, activeNetParams = &test.cfg, test.net
-			reason := noFastSync(test.memory)
+			reason := noFastSync(
+				cmp.Or(test.goos, "linux"), test.memory,
+			)
 			if test.reason == "" {
 				require.Empty(t, reason)
 				return

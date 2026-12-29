@@ -36,6 +36,7 @@ var (
 //
 // See loadConfig for details on the configuration load process.
 type config struct {
+	CoinStore      bool   `long:"coinstore" description:"Use the coin store of the data directory, as btcd does with the same option"`
 	DataDir        string `short:"b" long:"datadir" description:"Location of the btcd data directory"`
 	DbType         string `long:"dbtype" description:"Database backend to use for the Block Chain"`
 	UseGoOutput    bool   `short:"g" long:"gooutput" description:"Display the candidates using Go syntax that is ready to insert into the btcchain checkpoint list"`
