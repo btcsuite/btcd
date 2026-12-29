@@ -218,7 +218,9 @@ func (m *manifest) usable(rules manifestRules, tip int32,
 			len(m.Txs), m.Top)
 	}
 	for _, w := range m.Checked {
-		if w < 0 || int64(w+1)*int64(theirs.Window) > int64(m.Top) {
+		// The last window may end before its full size, so only its
+		// start is known to be below the newest block.
+		if w < 0 || int64(w)*int64(theirs.Window) >= int64(m.Top) {
 			return fmt.Errorf("%w: bad window %d", ErrCorrupt, w)
 		}
 	}
