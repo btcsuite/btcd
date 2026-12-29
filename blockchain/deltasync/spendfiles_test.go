@@ -218,9 +218,10 @@ func TestHandoffSpendFiles(t *testing.T) {
 // spend journal in files without any option, that no other database does, and that
 // NoSpendFiles has the last word.
 func TestSpendFilesDefault(t *testing.T) {
+	t.Parallel()
 	main := (&branch{rng: rand.New(rand.NewPCG(44, 45))}).mine(200)
 	open := func(path string, config blockchain.Config) *node {
-		params := chaincfg.RegressionNetParams
+		params := ownDeployments(chaincfg.RegressionNetParams)
 		db, err := database.Open("ffldb", path, params.Net)
 		if err != nil {
 			db, err = database.Create("ffldb", path, params.Net)
