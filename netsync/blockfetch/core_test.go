@@ -300,6 +300,8 @@ func TestDownloadCompletes(t *testing.T) {
 		if draw(0, 1, "replace") == 1 {
 			cfg.Crowd = draw(1, numPeers, "crowd")
 			cfg.ReviewEvery = time.Second
+			cfg.MaxCrowd = draw(0, 2*numPeers, "maxCrowd")
+			cfg.WidenAt = draw(0, 1<<20, "widenAt")
 		}
 		s := newSim(t, cfg, blocks, func(height int32) int {
 			if height < growth {
@@ -804,4 +806,60 @@ func TestReconnect(t *testing.T) {
 		require.Zero(t, c.heldBytes)
 		require.NoError(t, c.Verify())
 	}
+}
+
+// TestWiden checks when the crowd grows.
+func TestWiden(t *testing.T) {
+	// Four peers each deliver one block of 100 bytes per second for half a
+	// minute. The result has the crowds that were asked for.
+	widen := func(maxCrowd, widenAt int, stuck bool) []int {
+		cfg := DefaultConfig()
+		cfg.Crowd, cfg.MaxCrowd, cfg.WidenAt = 4, maxCrowd, widenAt
+		cfg.MaxBytes, cfg.HedgeAfter = 64<<20, time.Hour
+		c := New(cfg, 0)
+		now := time.Unix(0, 0)
+		asked := make(map[PeerID][]int32)
+		var crowds []int
+		step := func(event Event) {
+			for _, effect := range c.Step(now, event) {
+				switch e := effect.(type) {
+				case Request:
+					asked[e.Peer] = append(asked[e.Peer],
+						e.Heights...)
+				case Widen:
+					crowds = append(crowds, e.Peers)
+				}
+			}
+		}
+		step(Extended{10_000})
+		for i := range PeerID(4) {
+			step(PeerUp{i, 10_000})
+		}
+		if stuck {
+			c.buffered = cfg.MaxBytes * 3 / 4
+		}
+		for range 31 {
+			now = now.Add(time.Second)
+			for id := range PeerID(4) {
+				h := asked[id][0]
+				asked[id] = asked[id][1:]
+				step(Arrived{id, h, 100})
+				step(Checked{h, Valid})
+				step(Released{100})
+			}
+			step(Tick{})
+			require.NoError(t, c.Verify())
+		}
+
+		return crowds
+	}
+
+	// The fifth peer never comes, so no more are asked for.
+	require.Equal(t, []int{5}, widen(8, 50, false))
+
+	// The peers are too slow, or this node is, or no more are allowed.
+	require.Empty(t, widen(8, 200, false))
+	require.Empty(t, widen(8, 50, true))
+	require.Empty(t, widen(4, 50, false))
+	require.Empty(t, widen(0, 50, false))
 }

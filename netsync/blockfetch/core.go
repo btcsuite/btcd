@@ -140,11 +140,15 @@ type Disconnect struct {
 // nothing more after this.
 type Fail struct{ Height int32 }
 
+// Widen asks the caller to keep this many connections from now on.
+type Widen struct{ Peers int }
+
 func (Request) fetchEffect()    {}
 func (Check) fetchEffect()      {}
 func (Drop) fetchEffect()       {}
 func (Disconnect) fetchEffect() {}
 func (Fail) fetchEffect()       {}
+func (Widen) fetchEffect()      {}
 
 // maxOwners is the number of peers that a block may be requested from at once.
 const maxOwners = 2
@@ -179,6 +183,13 @@ type Config struct {
 	// peers stay, for callers who have no others.
 	Crowd int
 
+	// The crowd grows up to MaxCrowd while this node keeps up with its
+	// peers and each of them delivers at least WidenAt per second on
+	// average, counted like Arrived.Size. More connections then add to the
+	// speed. On a slower line they would only share it, and each block
+	// would take longer, so the crowd stays as it is.
+	MaxCrowd, WidenAt int
+
 	// ReviewEvery is how often the peers are compared with each other.
 	ReviewEvery time.Duration
 }
@@ -200,6 +211,11 @@ func DefaultConfig() Config {
 		// Most peers are slow, and the download is over in half an hour
 		// on a fast line. So it has to find the fast ones early.
 		ReviewEvery: 10 * time.Second,
+
+		// With blocks that take up a bit over twice their size, this
+		// is about 11 MB/s from each peer, so 24 peers need a line of
+		// 2.2 Gbit/s before there are more of them.
+		WidenAt: 25_000_000,
 	}
 }
 
@@ -285,6 +301,9 @@ type Core struct {
 	reviewed         time.Time
 	ticks, fullTicks int
 
+	// crowd starts as Config.Crowd, and only grows.
+	crowd int
+
 	failed bool
 }
 
@@ -298,6 +317,7 @@ type arrival struct {
 func New(cfg Config, first int32) *Core {
 	return &Core{
 		cfg:      cfg,
+		crowd:    cfg.Crowd,
 		best:     first - 1,
 		next:     first,
 		lowest:   first,
@@ -613,6 +633,8 @@ func (c *Core) review(now time.Time) []Effect {
 		return nil
 	}
 
+	period := now.Sub(c.reviewed)
+
 	// The speeds say little if this node was the one that was slow, or if
 	// there is nothing left to ask for.
 	fair := 2*c.fullTicks < c.ticks && c.next <= c.best
@@ -634,8 +656,11 @@ func (c *Core) review(now time.Time) []Effect {
 	}
 	c.reviewed, c.ticks, c.fullTicks = now, 0, 0
 
-	batch := max(c.cfg.Crowd/4, 1)
-	if !fair || c.cfg.Crowd == 0 || len(c.peers) <= c.cfg.Crowd-batch {
+	if !fair || c.crowd == 0 {
+		return nil
+	}
+	batch := max(c.crowd/4, 1)
+	if len(c.peers) <= c.crowd-batch {
 		return nil
 	}
 	slices.SortStableFunc(rates, func(a, b rate) int {
@@ -649,6 +674,14 @@ func (c *Core) review(now time.Time) []Effect {
 		effects = append(
 			effects, c.drop(r.id, "slower than the others")...,
 		)
+	}
+
+	// Widen only after the connections that are wanted so far have had
+	// their turn, which the check above sees to.
+	average := float64(sum) / period.Seconds() / float64(max(len(rates), 1))
+	if c.crowd < c.cfg.MaxCrowd && average >= float64(c.cfg.WidenAt) {
+		c.crowd = min(c.crowd+batch, c.cfg.MaxCrowd)
+		effects = append(effects, Widen{c.crowd})
 	}
 
 	return effects
