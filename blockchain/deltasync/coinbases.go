@@ -44,6 +44,9 @@ type coinBases struct {
 	// skipped holds the heights whose coinbase was overwritten.
 	skipped []int32
 
+	// from is the height of the first block that will be added.
+	from int32
+
 	// early holds the IDs of the coinbases below bip34, by height. Each
 	// block writes its own entry only.
 	early []chainhash.Hash
@@ -65,7 +68,7 @@ type earlyCoinBase struct {
 
 func newCoinBases(tip, bip34 int32, skipped []int32) *coinBases {
 	return &coinBases{
-		tip: tip, bip34: bip34, skipped: skipped,
+		tip: tip, bip34: bip34, skipped: skipped, from: 1,
 		early: make([]chainhash.Hash, max(0, min(tip+1, bip34))),
 	}
 }
@@ -138,7 +141,7 @@ func (c *coinBases) check(late func(int32) (chainhash.Hash, error)) error {
 
 	// The genesis block has no outputs that could be overwritten.
 	heights := make([]int32, 0, len(c.early))
-	for h := int32(1); int(h) < len(c.early); h++ {
+	for h := c.from; int(h) < len(c.early); h++ {
 		if !slices.Contains(c.skipped, h) {
 			heights = append(heights, h)
 		}

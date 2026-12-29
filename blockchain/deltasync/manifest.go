@@ -67,6 +67,9 @@ type manifestRules struct {
 	Window      int32
 	SkipScripts bool
 
+	// Base is the block that the pipeline goes on from, or the zero hash.
+	Base chainhash.Hash
+
 	// Trusted is the last block whose scripts are not checked, or the genesis
 	// block. A window that was checked with another one may lack scripts.
 	Trusted chainhash.Hash
@@ -114,7 +117,13 @@ func newRules(cfg *Config) (manifestRules, error) {
 		return manifestRules{}, err
 	}
 
+	var base chainhash.Hash
+	if cfg.Base != nil {
+		base = cfg.Base.Hash()
+	}
+
 	return manifestRules{
+		Base:        base,
 		Version:     manifestVersion,
 		Genesis:     *cfg.Chain.ChainParams().GenesisHash,
 		Window:      cfg.Window,
@@ -185,6 +194,9 @@ func (m *manifest) usable(rules manifestRules, tip int32,
 
 	case theirs.Genesis != rules.Genesis:
 		return errors.New("it is for another network")
+
+	case theirs.Base != rules.Base:
+		return errors.New("it was made to go on from another block")
 
 	case theirs.Window != rules.Window,
 		theirs.SkipScripts != rules.SkipScripts,

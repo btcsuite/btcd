@@ -83,6 +83,12 @@ type Config struct {
 	// Tip is the height of the last block.
 	Tip int32
 
+	// Base has the coins after a block of the chain, to validate only the
+	// blocks above it. If it is nil, the pipeline starts after the genesis
+	// block. It can't be used with Release, and Joined is then called with
+	// what these blocks do to the coins, not with a whole set.
+	Base Base
+
 	// Workers is the number of cores to use.
 	Workers int
 
@@ -192,6 +198,9 @@ type Stats struct {
 
 // Pipeline validates one chain. See New.
 type Pipeline struct {
+	// first is the height of the first block to validate.
+	first int32
+
 	cfg     Config
 	salt    coindelta.Salt
 	rules   manifestRules
@@ -260,6 +269,12 @@ func New(cfg Config) (*Pipeline, error) {
 		return nil, fmt.Errorf("no header chain to height %d", cfg.Tip)
 	}
 
+	if cfg.Base != nil {
+		if err := checkBase(&cfg); err != nil {
+			return nil, err
+		}
+	}
+
 	// The best header may change while the pipeline runs, but not the rules.
 	rules, err := newRules(&cfg)
 	if err != nil {
@@ -285,15 +300,11 @@ func New(cfg Config) (*Pipeline, error) {
 		return nil, err
 	}
 
-	// The salt keeps others from choosing which outpoints share a shard.
-	var seed [16]byte
-	if _, err := rand.Read(seed[:]); err != nil {
+	salt, err := newSalt(&cfg)
+	if err != nil {
 		return nil, err
 	}
-	p, err := newPipeline(cfg, rules, &manifest{Salt: coindelta.Salt{
-		binary.LittleEndian.Uint64(seed[:]),
-		binary.LittleEndian.Uint64(seed[8:]),
-	}})
+	p, err := newPipeline(cfg, rules, &manifest{Salt: salt})
 	if err != nil {
 		return nil, err
 	}
@@ -302,34 +313,88 @@ func New(cfg Config) (*Pipeline, error) {
 	return p, nil
 }
 
+// checkBase returns why the pipeline can't go on from the base.
+func checkBase(cfg *Config) error {
+	height := cfg.Base.Height()
+	if height >= cfg.Tip {
+		return fmt.Errorf("no blocks between the base at height %d "+
+			"and the tip at %d", height, cfg.Tip)
+	}
+	if cfg.Release != nil {
+		return errors.New("blocks can't be released with a base")
+	}
+	hash, err := cfg.Chain.HeaderHashByHeight(height)
+	if err != nil {
+		return err
+	}
+	if *hash != cfg.Base.Hash() {
+		return fmt.Errorf("the base, block %v, is not in the chain",
+			cfg.Base.Hash())
+	}
+
+	return nil
+}
+
+// newSalt returns the salt for the deltas of a new pipeline.
+func newSalt(cfg *Config) (coindelta.Salt, error) {
+	if cfg.Base != nil {
+		return cfg.Base.Salt(), nil
+	}
+
+	// The salt keeps others from choosing which outpoints share a shard.
+	var seed [16]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return coindelta.Salt{}, err
+	}
+
+	return coindelta.Salt{
+		binary.LittleEndian.Uint64(seed[:]),
+		binary.LittleEndian.Uint64(seed[8:]),
+	}, nil
+}
+
 // newPipeline starts a pipeline from a manifest, which is empty but for the salt
 // if there is nothing to go on from.
 func newPipeline(cfg Config, rules manifestRules, m *manifest) (*Pipeline,
 	error) {
 
 	overwritten := cfg.Chain.OverwrittenCoinBases(cfg.Tip)
+	first := int32(1)
+	coinBases := newCoinBases(
+		cfg.Tip, cfg.Chain.ChainParams().BIP0034Height, overwritten,
+	)
+	if cfg.Base != nil {
+		// The coinbases of the base can only be compared with the new
+		// ones by their coins, see checkNewCoinBase. The new ones are
+		// compared with each other, as if all were from before BIP0034.
+		first = cfg.Base.Height() + 1
+		coinBases = newCoinBases(cfg.Tip, cfg.Tip+1, overwritten)
+		coinBases.from = first
+	}
 	p := &Pipeline{
-		cfg:  cfg,
-		salt: m.Salt, restored: m, rules: rules,
-		txs:   make([]uint32, cfg.Tip+1),
-		sizes: make([]uint32, cfg.Tip+1),
-		coinBases: newCoinBases(
-			cfg.Tip, cfg.Chain.ChainParams().BIP0034Height,
-			overwritten,
-		),
-		assembler: newAssembler(1, cfg.Tip+1, cfg.LeafWeight),
+		first: first,
+		cfg:   cfg,
+		salt:  m.Salt, restored: m, rules: rules,
+		txs:       make([]uint32, cfg.Tip+1),
+		sizes:     make([]uint32, cfg.Tip+1),
+		coinBases: coinBases,
+		assembler: newAssembler(first, cfg.Tip+1, cfg.LeafWeight),
 		pending:   make(map[int32]*btcutil.Block),
 		blocks:    make(chan verifyTask),
 		help:      make(chan func()),
 		failed:    make(chan struct{}),
 	}
-	numWindows := int((cfg.Tip + cfg.Window - 1) / cfg.Window)
+	numWindows := int((cfg.Tip - first + cfg.Window) / cfg.Window)
 	p.ready = make(chan int, numWindows)
-	p.windows = newWindows(filepath.Join(cfg.Dir, "coins"), 1, cfg.Tip+1,
+	p.windows = newWindows(filepath.Join(cfg.Dir, "coins"), first, cfg.Tip+1,
 		cfg.Window, func(i int) { p.ready <- i })
 	store := &coindelta.Store{
 		Dir: filepath.Join(cfg.Dir, "deltas"), Salt: m.Salt,
 		SpillAt: cfg.SpillAt,
+	}
+	var built func(*coindelta.Delta) error
+	if cfg.Base != nil {
+		store.First, built = first, p.matchBase
 	}
 	for _, dir := range []string{p.windows.dir, store.Dir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -340,6 +405,7 @@ func newPipeline(cfg Config, rules manifestRules, m *manifest) (*Pipeline,
 		Store: store, Workers: cfg.Workers, Match: p.windows.match,
 
 		ResolveRatio: cfg.ResolveRatio,
+		Built:        built,
 
 		// The coinbase of the genesis block can't be spent.
 		SkipCoinBase: func(height int32) bool {
@@ -360,7 +426,15 @@ func newPipeline(cfg Config, rules manifestRules, m *manifest) (*Pipeline,
 	p.engine.Seal(cfg.Tip + 1)
 	p.engine.Restore(deltas)
 	p.checkpoints.pinned = deltas
-	if !m.joined(0) {
+
+	// The matches within the base are reported again, like all others of
+	// the deltas that are there from the start.
+	for i := 0; built != nil && i < len(deltas); i++ {
+		if err := built(deltas[i]); err != nil {
+			return nil, errors.Join(err, p.engine.Close())
+		}
+	}
+	if cfg.Base == nil && !m.joined(0) {
 		genesis := btcutil.NewBlock(cfg.Chain.ChainParams().GenesisBlock)
 		if err := p.engine.Add(0, []*btcutil.Block{genesis}); err != nil {
 			return nil, err
@@ -418,7 +492,8 @@ func Committed(block *btcutil.Block) bool {
 		blockchain.ValidateWitnessCommitment(block) == nil
 }
 
-// AddBlock takes a block that has passed CheckBlock. Every height is added
+// AddBlock takes a block that has passed CheckBlock. Every height above the base
+// is added
 // once, unless Joined returns true for it from the start, in any order and from
 // any number of goroutines. The call returns when the pipeline has room for more
 // blocks.
@@ -440,6 +515,14 @@ func (p *Pipeline) AddBlock(height int32, block *btcutil.Block) error {
 			return err
 		}
 		if err := p.cfg.Archive.Put(height, raw); err != nil {
+			return err
+		}
+	}
+
+	if p.cfg.Base != nil {
+		err := p.checkNewCoinBase(height, block.Transactions()[0])
+		if err != nil {
+			p.fail(err)
 			return err
 		}
 	}
@@ -702,7 +785,8 @@ func (p *Pipeline) verifyBlock(task verifyTask) error {
 
 // Result is the state after the last block.
 type Result struct {
-	// UTXOs holds every unspent output. It must be closed.
+	// UTXOs holds every unspent output, or with a Base the unspent outputs of
+	// the blocks above it and the spends of its coins. It must be closed.
 	UTXOs *coindelta.Delta
 
 	Stats Stats
@@ -721,7 +805,9 @@ func (p *Pipeline) Wait() (*Result, error) {
 	}()
 
 	utxos, err := p.engine.Wait()
-	if err == nil && utxos.NumSpends() > 0 {
+	if err == nil && p.cfg.Base != nil {
+		err = p.checkBaseSpends(utxos)
+	} else if err == nil && utxos.NumSpends() > 0 {
 		err = utxos.ForEachSpend(func(op wire.OutPoint,
 			by coindelta.Spender) error {
 

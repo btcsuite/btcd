@@ -74,6 +74,9 @@ func findManifest(cfg *Config, rules manifestRules) (*manifest, error) {
 		return nil, err
 	}
 	err = m.usable(rules, cfg.Tip, cfg.Chain.HeaderHashByHeight)
+	if err == nil && cfg.Base != nil && m.Salt != cfg.Base.Salt() {
+		err = errors.New("the coins are sorted differently now")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnusable, err)
 	}

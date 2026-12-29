@@ -172,6 +172,18 @@ func (w *window) reopen(path string, size int64) error {
 	return f.Truncate(size)
 }
 
+// allMatched returns whether all inputs of all windows that this pipeline has to
+// check have a coin.
+func (w *windows) allMatched() bool {
+	for i := range w.all {
+		if !w.all[i].restored && w.all[i].open.Load() != 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
 // bounds returns the first height of a window and the one after its last.
 func (w *windows) bounds(i int) (int32, int32) {
 	lo := w.from + int32(i)*w.size
