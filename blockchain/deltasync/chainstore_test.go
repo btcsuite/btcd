@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -240,6 +241,9 @@ type node struct {
 	// resume is the option ResumeHandoff.
 	resume bool
 
+	// spendFiles is the option SpendFiles.
+	spendFiles bool
+
 	// config is for handOver. If it prunes, handOver goes on from its last
 	// checkpoint.
 	config blockchain.HandoffConfig
@@ -255,7 +259,8 @@ func openNode(t *testing.T, path string) *node {
 func openNodeWith(t *testing.T, path string, resume bool) *node {
 	params := chaincfg.RegressionNetParams
 	db, err := database.Open("ffldb", path, params.Net)
-	if err != nil {
+	var dbErr database.Error
+	if errors.As(err, &dbErr) && dbErr.ErrorCode == database.ErrDbDoesNotExist {
 		db, err = database.Create("ffldb", path, params.Net)
 	}
 	require.NoError(t, err)
@@ -264,6 +269,51 @@ func openNodeWith(t *testing.T, path string, resume bool) *node {
 	n.load(t, db)
 
 	return n
+}
+
+// copyDatabase copies the directory of a database that may be open. The database
+// writes and removes files in the background, and a copy made meanwhile can lack
+// a table that another of its files already lists, so it is copied again until
+// nothing changed under it.
+func copyDatabase(t *testing.T, to, from string) {
+	t.Helper()
+	list := func() (string, error) {
+		var b strings.Builder
+		err := filepath.WalkDir(from, func(path string, d fs.DirEntry,
+			err error) error {
+
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(&b, path, info.Size(), info.ModTime())
+
+			return nil
+		})
+
+		return b.String(), err
+	}
+	require.Eventually(t, func() bool {
+		require.NoError(t, os.RemoveAll(to))
+		before, err := list()
+		if err == nil {
+			err = os.CopyFS(to, os.DirFS(from))
+		}
+		var after string
+		if err == nil {
+			after, err = list()
+		}
+		if err != nil {
+			// A file was removed while it was looked at.
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			return false
+		}
+
+		return before == after
+	}, time.Minute, time.Millisecond)
 }
 
 // load opens the chain through a wrapper of the database.
@@ -277,6 +327,7 @@ func (n *node) loadPruned(db database.DB, target uint64) error {
 	chain, err := blockchain.New(&blockchain.Config{
 		DB: struct{ database.DB }{db}, ChainParams: &params,
 		Prune: target, ResumeHandoff: n.resume,
+		SpendFiles: n.spendFiles,
 		TimeSource: blockchain.NewMedianTime(),
 		SigCache:   txscript.NewSigCache(1000),
 	})
@@ -308,7 +359,8 @@ func (n *node) process(t *testing.T, blocks []*wire.MsgBlock) {
 	}
 }
 
-// dump returns everything in the database but the location of the blocks.
+// dump returns everything in the database but the location of the blocks. It doesn't
+// tell whether spent outputs are in a file.
 func (n *node) dump(t *testing.T) map[string]string {
 	require.NoError(t, n.FlushUtxoCache(blockchain.FlushRequired))
 	rows := make(map[string]string)
@@ -322,7 +374,15 @@ func (n *node) dump(t *testing.T) map[string]string {
 					rows[fmt.Sprintf("%s/%x", path, k)] =
 						fmt.Sprintf("%x", v)
 				}
-				return nil
+				if path != "/spendjournalfiles" {
+					return nil
+				}
+				delete(rows, fmt.Sprintf("%s/%x", path, k))
+				v, err := tx.(database.FileValues).GetFromFile(b, k)
+				rows[fmt.Sprintf("/spendjournal/%x", k)] =
+					fmt.Sprintf("%x", v)
+
+				return err
 			})
 			if err != nil {
 				return err
@@ -1177,7 +1237,7 @@ func TestHandoffPruneCrash(t *testing.T) {
 	ffldb.TstRunWithMaxBlockFileSize(n.db, fileSize, func() {
 		require.NoError(t, n.loadPruned(n.db, 2*fileSize))
 		n.process(t, main.blocks[:440])
-		require.NoError(t, os.CopyFS(copied, os.DirFS(n.path)))
+		copyDatabase(t, copied, n.path)
 	})
 
 	crashed := openNode(t, copied)

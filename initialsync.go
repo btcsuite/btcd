@@ -145,6 +145,7 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.Memory = memory
 	opts.CoinDir, opts.BadBlockDir = coinDir(), cfg.LogDir
 	opts.PruneTarget = cfg.Prune * 1024 * 1024
+	opts.SpendFiles = cfg.SpendFiles
 	switch {
 	case cfg.NoCFilters:
 

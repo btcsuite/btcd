@@ -394,7 +394,6 @@ func (h *Handoff) write() {
 		}
 
 		err := h.chain.db.Update(func(dbTx database.Tx) error {
-			journal := dbTx.Metadata().Bucket(spendJournalBucketName)
 			for i := range batch {
 				w := &batch[i]
 				var err error
@@ -402,7 +401,10 @@ func (h *Handoff) write() {
 				case w.block != nil:
 					err = dbStoreBlock(dbTx, w.block)
 				case w.node != nil:
-					err = journal.Put(w.node.hash[:], w.spent)
+					err = dbPutSerializedSpent(
+						dbTx, &w.node.hash, w.spent,
+						h.chain.spendFiles,
+					)
 				}
 				for _, store := range w.indexes {
 					err = cmp.Or(err, store(dbTx))
