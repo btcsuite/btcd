@@ -162,6 +162,12 @@ type Config struct {
 	// answer. Blocks are requested as long as they are expected to fit.
 	MaxBytes int
 
+	// MaxArrived bounds the memory of the blocks between Check and Released
+	// more tightly than MaxBytes, which also has room for the blocks that
+	// are still to come. A block that doesn't fit waits at its peer. Zero
+	// means MaxBytes.
+	MaxArrived int
+
 	// MinWindow and MaxWindow bound the number of blocks that are in flight
 	// from a single peer.
 	MinWindow, MaxWindow int
@@ -512,7 +518,16 @@ func (c *Core) admit(now time.Time) []Effect {
 // don't count here. Their blocks may be stuck behind this one, and so the memory
 // that is set aside for them would never become free.
 func (c *Core) admits(size int) bool {
-	return c.buffered == 0 || c.buffered+size <= c.cfg.MaxBytes
+	return c.buffered == 0 || c.buffered+size <= c.arrivedBound()
+}
+
+// arrivedBound returns the most memory for blocks between Check and Released.
+func (c *Core) arrivedBound() int {
+	if c.cfg.MaxArrived > 0 {
+		return min(c.cfg.MaxArrived, c.cfg.MaxBytes)
+	}
+
+	return c.cfg.MaxBytes
 }
 
 // holds returns whether the block at a height waits for memory.
@@ -626,7 +641,7 @@ func (c *Core) review(now time.Time) []Effect {
 		c.reviewed = now
 	}
 	c.ticks++
-	if 2*(c.buffered+c.heldBytes) > c.cfg.MaxBytes {
+	if 2*(c.buffered+c.heldBytes) > c.arrivedBound() {
 		c.fullTicks++
 	}
 	if now.Sub(c.reviewed) < c.cfg.ReviewEvery {

@@ -54,6 +54,11 @@ const (
 	// mainnet, whose blocks and coins are the largest.  This is an estimate
 	// for machines that are sold with 6 GB.
 	fastSyncMinMemory = 5 << 30
+
+	// fastSyncMaxHeap bounds the memory limit of the sync on machines that
+	// have more than 16 GB.  Without it, the heap grows to twice the data
+	// in use, which was 7 GB at its peak on mainnet.
+	fastSyncMaxHeap = 12 << 30
 )
 
 // initialRPC answers the RPC requests until the server takes over.
@@ -204,9 +209,8 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	if os.Getenv("GOMEMLIMIT") == "" && memory > 0 {
 		// Rather collect garbage more often than run out of memory.  The
 		// rest is for the system and its cache of the files.
-		defer debug.SetMemoryLimit(
-			debug.SetMemoryLimit(int64(memory / 4 * 3)),
-		)
+		limit := int64(min(memory/4*3, fastSyncMaxHeap))
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
 	}
 
 	syncLog.Infof("Syncing the chain with the fast sync, up to %d blocks "+

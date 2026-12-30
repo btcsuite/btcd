@@ -247,7 +247,7 @@ func (s *sim) run(limit time.Duration) time.Duration {
 			sum += s.size(height)
 		}
 		require.Equal(s.t, sum, s.core.Buffered())
-		if sum > s.cfg.MaxBytes {
+		if sum > s.core.arrivedBound() {
 			require.Len(s.t, s.buffered, 1)
 		}
 	}
@@ -296,6 +296,7 @@ func TestDownloadCompletes(t *testing.T) {
 		large := draw(small, 4<<20, "large")
 		growth := int32(draw(0, 300, "growth"))
 		cfg.MaxBytes = max(small*draw(1, 100, "buffer"), 1<<18)
+		cfg.MaxArrived = cfg.MaxBytes / 4 * draw(0, 4, "arrived")
 		numPeers := draw(1, 8, "peers")
 		if draw(0, 1, "replace") == 1 {
 			cfg.Crowd = draw(1, numPeers, "crowd")
@@ -862,4 +863,36 @@ func TestWiden(t *testing.T) {
 	require.Empty(t, widen(8, 50, true))
 	require.Empty(t, widen(4, 50, false))
 	require.Empty(t, widen(0, 50, false))
+}
+
+// TestArrivedBound checks that a block waits once the blocks that wait for
+// their checks take up MaxArrived, while there is still room to ask for more.
+func TestArrivedBound(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxBytes, cfg.MaxArrived = 2000, 500
+	cfg.MinWindow, cfg.MaxWindow = 2, 2
+	c := New(cfg, 0)
+	c.estimate = 300
+	now := time.Unix(0, 0)
+	step := func(event Event) []Effect {
+		t.Helper()
+		effects := c.Step(now, event)
+		require.NoError(t, c.Verify())
+
+		return effects
+	}
+	step(Extended{9})
+	step(PeerUp{1, 9})
+	require.Contains(t, step(Arrived{1, 0, 300}), Check{1, 0})
+	require.NotContains(t, step(Arrived{1, 1, 300}), Check{1, 1})
+	require.Equal(t, 300, c.Buffered())
+
+	// MaxBytes has room for the blocks of another peer.
+	effects := step(PeerUp{2, 9})
+	require.Len(t, effects, 1)
+	require.IsType(t, Request{}, effects[0])
+
+	// The block that waited is passed on once there is room for it.
+	require.Contains(t, step(Released{300}), Check{1, 1})
+	require.Equal(t, 300, c.Buffered())
 }
