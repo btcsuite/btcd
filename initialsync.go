@@ -37,8 +37,10 @@ const (
 	// sync, which can handle a reorganization.
 	fastSyncBury = 144
 
-	// fastSyncPeers is the number of connections to download from.
-	fastSyncPeers = 24
+	// fastSyncPeers is the number of connections to download from, and
+	// fastSyncMaxPeers the number that it may grow to on a fast line.
+	fastSyncPeers    = 24
+	fastSyncMaxPeers = 48
 
 	// fastSyncRetry is how long to wait before the network is tried again.
 	fastSyncRetry = 30 * time.Second
@@ -141,6 +143,7 @@ func runFastSync(db database.DB, warmup *warmupServer,
 	opts.NoSeeds = cfg.DisableDNSSeed
 	opts.Dial, opts.Lookup = fastSyncDial, btcdLookup
 	opts.Peers = min(fastSyncPeers, max(cfg.MaxPeers, 1))
+	opts.MaxPeers = min(fastSyncMaxPeers, max(cfg.MaxPeers, 1))
 	opts.Bury, opts.AssumeValid = fastSyncBury, cfg.assumeValid
 	opts.Memory = memory
 	opts.CoinDir, opts.BadBlockDir = coinDir(), cfg.LogDir

@@ -52,11 +52,15 @@ type Closed struct {
 	Useful bool
 }
 
+// Widen raises the number of slots. It never lowers it.
+type Widen struct{ Slots int }
+
 // Tick only lets time pass. It is expected a few times per second.
 type Tick struct{}
 
 func (Learned) dialEvent() {}
 func (Closed) dialEvent()  {}
+func (Widen) dialEvent()   {}
 func (Tick) dialEvent()    {}
 
 // Dial asks for a connection to a node. It must be followed by one Closed.
@@ -144,6 +148,9 @@ func (c *Core) Step(now time.Time, event Event) []Dial {
 		// connections aren't all tried in a moment.
 		c.closed(now, e)
 		return nil
+
+	case Widen:
+		c.cfg.Slots = max(c.cfg.Slots, e.Slots)
 	}
 
 	var dials []Dial

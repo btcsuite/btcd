@@ -31,6 +31,7 @@ import (
 	"github.com/btcsuite/btcd/database"
 	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/netsync/blockfetch"
+	"github.com/btcsuite/btcd/netsync/dialer"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -91,6 +92,10 @@ type Config struct {
 	// each goes to another network, by addrmgr.GroupKey. Workers is the number
 	// of cores to use.
 	Peers, Workers int
+
+	// MaxPeers is the number that Peers may grow to while the download is
+	// limited by what the peers send, and each of them sends a lot.
+	MaxPeers int
 
 	// Stop is the last height to sync to. If it is zero, that is the best
 	// header but for the last Bury ones, where the chain may still change.
@@ -160,8 +165,8 @@ type Progress struct {
 // DefaultConfig returns the settings that suit most machines.
 func DefaultConfig() Config {
 	return Config{
-		Peers: 24, Workers: runtime.NumCPU(), Bury: 6, BufferMB: 768,
-		Dial: net.DialTimeout, Lookup: net.LookupIP,
+		Peers: 24, MaxPeers: 48, Workers: runtime.NumCPU(), Bury: 6,
+		BufferMB: 768, Dial: net.DialTimeout, Lookup: net.LookupIP,
 		CheckpointEvery: time.Minute,
 		MaxLogs:         64e9, MinFree: 5e9,
 	}
@@ -736,7 +741,7 @@ func newDownload(opts *Config, chain *headerChain,
 	cfg := blockfetch.DefaultConfig()
 	cfg.MaxBytes = opts.blockBuffer()
 	if len(opts.Connect) == 0 {
-		cfg.Crowd = opts.Peers
+		cfg.Crowd, cfg.MaxCrowd = opts.Peers, opts.MaxPeers
 	}
 	d := &download{
 		opts: opts, chain: chain, archive: archive, pipeline: pipeline,
@@ -924,6 +929,11 @@ func (d *download) step(pool *peerPool, e event) error {
 
 		case blockfetch.Disconnect:
 			pool.disconnect(f.Peer, f.Reason)
+
+		case blockfetch.Widen:
+			log.Infof("The peers are fast, connecting to %d "+
+				"of them", f.Peers)
+			pool.dial(dialer.Widen{Slots: f.Peers})
 
 		case blockfetch.Fail:
 			return fmt.Errorf("the block at height %d is invalid",

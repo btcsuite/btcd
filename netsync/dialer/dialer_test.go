@@ -34,7 +34,7 @@ func TestLimits(t *testing.T) {
 			now = now.Add(time.Duration(draw(0, 3000, "pause")) *
 				time.Millisecond)
 			var event Event = Tick{}
-			switch kind := draw(0, 2, "kind"); {
+			switch kind := draw(0, 3, "kind"); {
 			case kind == 0:
 				e := Learned{Source: fmt.Sprint(draw(0, 4,
 					"source"))}
@@ -53,6 +53,9 @@ func TestLimits(t *testing.T) {
 				event = Closed{open[i], draw(0, 1, "useful") == 1}
 				closedAt[open[i]] = now
 				open = append(open[:i:i], open[i+1:]...)
+
+			case kind == 3:
+				event = Widen{draw(1, 12, "widen")}
 			}
 			for _, dial := range c.Step(now, event) {
 				require.NotContains(t, open, dial.Addr)
@@ -146,4 +149,18 @@ func TestWait(t *testing.T) {
 		require.Equal(t, dial, c.Step(now, Tick{}))
 		want = min(2*want, cfg.MaxWait)
 	}
+}
+
+// TestWiden checks that more slots are filled at once, and never taken away.
+func TestWiden(t *testing.T) {
+	c := New(DefaultConfig(2), rand.New(rand.NewPCG(1, 2)))
+	now := time.Unix(0, 0)
+	var nodes []Node
+	for i := range 10 {
+		nodes = append(nodes, Node{Addr: fmt.Sprint(i)})
+	}
+	require.Len(t, c.Step(now, Learned{Source: "a", Nodes: nodes}), 2)
+	require.Len(t, c.Step(now, Widen{5}), 3)
+	require.Empty(t, c.Step(now, Widen{1}))
+	require.NoError(t, c.Verify())
 }
