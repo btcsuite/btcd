@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -357,6 +358,11 @@ func (pi *PInput) deserialize(r io.Reader) error {
 				return ErrDuplicateKey
 			}
 			if keyData != nil {
+				return ErrInvalidKeyData
+			}
+
+			// BIP-0371 defines the value as a 32-byte hash.
+			if len(value) != chainhash.HashSize {
 				return ErrInvalidKeyData
 			}
 

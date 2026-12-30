@@ -1,8 +1,10 @@
 package psbt
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,4 +73,27 @@ func TestReadBip32Derivation(t *testing.T) {
 			require.Equal(t, tt.expectPath, path)
 		})
 	}
+}
+
+// TestReadXPubRejectsPrivateKey ensures that the global xpub field only accepts
+// extended public keys.
+func TestReadXPubRejectsPrivateKey(t *testing.T) {
+	// The version bytes are those of a mainnet xprv.
+	privKey := hdkeychain.NewExtendedKey(
+		[]byte{0x04, 0x88, 0xad, 0xe4},
+		bytes.Repeat([]byte{0x01}, 32), bytes.Repeat([]byte{0x02}, 32),
+		make([]byte, 4), 0, 0, true,
+	)
+	pubKey, err := privKey.Neuter()
+	require.NoError(t, err)
+
+	// A master key has no path, only the key fingerprint.
+	path := []byte{0x01, 0x00, 0x00, 0x00}
+
+	xPub, err := ReadXPub(EncodeExtendedKey(pubKey), path)
+	require.NoError(t, err)
+	require.Equal(t, EncodeExtendedKey(pubKey), xPub.ExtendedKey)
+
+	_, err = ReadXPub(EncodeExtendedKey(privKey), path)
+	require.ErrorIs(t, err, ErrInvalidPsbtFormat)
 }
