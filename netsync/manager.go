@@ -56,6 +56,13 @@ const (
 	stallSampleInterval = 30 * time.Second
 )
 
+// maxResurrectDepth is how many blocks of a rewind, counted from the old tip,
+// have their transactions put back into the mempool.  Doing that for thousands
+// of blocks takes most of the time of a rewind and leaves millions of
+// transactions in the pool.  Bitcoin Core's invalidateblock uses the same
+// limit.
+const maxResurrectDepth = 10
+
 // zeroHash is the zero value hash (all zeros).  It is defined as a convenience.
 var zeroHash chainhash.Hash
 
@@ -238,6 +245,10 @@ type SyncManager struct {
 
 	// An optional fee estimator.
 	feeEstimator *mempool.FeeEstimator
+
+	// rewindTop is the height of the first block that was disconnected
+	// since the last one that was connected, or zero.
+	rewindTop atomic.Int32
 }
 
 // findNextHeaderCheckpoint returns the next checkpoint after the passed height.
@@ -1772,6 +1783,8 @@ func (sm *SyncManager) handleBlockchainNotification(notification *blockchain.Not
 			break
 		}
 
+		sm.rewindTop.Store(0)
+
 		// A disconnect can repopulate the pool before we catch up.
 		isCurrent := sm.current()
 		if !isCurrent && sm.txMemPool.IsEmpty() {
@@ -1818,15 +1831,26 @@ func (sm *SyncManager) handleBlockchainNotification(notification *blockchain.Not
 			break
 		}
 
-		// Reinsert all of the transactions (except the coinbase) into
-		// the transaction pool.
-		for _, tx := range block.Transactions()[1:] {
-			_, _, err := sm.txMemPool.MaybeAcceptTransaction(tx,
-				false, false)
-			if err != nil {
-				// Remove the transaction and all transactions
-				// that depend on it if it wasn't accepted into
-				// the transaction pool.
+		sm.rewindTop.CompareAndSwap(0, block.Height())
+		if sm.rewindTop.Load()-block.Height() < maxResurrectDepth {
+			// Reinsert all of the transactions (except the
+			// coinbase) into the transaction pool.
+			for _, tx := range block.Transactions()[1:] {
+				_, _, err := sm.txMemPool.MaybeAcceptTransaction(
+					tx, false, false)
+				if err != nil {
+					// Remove the transaction and all
+					// transactions that depend on it if it
+					// wasn't accepted into the transaction
+					// pool.
+					sm.txMemPool.RemoveTransaction(tx, true)
+				}
+			}
+		} else {
+			// The rewind is too deep to keep the transactions of
+			// this block.  What spends their outputs, including
+			// those of the coinbase, can no longer be mined.
+			for _, tx := range block.Transactions() {
 				sm.txMemPool.RemoveTransaction(tx, true)
 			}
 		}

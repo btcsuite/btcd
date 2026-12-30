@@ -962,18 +962,18 @@ func (b *BlockChain) reorganizeChain(detachNodes, attachNodes *list.List) error 
 	oldBest := tip
 	newBest := tip
 
-	// Reset the view for the actual connection code below.  This is
-	// required because the view was previously modified when checking if
-	// the reorg would be successful and the connection code requires the
-	// view to be valid from the viewpoint of each block being disconnected.
-	view := NewUtxoViewpoint()
-	view.SetBestHash(&b.bestChain.Tip().hash)
-	view.coins = b.utxoCache.coins
-
 	// Disconnect blocks from the main chain.
 	for i, e := 0, detachNodes.Front(); e != nil; i, e = i+1, e.Next() {
 		n := e.Value.(*blockNode)
 		block := detachBlocks[i]
+
+		// Each block gets a view of its own, since the changes of the
+		// blocks before it are in the database by now.  A shared view
+		// would grow with the number of blocks, and every block would
+		// pay for going through all of it.
+		view := NewUtxoViewpoint()
+		view.SetBestHash(&n.hash)
+		view.coins = b.utxoCache.coins
 
 		// Load all of the utxos referenced by the block that aren't
 		// already in the view.
