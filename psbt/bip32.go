@@ -114,6 +114,12 @@ func ReadXPub(keyData []byte, path []byte) (*XPub, error) {
 	if err != nil {
 		return nil, ErrInvalidPsbtFormat
 	}
+
+	// BIP-0174 only allows extended public keys here. Without this check a
+	// private key would be accepted and passed on with the packet.
+	if xPub.IsPrivate() {
+		return nil, ErrInvalidPsbtFormat
+	}
 	numPathElements := xPub.Depth()
 
 	// The path also contains the master key fingerprint,
