@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -30,6 +31,10 @@ type PInput struct {
 	TaprootInternalKey     []byte
 	TaprootMerkleRoot      []byte
 	Unknowns               []*Unknown
+
+	// hasSighashType tracks whether PSBT_IN_SIGHASH_TYPE was explicitly
+	// decoded so SIGHASH_DEFAULT (0x00000000) can be distinguished from unset.
+	hasSighashType bool
 }
 
 // NewPsbtInput creates an instance of PsbtInput given either a nonWitnessUtxo
@@ -130,7 +135,7 @@ func (pi *PInput) deserialize(r io.Reader) error {
 			pi.PartialSigs = append(pi.PartialSigs, &newPartialSig)
 
 		case SighashType:
-			if pi.SighashType != 0 {
+			if pi.SighashType != 0 || pi.hasSighashType {
 				return ErrDuplicateKey
 			}
 			if keyData != nil {
@@ -147,6 +152,7 @@ func (pi *PInput) deserialize(r io.Reader) error {
 				binary.LittleEndian.Uint32(value),
 			)
 			pi.SighashType = sighashType
+			pi.hasSighashType = true
 
 		case RedeemScriptInputType:
 			if pi.RedeemScript != nil {
@@ -359,6 +365,9 @@ func (pi *PInput) deserialize(r io.Reader) error {
 			if keyData != nil {
 				return ErrInvalidKeyData
 			}
+			if len(value) != chainhash.HashSize {
+				return ErrInvalidKeyData
+			}
 
 			pi.TaprootMerkleRoot = value
 
@@ -433,7 +442,7 @@ func (pi *PInput) serialize(w io.Writer) error {
 			}
 		}
 
-		if pi.SighashType != 0 {
+		if pi.SighashType != 0 || pi.hasSighashType {
 			var shtBytes [4]byte
 			binary.LittleEndian.PutUint32(
 				shtBytes[:], uint32(pi.SighashType),
