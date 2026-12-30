@@ -222,10 +222,10 @@ func (p *peerPool) connect(addr string) (useful bool) {
 				case <-p.ctx.Done():
 				}
 			},
-			OnBlock: func(r *peer.Peer, msg *wire.MsgBlock,
-				buf []byte) {
+			OnParsedBlock: func(r *peer.Peer,
+				block *wire.ParsedBlock) {
 
-				p.onBlock(id, r, msg, buf)
+				p.onBlock(id, r, block)
 			},
 			OnNotFound: func(_ *peer.Peer, msg *wire.MsgNotFound) {
 				for _, inv := range msg.InvList {
@@ -332,16 +332,17 @@ func (p *peerPool) up(id blockfetch.PeerID, remote *peer.Peer) event {
 // The peer's messages are handled one after the other, so nothing more is read
 // from the connection meanwhile.
 func (p *peerPool) onBlock(id blockfetch.PeerID, remote *peer.Peer,
-	msg *wire.MsgBlock, buf []byte) {
+	block *wire.ParsedBlock) {
 
-	height, err := p.chain.HeaderHeightByHash(msg.BlockHash())
+	blockHash := block.BlockHash()
+	height, err := p.chain.HeaderHeightByHash(blockHash)
 	if err != nil {
 		return
 	}
 
 	// A height names a block of the best header chain only.
 	hash, err := p.chain.HeaderHashByHeight(height)
-	if err != nil || *hash != msg.BlockHash() {
+	if err != nil || *hash != blockHash {
 		return
 	}
 	p.mu.Lock()
@@ -350,10 +351,10 @@ func (p *peerPool) onBlock(id blockfetch.PeerID, remote *peer.Peer,
 	answered := make(chan struct{})
 	sent := p.send(event{
 		Event: blockfetch.Arrived{
-			Peer: id, Height: height, Size: footprint(msg, buf),
+			Peer: id, Height: height, Size: footprint(block),
 		},
-		block:    btcutil.NewBlockFromBlockAndBytes(msg, buf),
-		origin:   newOrigin(id, remote, buf),
+		block:    btcutil.NewBlockFromParsed(block),
+		origin:   newOrigin(id, remote, block.Raw),
 		answered: answered,
 	})
 	if !sent {

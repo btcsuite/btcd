@@ -586,10 +586,10 @@ func TestFootprint(t *testing.T) {
 		size, before := 0, heap()
 		for i := range kept {
 			raw := bytes.Clone(buf.Bytes())
-			msg := new(wire.MsgBlock)
-			require.NoError(t, msg.Deserialize(bytes.NewReader(raw)))
-			size += footprint(msg, raw)
-			kept[i] = btcutil.NewBlockFromBlockAndBytes(msg, raw)
+			parsed, err := wire.ParseBlock(raw)
+			require.NoError(t, err)
+			size += footprint(parsed)
+			kept[i] = btcutil.NewBlockFromParsed(parsed)
 			for _, tx := range kept[i].Transactions() {
 				tx.Hash()
 				tx.WitnessHash()

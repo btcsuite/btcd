@@ -12,10 +12,11 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
-// footprint returns about how much memory a block takes, together with its
-// serialization. That is up to five times the size of the latter, because an
-// output of 9 bytes becomes a struct with a pointer and a slice.
-func footprint(block *wire.MsgBlock, raw []byte) int {
+// footprint returns about how much memory a parsed block takes. Its scripts and
+// witnesses are parts of the serialization, but it is still up to four times
+// the size of that, because an output of 9 bytes becomes a struct with a
+// pointer and a slice.
+func footprint(block *wire.ParsedBlock) int {
 	const (
 		pointer = int(unsafe.Sizeof(uintptr(0)))
 		slice   = int(unsafe.Sizeof([]byte(nil)))
@@ -28,8 +29,7 @@ func footprint(block *wire.MsgBlock, raw []byte) int {
 			2*chainhash.HashSize
 	)
 
-	// The scripts and witnesses are copies of most of the serialization.
-	size := 2 * len(raw)
+	size := len(block.Raw)
 	for _, t := range block.Transactions {
 		size += tx + len(t.TxIn)*in + len(t.TxOut)*out
 		for _, i := range t.TxIn {
