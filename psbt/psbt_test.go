@@ -1620,6 +1620,74 @@ func TestNonWitnessToWitness(t *testing.T) {
 	require.Equal(t, tx.WitnessHash(), again.WitnessHash())
 }
 
+// TestSignWithStoredRedeemScript verifies that Sign derives the witness UTXO
+// for a P2SH-P2WPKH input when the PSBT already contains the redeem script.
+func TestSignWithStoredRedeemScript(t *testing.T) {
+	const psbtB64 = "cHNidP8BAM4CAAAABHtBMXY+SX95xidmWJP67CTQ02FPUpbNhIxN" +
+		"plAdlvk+AQAAAAD/////G2mt4bX7+sVi1jdbuBa5Q/xsJdgzFCgd" +
+		"HHSZq3ewK6YAAAAAAP/////NrbZb7GzfAg4kOqFWAIbXabq4cAvt" +
+		"VGv+eecIIv1KggEAAAAA/////73s9ifprgErlaONH1rgpNs3l6+t" +
+		"+mz2XGTHsTVWCem/AQAAAAD/////AfAmclMAAAAAF6kUQwsEC5nz" +
+		"bdY5meON2ZQ2thmeFgOHAAAAAAABASAAZc0dAAAAABepFPAv3VTM" +
+		"u5+4WN+/HIji6kG9RpzKhwEHFxYAFLN3PqXSyIHWKqm4ah5m9erc" +
+		"/3OoAQhrAkcwRAIgH7kzGO2iskfCvX0dgkDuzfqJ7tAu7KUZOeyk" +
+		"TkJ1SYkCIBv4QRZK1hLz45D0gs+Lz93OE4s37lkPVE+SlXZtazWE" +
+		"ASEC3jaf19MMferBn0Bn5lxXJGOqoqmfSvnHclQvB5gJ3nEAAAAA" +
+		"AQAWABTB+Qcq6iqdSvvc6959kd7XHrhYFgA="
+
+	packet, err := NewFromRawBytes(strings.NewReader(psbtB64), true)
+	require.NoError(t, err)
+	u, err := NewUpdater(packet)
+	require.NoError(t, err)
+
+	rawTx, err := hex.DecodeString(
+		"02000000017f7baa6b7377541c4aca372d2dce8e1098ba44aa83" +
+			"79b7ea87644ef27e08ec240000000048473044022072e3b94c33" +
+			"cb5128518cd3903cc0ca19e8c234ac6d462e01ae2bb1da7768ed" +
+			"7d0220167d7ad89f6e1bbb3b866ae6fc2f67b5e7d51eb4f33f7b" +
+			"fe3f4b2673856b815001feffffff0200c2eb0b0000000017a914" +
+			"2dd25c78db2e2e09376eab9cb342e1b03005abe487e4ab953e00" +
+			"00000017a914120b8ca3fb4c7f852e30d4e3714fb64027a0b4c3" +
+			"8721020000",
+	)
+	require.NoError(t, err)
+	prevTx := wire.NewMsgTx(2)
+	require.NoError(t, prevTx.Deserialize(bytes.NewReader(rawTx)))
+	require.NoError(t, u.AddInNonWitnessUtxo(prevTx, 1))
+
+	sig, err := hex.DecodeString(
+		"304402205676877e6162ce40a49ee5a74443cdc1e7915637" +
+			"c42da7b872c2ec2298fd371b02203c1d4a05b1e2a7a588d9" +
+			"ec9b8d4892d2cd59bebe0e777483477a0ec692ebbe6d01",
+	)
+	require.NoError(t, err)
+	pubKey, err := hex.DecodeString(
+		"02534f23cb88a048b649672967263bd757" +
+			"0312d5d31d066fa7b303970010a77b2b",
+	)
+	require.NoError(t, err)
+	redeemScript, err := hex.DecodeString(
+		"00142412be29368c0260cb841eecd9b59d7e01174aa1",
+	)
+	require.NoError(t, err)
+
+	input := &packet.Inputs[1]
+	require.NoError(t, u.AddInRedeemScript(redeemScript, 1))
+	require.Nil(t, input.WitnessUtxo)
+
+	outIndex := packet.UnsignedTx.TxIn[1].PreviousOutPoint.Index
+	prevOut := input.NonWitnessUtxo.TxOut[outIndex]
+	outcome, err := u.Sign(1, sig, pubKey, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, SignOutcome(SignSuccesful), outcome)
+	require.Equal(t, prevOut, input.WitnessUtxo)
+
+	finalized, err := MaybeFinalize(packet, 1)
+	require.NoError(t, err)
+	require.True(t, finalized)
+	require.NotEmpty(t, input.FinalScriptWitness)
+}
+
 // TestPSBTNumberOfHashesOverflow tests the case where the number of hashes
 // in the PSBT exceeds the maximum allowed value. This is a regression test
 // for a bug that was fixed in the PSBT library.
