@@ -366,6 +366,32 @@ func TestResponderSecondAdmissionRejected(t *testing.T) {
 // TestResponderHandshakeInteroperability verifies the refactored responder
 // ordering preserves the complete v2 wire transcript.
 func TestResponderHandshakeInteroperability(t *testing.T) {
+	testHandshake(t, 0, 0, []int{0, 8}, []int{3})
+}
+
+// TestHandshakeMaxGarbageLen verifies that either peer or both peers can
+// send the maximum amount of garbage allowed by BIP324.
+func TestHandshakeMaxGarbageLen(t *testing.T) {
+	t.Run("initiator", func(t *testing.T) {
+		testHandshake(t, MaxGarbageLen, 0, nil, nil)
+	})
+
+	t.Run("responder", func(t *testing.T) {
+		testHandshake(t, 0, MaxGarbageLen, nil, nil)
+	})
+
+	t.Run("both peers", func(t *testing.T) {
+		testHandshake(t, MaxGarbageLen, MaxGarbageLen, nil, nil)
+	})
+}
+
+// testHandshake completes a v2 handshake with the given garbage lengths
+// and decoy packets, then verifies that the peers can exchange a packet.
+func testHandshake(t *testing.T, initLen, respLen int,
+	initDecoys, respDecoys []int) {
+
+	t.Helper()
+
 	const testNet = BitcoinNet(0xd9b4bef9)
 
 	initiatorRW, responderRW := newBufferedReadWriterPair()
@@ -376,18 +402,22 @@ func TestResponderHandshakeInteroperability(t *testing.T) {
 
 	errs := make(chan error, 2)
 	go func() {
-		if err := initiator.InitiateV2Handshake(0); err != nil {
+		if err := initiator.InitiateV2Handshake(initLen); err != nil {
 			errs <- err
 			return
 		}
-		errs <- initiator.CompleteHandshake(true, []int{0, 8}, testNet)
+
+		errs <- initiator.CompleteHandshake(true, initDecoys, testNet)
 	}()
+
 	go func() {
-		if err := responder.RespondV2Handshake(0, testNet); err != nil {
+		err := responder.RespondV2Handshake(respLen, testNet)
+		if err != nil {
 			errs <- err
 			return
 		}
-		errs <- responder.CompleteHandshake(false, []int{3}, testNet)
+
+		errs <- responder.CompleteHandshake(false, respDecoys, testNet)
 	}()
 
 	for i := 0; i < 2; i++ {
@@ -396,6 +426,7 @@ func TestResponderHandshakeInteroperability(t *testing.T) {
 			if err != nil {
 				t.Fatalf("handshake failed: %v", err)
 			}
+
 		case <-time.After(5 * time.Second):
 			t.Fatal("handshake timed out")
 		}
@@ -405,12 +436,39 @@ func TestResponderHandshakeInteroperability(t *testing.T) {
 	if _, _, err := initiator.V2EncPacket(payload, nil, false); err != nil {
 		t.Fatalf("packet send failed: %v", err)
 	}
+
 	got, err := responder.V2ReceivePacket(nil)
 	if err != nil {
 		t.Fatalf("packet receive failed: %v", err)
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("packet mismatch: got %x, want %x", got, payload)
+	}
+}
+
+// TestHandshakeLateGarbageTerminator verifies that the responder rejects
+// a terminator one byte past the BIP324 limit without reading that byte.
+func TestHandshakeLateGarbageTerminator(t *testing.T) {
+	const testNet = BitcoinNet(0xd9b4bef9)
+
+	rw := newSplitReadWriter(make([]byte, 64))
+	peer := NewPeer()
+	peer.UseReadWriter(rw)
+	if err := peer.RespondV2Handshake(0, testNet); err != nil {
+		t.Fatalf("responder handshake failed: %v", err)
+	}
+
+	// Ensure the terminator cannot start within the garbage.
+	term := peer.recvGarbageTerm
+	garbage := bytes.Repeat([]byte{^term[0]}, MaxGarbageLen+1)
+	rw.reader.Reset(append(garbage, term...))
+
+	err := peer.CompleteHandshake(false, nil, testNet)
+	if !errors.Is(err, errGarbageTermNotRecv) {
+		t.Fatalf("unexpected handshake error: %v", err)
+	}
+	if n := rw.reader.Len(); n != 1 {
+		t.Fatalf("got %d unread bytes, want 1", n)
 	}
 }
 

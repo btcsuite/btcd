@@ -764,8 +764,8 @@ func (p *Peer) CompleteHandshake(initiating bool, decoyContentLens []int,
 	log.Debugf("Receiving garbage, looking for terminator: %x",
 		p.recvGarbageTerm)
 
-	// Skip garbage until encountering garbage terminator.
-	recvGarbage, _, err := p.Receive(16)
+	// The peer may send the terminator without any garbage.
+	recvGarbage, _, err := p.Receive(garbageSize)
 	if err != nil {
 		log.Errorf("Failed to receive initial 16 bytes of "+
 			"garbage: %v", err)
@@ -774,31 +774,29 @@ func (p *Peer) CompleteHandshake(initiating bool, decoyContentLens []int,
 
 	log.Tracef("Received initial garbage chunk: %x", recvGarbage)
 
-	// The BIP text states that we can read up to 4111 bytes. We've already
-	// read 16 bytes for the garbage terminator, so we need to read up to
-	// maxGarbageLen more bytes.
-	for i := 0; i < MaxGarbageLen; i++ {
+	// BIP324 allows the terminator to follow MaxGarbageLen bytes of
+	// garbage. Check the last possible position before stopping.
+	for {
 		recvGarbageLen := len(recvGarbage)
-
-		if bytes.Equal(recvGarbage[recvGarbageLen-16:],
-			p.recvGarbageTerm) {
-
+		garbageLen := recvGarbageLen - garbageSize
+		if bytes.Equal(recvGarbage[garbageLen:], p.recvGarbageTerm) {
 			log.Debugf("Found garbage terminator after %d total "+
 				"bytes", recvGarbageLen)
 
 			log.Tracef("Processing %d bytes preceding garbage "+
-				"terminator", recvGarbageLen-16)
+				"terminator", garbageLen)
 
-			// Process any potential packet data sent before the
-			// terminator.
-			_, err = p.V2ReceivePacket(
-				recvGarbage[:recvGarbageLen-16],
-			)
+			// The first encrypted packet authenticates the garbage.
+			_, err = p.V2ReceivePacket(recvGarbage[:garbageLen])
 			if err != nil {
-				log.Errorf("Error processing packet data "+
-					"before garbage terminator: %v", err)
+				log.Errorf("Error receiving first encrypted "+
+					"packet: %v", err)
 			}
 			return err
+		}
+
+		if garbageLen == MaxGarbageLen {
+			break
 		}
 
 		log.Tracef("Garbage terminator not found, receiving 1 more "+
