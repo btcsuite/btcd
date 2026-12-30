@@ -30,10 +30,10 @@ const (
 	FXMSSHeight = 255
 
 	// BXMSSMaxDepth is the largest depth a balanced FXMSS tree may have.
-	BXMSSMaxDepth = 64
+	BXMSSMaxDepth = fxmssIndexBits
 
 	// fxmssIndexBits is the width of an FXMSS node index.
-	fxmssIndexBits = 64
+	fxmssIndexBits = 32
 
 	// n is the hash output size in bytes used throughout the scheme.
 	n = 16
@@ -89,7 +89,7 @@ const (
 	StatefulSignatureSizeMin = 1 + n + 1 + fxmssSignatureSizeMin
 
 	// StatefulSignatureSizeMax is the largest stateful SHRINCS signature.
-	StatefulSignatureSizeMax = 1 + n + 8 + fxmssSignatureSizeMax
+	StatefulSignatureSizeMax = 1 + n + fxmssIndexBits/8 + fxmssSignatureSizeMax
 
 	// forsDigestSize is the number of digest bytes consumed by FORS.
 	forsDigestSize = (sphxFORSCount*sphxFORSHeight + 7) / 8

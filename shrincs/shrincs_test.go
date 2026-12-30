@@ -59,7 +59,7 @@ func mustSign(t testing.TB, sk *shrincs.PrivateKey, msg, ctx []byte,
 
 // statefulSize is the length of a stateful signature from a leaf at depth.
 func statefulSize(depth int) int {
-	idx := (min(depth, 64) + 7) / 8
+	idx := (min(depth, 32) + 7) / 8
 	return 1 + 16 + idx + 2 + 32*16 + depth*16
 }
 
@@ -108,6 +108,37 @@ func TestEveryStatefulLeaf(t *testing.T) {
 		}
 		if !shrincs.Verify(msg, sig, nil, pk) {
 			t.Fatalf("%+v fallback signature does not verify", s)
+		}
+	}
+}
+
+// TestLeafIndexWidth checks the four-byte cap on both sides of depth 32.
+// The previous encoding kept growing up to eight bytes per index.
+func TestLeafIndexWidth(t *testing.T) {
+	t.Parallel()
+
+	sk := mustKey(t, "index-width", shrincs.Unbalanced(255))
+	msg := []byte("index")
+	for _, depth := range []int{31, 32, 33, 255} {
+		// Each counter selects the right leaf at the given depth.
+		ctr := shrincs.WithStateCounter(uint64(depth - 1))
+		sig := mustSign(t, sk, msg, nil, ctr)
+		if len(sig) != statefulSize(depth) ||
+			int(sig[0]) != 255-depth ||
+			!bytes.Equal(sig[17:21], []byte{0, 0, 0, 1}) ||
+			!shrincs.Verify(msg, sig, nil, sk.PubKey()) {
+
+			t.Fatalf("depth %d: invalid signature or index", depth)
+		}
+
+		// The old format zero-extended the same big-endian index.
+		if depth > 32 {
+			extra := (min(depth, 64)+7)/8 - 4
+			old := append(bytes.Clone(sig[:17]), make([]byte, extra)...)
+			old = append(old, sig[17:]...)
+			if shrincs.Verify(msg, old, nil, sk.PubKey()) {
+				t.Fatalf("depth %d: old index width verified", depth)
+			}
 		}
 	}
 }
@@ -294,7 +325,11 @@ func TestKeySerializationRoundTrip(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		skBytes := rapid.SliceOfN(rapid.Byte(), 82, 82).Draw(t, "sk")
 		skBytes[64] = byte(rapid.IntRange(0, 1).Draw(t, "shape"))
-		skBytes[65] = byte(rapid.IntRange(0, 64).Draw(t, "depth"))
+		maxDepth := shrincs.FXMSSHeight
+		if shrincs.Shape(skBytes[64]) == shrincs.ShapeBalanced {
+			maxDepth = shrincs.BXMSSMaxDepth
+		}
+		skBytes[65] = byte(rapid.IntRange(0, maxDepth).Draw(t, "depth"))
 
 		sk, err := shrincs.ParsePrivateKey(skBytes)
 		if err != nil {

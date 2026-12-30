@@ -18,7 +18,7 @@ import (
 var ErrInvalidWeights = errors.New("shrincs: invalid Huffman weights")
 
 // huffmanMaxDepth is the deepest leaf Huffman places. A leaf under a right
-// child needs an index as wide as its depth, and Join limits that index to 64
+// child needs an index as wide as its depth, and Join limits that index to 32
 // bits, so a tree no deeper than this can take any shape.
 const huffmanMaxDepth = fxmssIndexBits
 
@@ -31,11 +31,11 @@ const MaxHuffmanWeightSum = math.MaxUint64 / huffmanMaxDepth
 // Huffman returns the layout whose expected authentication path is shortest
 // when state counter i is used with relative weight weights[i]. It holds one
 // leaf per weight, so its last state counter is len(weights)-1. Among all
-// layouts with that many leaves and no leaf deeper than 64, none has a
+// layouts with that many leaves and no leaf deeper than 32, none has a
 // smaller sum of weights[i] times the depth of counter i's leaf. A deeper
 // layout can do better only for weights so skewed that some leaf would sit
-// below level 64, such as weights that halve from one counter to the next
-// over more than 64 counters; Unbalanced is the layout for those.
+// below level 32, such as weights that halve from one counter to the next
+// over more than 32 counters; Unbalanced is the layout for those.
 //
 // The weights must not increase from one counter to the next, so that
 // earlier counters get leaves at least as shallow as later ones. That is the
@@ -52,11 +52,11 @@ const MaxHuffmanWeightSum = math.MaxUint64 / huffmanMaxDepth
 // The result depends on the weights alone, so the same weights give the
 // same layout and, with the same seed, the same key. Weights equal across
 // 2^d counters give Balanced(d). Huffman fails with ErrInvalidWeights for
-// fewer than two weights, for weights that increase, or for weights whose
-// sum exceeds MaxHuffmanWeightSum, and with ErrInvalidStructure if the
+// fewer than two or more than 2^32 weights, increasing weights, or a sum
+// above MaxHuffmanWeightSum. It fails with ErrInvalidStructure if the
 // layout's encoding would be longer than MaxTreeEncodingSize.
 func Huffman(weights []uint64) (Tree, error) {
-	if len(weights) < 2 {
+	if len(weights) < 2 || uint64(len(weights)) > 1<<huffmanMaxDepth {
 		return Tree{}, ErrInvalidWeights
 	}
 
@@ -197,7 +197,7 @@ func canonicalTree(depths []uint8, level uint8) (Tree, error) {
 
 	// Kraft terms are counted in units of 2^-huffmanMaxDepth, so a leaf
 	// at depth d weighs 2^(huffmanMaxDepth-d). Every depth here is deeper
-	// than level, so no term or partial sum reaches 2^64.
+	// than level, so no term or partial sum reaches 2^32.
 	half := uint64(1) << (huffmanMaxDepth - 1 - level)
 	var sum uint64
 	mid := 0

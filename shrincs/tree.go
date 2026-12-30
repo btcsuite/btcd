@@ -55,8 +55,8 @@ type Tree struct {
 	// back from its serialized form.
 	size uint16
 
-	// last is the number of leaves minus one. Counting from zero lets a
-	// balanced tree of depth 64 state its 2^64 leaves.
+	// last is the number of leaves minus one. State counters are
+	// 64 bits even though each leaf index fits in 32 bits.
 	last uint64
 
 	// left and right are the children of a joined tree, and nil
@@ -81,14 +81,14 @@ func Unbalanced(depth uint8) Tree {
 // Balanced returns the specification's complete binary tree of the given
 // depth, which holds 2^depth leaves that all give signatures of one size. It
 // fails with ErrInvalidStructure for a depth above BXMSSMaxDepth, where a
-// leaf index would no longer fit in 64 bits.
+// leaf index would no longer fit in 32 bits.
 func Balanced(depth uint8) (Tree, error) {
 	if depth > BXMSSMaxDepth {
 		return Tree{}, ErrInvalidStructure
 	}
 
-	// A shift by 64 yields zero in Go, so depth 64 gives the all-ones
-	// count that stands for 2^64 leaves.
+	// The largest balanced tree has 2^32 leaves. Its last counter
+	// is the largest 32-bit leaf index.
 	return Tree{
 		kind:  kindBalanced,
 		depth: depth,
@@ -106,7 +106,7 @@ func Balanced(depth uint8) (Tree, error) {
 // such as a large balanced tree for routine signatures beside a few shallow
 // leaves whose signatures are smaller. It fails with ErrInvalidStructure if
 // the result would be deeper than FXMSSHeight, if a leaf under right would
-// need an index wider than 64 bits, if the leaves would outnumber the state
+// need an index wider than 32 bits, if the leaves would outnumber the state
 // counters, or if the encoding of the result would be longer than
 // MaxTreeEncodingSize.
 //

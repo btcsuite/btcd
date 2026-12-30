@@ -1,5 +1,6 @@
-# Generates extra SHRINCS vectors from the reference implementation to cover
-# paths the official vectors miss. Usage: gen_extra.py <bip-repo> <out.csv>
+# Generate the original extra vectors using SHRINCS/shrincs-bip at d1c8fdcb6afe.
+# Run gen_extra.py <bip-repo> testdata/reference_extra.csv from shrincs, then
+# run refresh.py with the BIP 363 reference to update the index encoding.
 import csv, sys
 sys.path.insert(0, sys.argv[1])
 from impl import shrincs as s

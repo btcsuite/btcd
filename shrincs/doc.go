@@ -7,10 +7,13 @@
 // 48-byte public key. The first byte of a signature tells the verifier which
 // path made it.
 //
-// The implementation follows the SHRINCS draft specification and its Python
-// reference implementation at https://github.com/SHRINCS/shrincs-bip, and is
-// checked against the test vectors generated from that reference. The draft
-// is experimental and may change incompatibly.
+// The implementation follows the [BIP 363 draft] and its Python reference.
+// Stateful signatures encode a leaf index in at most four bytes. Hash
+// inputs still use eight bytes for the index, and the state counter is
+// still a uint64. The draft is experimental and may change incompatibly.
+//
+// The reference rejects depth-zero keys. This package accepts them as
+// an extension for stateless signing.
 //
 // # Tree layouts
 //
@@ -31,7 +34,7 @@
 // A layout is a prefix code over its leaves, so a signer that can weigh its
 // state counters can ask for the layout with the smallest expected
 // signature. Huffman takes one weight per counter and returns that layout,
-// built with Join and Balanced and no deeper than 64 levels.
+// built with Join and Balanced and no deeper than 32 levels.
 //
 // The specification prescribes only the two shapes and asks for more study
 // of others before they are used in production. A key with a joined layout
@@ -94,4 +97,6 @@
 //
 // The code does not attempt to be constant time, and it does not erase
 // secret material from memory.
+//
+// [BIP 363 draft]: https://github.com/SHRINCS/bips/tree/19e39029f73ff8a1b096ec67798d8d9675955406/bip-0363
 package shrincs

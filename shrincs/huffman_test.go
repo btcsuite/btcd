@@ -192,7 +192,7 @@ func TestHuffmanDepthsUnderALimit(t *testing.T) {
 }
 
 // TestHuffmanCapsTheDepth checks that weights whose Huffman code would put
-// leaves below level 64 get a layout no deeper than 64, which Join accepts
+// leaves below level 32 get a layout no deeper than 32, which Join accepts
 // and which still addresses every counter.
 func TestHuffmanCapsTheDepth(t *testing.T) {
 	t.Parallel()
@@ -200,8 +200,8 @@ func TestHuffmanCapsTheDepth(t *testing.T) {
 	// Halving weights give an unbalanced Huffman code, one leaf at each
 	// depth, and these sum to exactly MaxHuffmanWeightSum.
 	weights := make([]uint64, 100)
-	for i := range 58 {
-		weights[i] = 1 << (57 - i)
+	for i := range 59 {
+		weights[i] = 1 << (58 - i)
 	}
 	var sum uint64
 	for _, w := range weights {

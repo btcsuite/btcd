@@ -10,6 +10,8 @@ import (
 // for exactly the counters up to its last one.
 func FuzzParseTree(f *testing.F) {
 	f.Add([]byte{0, 255})
+	f.Add([]byte{1, 32})
+	f.Add([]byte{1, 33})
 	f.Add([]byte{1, 64})
 	f.Add([]byte{2, 1, 3, 0, 4})
 	f.Add([]byte{2, 2, 0, 1, 1, 2, 1, 0, 0, 7})

@@ -308,10 +308,12 @@ func TestJoinRejects(t *testing.T) {
 		{"left too deep", Unbalanced(FXMSSHeight), Tree{}, false},
 		{"widest right", Tree{}, Unbalanced(fxmssIndexBits - 1), true},
 		{"right too wide", Tree{}, Unbalanced(fxmssIndexBits), false},
-		{"widest balanced right", Tree{}, balanced(63), true},
-		{"balanced right too wide", Tree{}, balanced(64), false},
-		{"most leaves", balanced(63), balanced(63), true},
-		{"too many leaves", balanced(64), Tree{}, false},
+		{"widest balanced right", Tree{}, balanced(31), true},
+		{"balanced right too wide", Tree{}, balanced(32), false},
+		{"largest balanced tree", balanced(31), balanced(31), true},
+		// No valid 32-bit layout exhausts a uint64 counter. Supply
+		// the overflowing count directly to exercise the carry check.
+		{"too many leaves", Tree{last: ^uint64(0)}, Tree{}, false},
 	}
 	for _, test := range tests {
 		tr, err := Join(test.left, test.right)
@@ -327,13 +329,13 @@ func TestJoinRejects(t *testing.T) {
 		}
 
 		// Whatever Join accepts must be addressable: the last leaf
-		// has an index that fits 64 bits at its depth.
+		// has an index that fits 32 bits at its depth.
 		last, _ := tr.MaxStateCounter()
 		leaf, ok := tr.Leaf(last)
 		if !ok {
 			t.Fatalf("%s: last counter selects no leaf", test.name)
 		}
-		if leaf.depth < fxmssIndexBits && leaf.index>>leaf.depth != 0 {
+		if leaf.index>>min(leaf.depth, fxmssIndexBits) != 0 {
 			t.Fatalf("%s: last leaf %+v does not fit", test.name,
 				leaf)
 		}
@@ -342,7 +344,7 @@ func TestJoinRejects(t *testing.T) {
 	if _, err := Balanced(BXMSSMaxDepth + 1); !errors.Is(
 		err, ErrInvalidStructure) {
 
-		t.Fatalf("Balanced(65): %v", err)
+		t.Fatalf("Balanced(33): %v", err)
 	}
 }
 
@@ -379,7 +381,7 @@ func TestDeepLeftSpineSigns(t *testing.T) {
 }
 
 // TestWideIndexUnderARightTurnSigns checks a layout whose leaves under the
-// root's right child have indexes that use all 64 bits.
+// root's right child have indexes that use all 32 bits.
 func TestWideIndexUnderARightTurnSigns(t *testing.T) {
 	t.Parallel()
 

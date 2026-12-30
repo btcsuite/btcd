@@ -11,21 +11,21 @@ import (
 	"testing"
 )
 
-// The CSV files in testdata are produced by gen_test_vectors.py in
-// https://github.com/SHRINCS/shrincs-bip (commit d1c8fdcb6afe). That
-// repository commits only the SHA-256 fingerprint of each file, so the tests
-// first check that the files here hash to those fingerprints.
+// The keygen vectors and signature inputs come from SHRINCS/shrincs-bip
+// at d1c8fdcb6afe and testdata/gen/gen_extra.py. We refreshed the
+// signatures with SHRINCS/bips at 19e39029 using testdata/gen/refresh.py.
+// These SHA-256 fingerprints pin the local CSV files.
 const (
 	keygenVectorsFingerprint = "bb95274a3fdcca72c7743fe0f4336827e62bab92f8" +
 		"a048320edacfc0548f672a"
 
-	signatureVectorsFingerprint = "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d4" +
-		"5f1b2f77c2d37f49a9e21c364a"
+	signatureVectorsFingerprint = "7db1e21015b7bba6b8b70dc9e547038472ef9c" +
+		"86644086ffaf93d5c8154cd279"
 
 	// extraVectorsFingerprint guards testdata/reference_extra.csv, which
 	// is generated here rather than taken from the BIP repository.
-	extraVectorsFingerprint = "16d5aaf4aa543f0921b25efb6bef2507cbb09ac198" +
-		"c41885a483ece47c16067e"
+	extraVectorsFingerprint = "46279fb64ab2c3cafc990f6baa97cdd3ca16065565" +
+		"8ca6d70effb76ebb904d76"
 )
 
 // readVectors checks the fingerprint of a CSV file in testdata and returns
@@ -176,12 +176,9 @@ func TestSignatureVectors(t *testing.T) {
 	}
 }
 
-// TestReferenceExtraVectors runs vectors produced by testdata/gen/
-// gen_extra.py from the same reference implementation. They cover what the
-// official vectors do not: non-empty and maximum-length contexts, hedged
-// stateless signing, every width of the encoded leaf index, the deepest
-// unbalanced leaves, the last leaf of each shape, fallback to the stateless
-// path past the last counter, and depth-zero keys.
+// TestReferenceExtraVectors checks non-empty and maximum-length contexts,
+// hedged stateless signing, deep unbalanced leaves, the last leaf of each
+// shape, fallback past the last counter and depth-zero keys.
 func TestReferenceExtraVectors(t *testing.T) {
 	t.Parallel()
 

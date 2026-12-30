@@ -45,7 +45,7 @@ func TestDerivedConstants(t *testing.T) {
 			ceilDiv(sphxFORSCount*sphxFORSHeight, 8)},
 		{"sphxDigestPrefixSize", sphxDigestPrefixSize, 24},
 		{"StatefulSignatureSizeMin", StatefulSignatureSizeMin, 548},
-		{"StatefulSignatureSizeMax", StatefulSignatureSizeMax, 4619},
+		{"StatefulSignatureSizeMax", StatefulSignatureSizeMax, 4615},
 		{"StatelessSignatureSize", StatelessSignatureSize, 5777},
 		{"PrivateKeySize", PrivateKeySize, 82},
 		{"PublicKeySize", PublicKeySize, 48},
@@ -286,23 +286,47 @@ func TestLeafSelect(t *testing.T) {
 }
 
 // TestLeafSelectWideTrees covers the counter range of the deepest trees,
-// where a leaf count no longer fits in 64 bits.
+// where the last balanced leaf has the largest 32-bit index.
 func TestLeafSelectWideTrees(t *testing.T) {
 	t.Parallel()
 
-	b64 := mustTree(Structure{Shape: ShapeBalanced, Depth: BXMSSMaxDepth})
-	last, ok := b64.MaxStateCounter()
-	if !ok || last != ^uint64(0) {
-		t.Fatalf("BXMSS depth 64 last counter = %d, %v", last, ok)
+	b32 := mustTree(Structure{Shape: ShapeBalanced, Depth: BXMSSMaxDepth})
+	last, ok := b32.MaxStateCounter()
+	if !ok || last != 1<<32-1 {
+		t.Fatalf("BXMSS depth 32 last counter = %d, %v", last, ok)
 	}
-	leaf, sel := b64.Leaf(^uint64(0))
-	if !sel || leaf.index != ^uint64(0) || leaf.depth != BXMSSMaxDepth {
-		t.Fatalf("BXMSS depth 64 max counter: (%+v, %v)", leaf, sel)
+	leaf, sel := b32.Leaf(1<<32 - 1)
+	if !sel || leaf.index != 1<<32-1 || leaf.depth != BXMSSMaxDepth {
+		t.Fatalf("BXMSS depth 32 max counter: (%+v, %v)", leaf, sel)
 	}
 
-	b63 := mustTree(Structure{Shape: ShapeBalanced, Depth: 63})
-	if _, sel := b63.Leaf(1 << 63); sel {
-		t.Fatalf("BXMSS depth 63 accepted counter 2**63")
+	if _, sel := b32.Leaf(1 << 32); sel {
+		t.Fatal("BXMSS depth 32 accepted counter 2**32")
+	}
+
+	// A joined tree can use counters wider than its leaf indexes.
+	// The left subtree keeps all 32 bits and the right leaf starts
+	// at the first counter beyond the balanced tree.
+	joined, err := Join(b32, Tree{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, ok = joined.MaxStateCounter()
+	if !ok || last != 1<<32 {
+		t.Fatalf("joined last counter = %d, %v", last, ok)
+	}
+	leaf, sel = joined.Leaf(last - 1)
+	if !sel || leaf.depth != 33 || leaf.index != 1<<32-1 {
+		t.Fatalf("joined last left leaf: (%+v, %v)", leaf, sel)
+	}
+	leaf, sel = joined.Leaf(last)
+	if !sel || leaf.depth != 1 || leaf.index != 1 {
+		t.Fatalf("joined right leaf: (%+v, %v)", leaf, sel)
+	}
+
+	b31 := mustTree(Structure{Shape: ShapeBalanced, Depth: 31})
+	if _, sel := b31.Leaf(1 << 31); sel {
+		t.Fatalf("BXMSS depth 31 accepted counter 2**31")
 	}
 
 	u255 := Unbalanced(FXMSSHeight)

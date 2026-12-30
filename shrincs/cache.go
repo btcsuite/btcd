@@ -243,7 +243,7 @@ func (c *balancedCache) buildSub(pkSeed *node, ls *leafSecret,
 func (c *balancedCache) authPath(path []byte, pkSeed *node, ls *leafSecret,
 	index uint64) {
 
-	// A shift by 64 yields zero, so the mask is all ones at depth 64.
+	// Only the low bits name a leaf within this balanced subtree.
 	local := index & (1<<c.levels - 1)
 
 	subIndex := local >> c.bottom
