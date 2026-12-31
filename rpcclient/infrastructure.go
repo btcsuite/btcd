@@ -889,6 +889,9 @@ func (c *Client) resendRequests(sendChan chan []byte,
 //
 // This function must be run as a goroutine.
 func (c *Client) wsReconnectHandler() {
+	ctx, cancel := c.shutdownContext()
+	defer cancel()
+
 out:
 	for {
 		select {
@@ -912,8 +915,16 @@ out:
 			default:
 			}
 
-			wsConn, err := dial(c.config)
+			wsConn, err := dial(ctx, c.config)
 			if err != nil {
+				// Don't report a dial that the shutdown
+				// interrupted as a failure to be retried.
+				select {
+				case <-c.shutdown:
+					break out
+				default:
+				}
+
 				c.retryCount++
 				log.Infof("Failed to connect to %s: %v",
 					c.config.Host, err)
@@ -928,7 +939,11 @@ out:
 				}
 				log.Infof("Retrying connection to %s in "+
 					"%s", c.config.Host, scaledDuration)
-				time.Sleep(scaledDuration)
+				select {
+				case <-time.After(scaledDuration):
+				case <-c.shutdown:
+					break out
+				}
 				continue reconnect
 			}
 
@@ -1407,6 +1422,20 @@ func (c *Client) doShutdown() bool {
 	return true
 }
 
+// shutdownContext returns a context that is canceled once the client shuts
+// down.  The returned function must be called to release its resources.
+func (c *Client) shutdownContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-c.shutdown:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 // Disconnect disconnects the current websocket associated with the client.  The
 // connection will automatically be re-established unless the client was
 // created with the DisableAutoReconnect flag.
@@ -1722,7 +1751,7 @@ func (config *ConnConfig) httpURL() string {
 
 // dial opens a websocket connection using the passed connection configuration
 // details.
-func dial(config *ConnConfig) (*websocket.Conn, error) {
+func dial(ctx context.Context, config *ConnConfig) (*websocket.Conn, error) {
 	// Setup TLS if not disabled.
 	var tlsConfig *tls.Config
 	var scheme = "ws"
@@ -1758,6 +1787,27 @@ func dial(config *ConnConfig) (*websocket.Conn, error) {
 		dialer.NetDialContext = proxy.DialContext
 	}
 
+	// The dialer only uses the context to open the connection and for the
+	// TLS handshake, so close the connection to interrupt the websocket
+	// handshake when the context is canceled.
+	netDial := dialer.NetDialContext
+	if netDial == nil {
+		netDial = new(net.Dialer).DialContext
+	}
+	stopClose := func() bool { return true }
+	dialer.NetDialContext = func(dialCtx context.Context, network,
+		addr string) (net.Conn, error) {
+
+		conn, err := netDial(dialCtx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		stopClose = context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
+		return conn, nil
+	}
+
 	// Configure generated basic access authorization. Caller-provided
 	// headers are added independently below.
 	requestHeader := make(http.Header)
@@ -1776,7 +1826,12 @@ func dial(config *ConnConfig) (*websocket.Conn, error) {
 
 	// Dial the connection.
 	url := fmt.Sprintf("%s://%s/%s", scheme, config.Host, config.Endpoint)
-	wsConn, resp, err := dialer.Dial(url, requestHeader)
+	wsConn, resp, err := dialer.DialContext(ctx, url, requestHeader)
+	if !stopClose() {
+		// The context was canceled, so the connection is closed even if
+		// the handshake succeeded.
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		if err != websocket.ErrBadHandshake || resp == nil {
 			return nil, err
@@ -1828,7 +1883,7 @@ func New(config *ConnConfig, ntfnHandlers *NotificationHandlers) (*Client, error
 	} else {
 		if !config.DisableConnectOnNew {
 			var err error
-			wsConn, err = dial(config)
+			wsConn, err = dial(context.Background(), config)
 			if err != nil {
 				return nil, err
 			}
@@ -1922,7 +1977,8 @@ func NewBatch(config *ConnConfig) (*Client, error) {
 //
 // This method will error if the client is not configured for websockets, if the
 // connection has already been established, or if none of the connection
-// attempts were successful.
+// attempts were successful.  It returns ErrClientShutdown if the client is shut
+// down before the connection is established.
 func (c *Client) Connect(tries int) error {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
@@ -1936,17 +1992,29 @@ func (c *Client) Connect(tries int) error {
 
 	// Begin connection attempts.  Increase the backoff after each failed
 	// attempt, up to a maximum of one minute.
+	ctx, cancel := c.shutdownContext()
+	defer cancel()
 	var err error
 	var backoff time.Duration
 	for i := 0; tries == 0 || i < tries; i++ {
+		select {
+		case <-c.shutdown:
+			return ErrClientShutdown
+		default:
+		}
+
 		var wsConn *websocket.Conn
-		wsConn, err = dial(c.config)
+		wsConn, err = dial(ctx, c.config)
 		if err != nil {
 			backoff = connectionRetryInterval * time.Duration(i+1)
 			if backoff > time.Minute {
 				backoff = time.Minute
 			}
-			time.Sleep(backoff)
+			select {
+			case <-time.After(backoff):
+			case <-c.shutdown:
+				return ErrClientShutdown
+			}
 			continue
 		}
 

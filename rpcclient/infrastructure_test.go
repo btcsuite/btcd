@@ -850,7 +850,7 @@ func dialStalledServer(t *testing.T, serve func(net.Conn)) error {
 		serve(server)
 	}()
 
-	_, err := dial(&ConnConfig{
+	_, err := dial(t.Context(), &ConnConfig{
 		Host:       "127.0.0.1:8334",
 		Endpoint:   "ws",
 		User:       "user",
@@ -2770,4 +2770,152 @@ func TestWSReconnectOnClientConnectedRPCNotDeadlockedByDisconnect(
 		)
 	}
 	require.Equal(t, int32(3), connCount.Load())
+}
+
+// TestWSShutdownInterruptsDialing verifies that shutting down a websocket
+// client that can't reach its server returns right away instead of waiting for
+// the connection attempt or for the backoff between attempts, both for the
+// automatic reconnect and for Connect.
+func TestWSShutdownInterruptsDialing(t *testing.T) {
+	t.Parallel()
+
+	dials := []struct {
+		name string
+		dial func(ctx context.Context) (net.Conn, error)
+	}{
+		{
+			name: "backoff after failed attempt",
+			dial: func(context.Context) (net.Conn, error) {
+				return nil, errors.New("connection refused")
+			},
+		},
+		{
+			name: "opening the connection",
+			dial: func(ctx context.Context) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		},
+		{
+			name: "stalled handshake",
+			dial: func(context.Context) (net.Conn, error) {
+				server, client := net.Pipe()
+				go func() {
+					_, _ = io.Copy(io.Discard, server)
+				}()
+				return client, nil
+			},
+		},
+	}
+
+	callers := []struct {
+		name    string
+		run     func(c *Client) error
+		wantErr error
+	}{
+		{
+			name: "reconnect",
+			run: func(c *Client) error {
+				c.wg.Add(1)
+				c.doDisconnect()
+				c.wsReconnectHandler()
+				return nil
+			},
+		},
+		{
+			name: "connect",
+			run: func(c *Client) error {
+				return c.Connect(0)
+			},
+			wantErr: ErrClientShutdown,
+		},
+	}
+
+	for _, caller := range callers {
+		for _, d := range dials {
+			t.Run(caller.name+"/"+d.name, func(t *testing.T) {
+				t.Parallel()
+
+				// Arrange a client that is trying to connect.
+				dialing := make(chan struct{}, 1)
+				netDial := func(ctx context.Context, _,
+					_ string) (net.Conn, error) {
+
+					select {
+					case dialing <- struct{}{}:
+					default:
+					}
+					return d.dial(ctx)
+				}
+				client, err := New(&ConnConfig{
+					Host:                "127.0.0.1:8334",
+					Endpoint:            "ws",
+					User:                "user",
+					Pass:                "pass",
+					DisableTLS:          true,
+					DisableConnectOnNew: true,
+					netDialContext:      netDial,
+				}, nil)
+				require.NoError(t, err)
+
+				runErr := make(chan error, 1)
+				go func() {
+					runErr <- caller.run(client)
+				}()
+				select {
+				case <-dialing:
+				case <-time.After(2 * time.Second):
+					require.FailNow(t, "timed out waiting "+
+						"for the dial")
+				}
+
+				// Act: shut the client down.
+				done := make(chan struct{})
+				go func() {
+					client.Shutdown()
+					client.WaitForShutdown()
+					close(done)
+				}()
+
+				// Assert: neither the shutdown nor the caller
+				// waits for the server.
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					require.FailNow(t, "timed out waiting "+
+						"for client shutdown")
+				}
+				select {
+				case err := <-runErr:
+					require.ErrorIs(t, err, caller.wantErr)
+				case <-time.After(2 * time.Second):
+					require.FailNow(t, "timed out waiting "+
+						"for the caller to return")
+				}
+			})
+		}
+	}
+}
+
+// TestWSConnectAfterShutdown verifies that Connect doesn't dial once the client
+// was shut down, since nothing would close the new connection anymore.
+func TestWSConnectAfterShutdown(t *testing.T) {
+	t.Parallel()
+
+	client, err := New(&ConnConfig{
+		Host:                "127.0.0.1:8334",
+		Endpoint:            "ws",
+		DisableTLS:          true,
+		DisableConnectOnNew: true,
+		netDialContext: func(context.Context, string, string) (net.Conn,
+			error) {
+
+			t.Error("unexpected dial after shutdown")
+			return nil, errors.New("unexpected dial")
+		},
+	}, nil)
+	require.NoError(t, err)
+
+	client.Shutdown()
+	require.ErrorIs(t, client.Connect(1), ErrClientShutdown)
 }
