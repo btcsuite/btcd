@@ -555,6 +555,12 @@ func finalizeTaprootInput(p *Packet, inIndex int) error {
 		}
 	}
 
+	// Make sure that no signature conflicts with the sighash type of the
+	// input.
+	if !checkTaprootSigHashFlags(pInput) {
+		return ErrInvalidSigHashFlags
+	}
+
 	// What spend path did we take?
 	switch {
 	// Key spend path.
