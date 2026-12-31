@@ -200,6 +200,34 @@ func checkSigHashFlags(sig []byte, input *PInput) bool {
 	return expectedSighashType == txscript.SigHashType(sig[len(sig)-1])
 }
 
+// checkTaprootSigHashFlags returns false if any taproot signature of the input
+// was made with a different sighash type than its SighashType field.
+//
+// A zero SighashType is not checked, as it can also mean that the field is not
+// set. A 64-byte key spend signature is accepted with any SighashType, because
+// the finalizer appends the missing sighash flag to it.
+func checkTaprootSigHashFlags(input *PInput) bool {
+	if input.SighashType == txscript.SigHashDefault {
+		return true
+	}
+
+	keySig := input.TaprootKeySpendSig
+	if len(keySig) == schnorrSigMaxLength {
+		sigHash := txscript.SigHashType(keySig[schnorrSigMinLength])
+		if sigHash != input.SighashType {
+			return false
+		}
+	}
+
+	for _, scriptSig := range input.TaprootScriptSpendSig {
+		if scriptSig.SigHash != input.SighashType {
+			return false
+		}
+	}
+
+	return true
+}
+
 // serializeKVpair writes out a kv pair using a varbyte prefix for each.
 func serializeKVpair(w io.Writer, key []byte, value []byte) error {
 	if err := wire.WriteVarBytes(w, 0, key); err != nil {
