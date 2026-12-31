@@ -32,8 +32,9 @@ type PInput struct {
 	TaprootMerkleRoot      []byte
 	Unknowns               []*Unknown
 
-	// hasSighashType tracks whether PSBT_IN_SIGHASH_TYPE was explicitly
+	// hasSighashType tracks whether PSBT_IN_SIGHASH_TYPE was explicitly set or
 	// decoded so SIGHASH_DEFAULT (0x00000000) can be distinguished from unset.
+	// Note that clearing SighashType directly does not reset this flag.
 	hasSighashType bool
 }
 
@@ -588,7 +589,7 @@ func (pi *PInput) serialize(w io.Writer) error {
 			}
 		}
 
-		if pi.TaprootMerkleRoot != nil {
+		if len(pi.TaprootMerkleRoot) > 0 {
 			err := serializeKVPairWithType(
 				w, uint8(TaprootMerkleRootType), nil,
 				pi.TaprootMerkleRoot,

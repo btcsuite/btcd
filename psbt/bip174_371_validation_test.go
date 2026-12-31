@@ -53,6 +53,26 @@ func TestPInputSighashDefaultDuplicateAndRoundTrip(t *testing.T) {
 		require.NoError(t, pi.serialize(&out))
 		require.Empty(t, out.Bytes())
 	})
+
+	t.Run("updater AddInSighashType with SigHashDefault serializes", func(t *testing.T) {
+		packet, err := New(nil, nil, 2, 0, nil)
+		require.NoError(t, err)
+		packet.Inputs = []PInput{{}}
+
+		updater, err := NewUpdater(packet)
+		require.NoError(t, err)
+		require.NoError(t, updater.AddInSighashType(txscript.SigHashDefault, 0))
+		require.True(t, packet.Inputs[0].hasSighashType)
+
+		var out bytes.Buffer
+		require.NoError(t, packet.Inputs[0].serialize(&out))
+		out.WriteByte(0x00)
+
+		var roundTripped PInput
+		require.NoError(t, roundTripped.deserialize(&out))
+		require.Equal(t, txscript.SigHashDefault, roundTripped.SighashType)
+		require.True(t, roundTripped.hasSighashType)
+	})
 }
 
 func TestPInputTaprootMerkleRootValidation(t *testing.T) {
@@ -83,4 +103,12 @@ func TestPInputTaprootMerkleRootValidation(t *testing.T) {
 			require.Equal(t, val, pi.TaprootMerkleRoot)
 		})
 	}
+
+	t.Run("non-nil empty merkle root is omitted on serialize", func(t *testing.T) {
+		pi := PInput{TaprootMerkleRoot: []byte{}}
+
+		var out bytes.Buffer
+		require.NoError(t, pi.serialize(&out))
+		require.Empty(t, out.Bytes())
+	})
 }
