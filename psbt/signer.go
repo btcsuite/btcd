@@ -95,10 +95,9 @@ func (u *Updater) Sign(inIndex int, sig []byte, pubKey []byte,
 	// Case 2: no witness script, only redeem script; can be legacy p2sh or
 	// p2sh-wrapped p2wkh.
 	case pInput.RedeemScript != nil:
-		// We only need to decide if the input is witness, and we don't
-		// rely on the witnessutxo/nonwitnessutxo in the PSBT, instead
-		// we check the redeemScript content.
-		if txscript.IsWitnessProgram(redeemScript) {
+		// Check the input's redeem script because the caller may
+		// have added the script before calling Sign.
+		if txscript.IsWitnessProgram(pInput.RedeemScript) {
 			if pInput.WitnessUtxo == nil {
 				err := nonWitnessToWitness(u.Upsbt, inIndex)
 				if err != nil {
