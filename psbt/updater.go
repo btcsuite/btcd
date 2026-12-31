@@ -233,6 +233,7 @@ func (u *Updater) AddInSighashType(sighashType txscript.SigHashType,
 	inIndex int) error {
 
 	u.Upsbt.Inputs[inIndex].SighashType = sighashType
+	u.Upsbt.Inputs[inIndex].hasSighashType = true
 
 	if err := u.Upsbt.SanityCheck(); err != nil {
 		return err
