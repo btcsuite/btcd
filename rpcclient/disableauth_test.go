@@ -184,7 +184,7 @@ func TestDisableAuthWebsocket(t *testing.T) {
 			config.DisableTLS = true
 			tc.configure(config)
 
-			conn, err := dial(config)
+			conn, err := dial(t.Context(), config)
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				require.NoError(t, conn.Close())
